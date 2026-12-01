@@ -8,6 +8,7 @@ import { body, small, squareButton } from "@/app/(content)/_ui/public-styles";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { getApiUrl, getAuthHeaders } from "@/lib/api-client";
+import { withSharePassword } from "@/lib/share-password-header";
 
 interface Comment {
   id: string;
@@ -33,6 +34,8 @@ const commentField =
 interface CommentsSectionProps {
   slug: string;
   isAuthenticated: boolean;
+  /** Password the page unlocked the share with; the API needs it for the comments of a password share. */
+  password?: string;
 }
 
 function formatCommentDate(dateStr: string): string {
@@ -106,6 +109,7 @@ interface CommentItemProps {
   depth: number;
   isAuthenticated: boolean;
   slug: string;
+  password?: string;
   onReplyPosted: (newComment: Comment) => void;
 }
 
@@ -114,6 +118,7 @@ function CommentItem({
   depth,
   isAuthenticated,
   slug,
+  password,
   onReplyPosted,
 }: CommentItemProps) {
   const [showReplyForm, setShowReplyForm] = useState(false);
@@ -137,7 +142,7 @@ function CommentItem({
 
       const res = await fetch(getApiUrl(`/api/shares/${encodeURIComponent(slug)}/comments`), {
         method: "POST",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
+        headers: { ...withSharePassword(authHeaders, password), "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
 
@@ -250,6 +255,7 @@ function CommentItem({
               depth={depth + 1}
               isAuthenticated={isAuthenticated}
               slug={slug}
+              password={password}
               onReplyPosted={onReplyPosted}
             />
           ))}
@@ -259,7 +265,7 @@ function CommentItem({
   );
 }
 
-export function CommentsSection({ slug, isAuthenticated }: CommentsSectionProps) {
+export function CommentsSection({ slug, isAuthenticated, password }: CommentsSectionProps) {
   const [comments, setComments] = useState<Comment[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -277,7 +283,7 @@ export function CommentsSection({ slug, isAuthenticated }: CommentsSectionProps)
       try {
         const authHeaders = await getAuthHeaders();
         const url = getApiUrl(`/api/shares/${encodeURIComponent(slug)}/comments?page=${pageNum}&per_page=${perPage}`);
-        const res = await fetch(url, { headers: authHeaders });
+        const res = await fetch(url, { headers: withSharePassword(authHeaders, password) });
 
         if (!res.ok) {
           if (!append) setComments([]);
@@ -295,7 +301,7 @@ export function CommentsSection({ slug, isAuthenticated }: CommentsSectionProps)
         setLoadingMore(false);
       }
     },
-    [slug]
+    [slug, password]
   );
 
   useEffect(() => {
@@ -316,7 +322,7 @@ export function CommentsSection({ slug, isAuthenticated }: CommentsSectionProps)
 
       const res = await fetch(getApiUrl(`/api/shares/${encodeURIComponent(slug)}/comments`), {
         method: "POST",
-        headers: { ...authHeaders, "Content-Type": "application/json" },
+        headers: { ...withSharePassword(authHeaders, password), "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
 
@@ -400,6 +406,7 @@ export function CommentsSection({ slug, isAuthenticated }: CommentsSectionProps)
               depth={0}
               isAuthenticated={isAuthenticated}
               slug={slug}
+              password={password}
               onReplyPosted={handleReplyPosted}
             />
           ))}

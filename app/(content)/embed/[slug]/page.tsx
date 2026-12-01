@@ -3,6 +3,7 @@ import { EmbedViewedTracker } from "@/components/embed-viewed-tracker";
 import { MarkdownViewerWrapper } from "@/components/markdown-viewer-wrapper";
 import { getShareContent, getShareMeta } from "@/lib/share-data";
 import { textLink } from "@/app/(content)/_ui/public-styles";
+import { isMarkdownMime } from "@/lib/mime";
 
 interface EmbedPageProps {
   params: Promise<{ slug: string }>;
@@ -48,7 +49,7 @@ export default async function EmbedPage({ params }: EmbedPageProps) {
     );
   }
 
-  const isMarkdown = share.mime_type === "text/markdown";
+  const isMarkdown = isMarkdownMime(share.mime_type);
   const body = await getShareContent(slug);
   if (!body) notFound();
   const fileContent = body.content;
