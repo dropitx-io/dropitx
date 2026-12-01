@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "test": "node --test \"app/**/*.test.mjs\" \"components/**/*.test.mjs\" \"lib/**/*.test.mjs\"",
     "check:hygiene": "tsc --noEmit && eslint",
     "generate-types": "bash scripts/generate-api-types.sh"
   },
