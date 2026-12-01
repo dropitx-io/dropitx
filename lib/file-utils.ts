@@ -10,13 +10,14 @@ import {
   Presentation,
   LucideIcon,
 } from "lucide-react";
+import { baseMime, isHtmlMime, isMarkdownMime } from "@/lib/mime";
 
 /**
  * Returns a lucide icon component for the given file name / MIME type.
  */
 export function getFileIcon(filename: string, mimeType?: string): LucideIcon {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
 
   // Images
   if (
@@ -56,11 +57,11 @@ export function getFileIcon(filename: string, mimeType?: string): LucideIcon {
     return FileText;
   }
   // Markdown
-  if (["md", "markdown"].includes(ext) || mime === "text/markdown") {
+  if (["md", "markdown"].includes(ext) || isMarkdownMime(mime)) {
     return FileText;
   }
   // HTML
-  if (["html", "htm"].includes(ext) || mime === "text/html") {
+  if (["html", "htm"].includes(ext) || isHtmlMime(mime)) {
     return FileCode;
   }
   // Text / code
@@ -83,7 +84,7 @@ export function getFileIcon(filename: string, mimeType?: string): LucideIcon {
  */
 export function getFileTypeLabel(filename: string, mimeType?: string): string {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
 
   if (["jpg", "jpeg", "png", "gif", "webp", "svg", "bmp"].includes(ext) || mime.startsWith("image/")) return "Image";
   if (["mp4", "webm", "mov", "avi"].includes(ext) || mime.startsWith("video/")) return "Video";
@@ -107,10 +108,10 @@ export function getShortFileTypeLabel(filename?: string | null, mimeType?: strin
   if (ext === "txt") return "Text";
   if (ext) return ext.toUpperCase();
 
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
   if (!mime || mime === "application/octet-stream") return "File";
-  if (mime === "text/markdown") return "Markdown";
-  if (mime === "text/html") return "HTML";
+  if (isMarkdownMime(mime)) return "Markdown";
+  if (isHtmlMime(mime)) return "HTML";
   if (mime === "text/plain") return "Text";
 
   const subtype = mime.split("/")[1]?.split("+")[0];
@@ -122,7 +123,7 @@ export function getShortFileTypeLabel(filename?: string | null, mimeType?: strin
  */
 export function getFileTypeColor(filename: string, mimeType?: string): string {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
 
   if (["jpg", "jpeg", "png", "gif", "webp", "svg"].includes(ext) || mime.startsWith("image/")) return "bg-pink-500/10 text-pink-600 border-pink-500/20";
   if (["mp4", "webm", "mov"].includes(ext) || mime.startsWith("video/")) return "bg-purple-500/10 text-purple-600 border-purple-500/20";
@@ -147,7 +148,7 @@ export function formatFileSize(bytes: number): string {
  * Max file size limits per MIME category
  */
 export function getMaxFileSize(mimeType?: string): number {
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
   if (mime.startsWith("video/") || mime.startsWith("audio/")) return 500 * 1024 * 1024; // 500MB
   if (mime.startsWith("image/")) return 50 * 1024 * 1024; // 50MB
   return 50 * 1024 * 1024; // 50MB default
@@ -158,7 +159,7 @@ export function getMaxFileSize(mimeType?: string): number {
  */
 export function canPreview(filename: string, mimeType?: string): boolean {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  const mime = mimeType?.toLowerCase() ?? "";
+  const mime = baseMime(mimeType);
   if (mime.startsWith("image/") || ["jpg", "jpeg", "png", "gif", "webp", "svg"].includes(ext)) return true;
   if (ext === "pdf" || mime === "application/pdf") return true;
   return false;
@@ -168,6 +169,6 @@ export function canPreview(filename: string, mimeType?: string): boolean {
  * Whether the file can be rendered as content (text/html/md)
  */
 export function isRenderableText(mimeType?: string): boolean {
-  const mime = mimeType?.toLowerCase() ?? "";
-  return mime === "text/html" || mime === "text/markdown" || mime.startsWith("text/");
+  const mime = baseMime(mimeType);
+  return mime.startsWith("text/");
 }

@@ -4,6 +4,7 @@ import { BinaryShareContent } from "@/components/binary-share-content";
 import { HtmlViewer } from "@/components/html-viewer";
 import { MarkdownViewerWrapper } from "@/components/markdown-viewer-wrapper";
 import type { ShareFilePayload } from "@/types/share-content";
+import { isMarkdownMime } from "@/lib/mime";
 
 interface ShareFileContentProps {
   content: ShareFilePayload;
@@ -16,7 +17,7 @@ export function ShareFileContent({ content, filename, mimeType }: ShareFileConte
     return <BinaryShareContent content={content.content} filename={filename} mimeType={mimeType} />;
   }
 
-  if (mimeType === "text/markdown") {
+  if (isMarkdownMime(mimeType)) {
     return <MarkdownViewerWrapper content={content.content} />;
   }
 

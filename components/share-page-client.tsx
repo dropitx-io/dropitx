@@ -9,6 +9,7 @@ import { Loader2 } from "lucide-react";
 import { useShareGroupFiles } from "@/hooks/use-share-group-files";
 import type { GroupShare } from "@/types/share";
 import type { ShareFilePayload } from "@/types/share-content";
+import { isMarkdownMime } from "@/lib/mime";
 
 interface SharePageClientProps {
   groupFiles: GroupShare[];
@@ -40,7 +41,7 @@ export function SharePageClient({
     isProtectedFile,
   } = useShareGroupFiles({ groupFiles, initialSlug, initialContent, password });
 
-  const isMarkdown = activeFile?.mime_type === "text/markdown";
+  const isMarkdown = isMarkdownMime(activeFile?.mime_type);
 
   const tabs = groupFiles.map((file) => ({
     slug: file.slug,
@@ -107,7 +108,11 @@ export function SharePageClient({
         </div>
       </div>
 
-      <CommentsSection slug={activeSlug} isAuthenticated={isAuthenticated} />
+      <CommentsSection
+        slug={activeSlug}
+        isAuthenticated={isAuthenticated}
+        password={isProtectedFile(activeSlug) ? password : undefined}
+      />
     </>
   );
 }

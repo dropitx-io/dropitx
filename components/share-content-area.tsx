@@ -8,6 +8,7 @@ import { ShareAnalyticsTracker } from "@/components/share-analytics-tracker";
 import { ShareViewedTracker } from "@/components/share-viewed-tracker";
 import type { GroupShare } from "@/types/share";
 import type { ShareFilePayload } from "@/types/share-content";
+import { isMarkdownMime } from "@/lib/mime";
 
 interface ShareContentAreaProps {
   slug: string;
@@ -36,7 +37,7 @@ export function ShareContentArea({
   isAuthenticated,
   password,
 }: ShareContentAreaProps) {
-  const isMarkdown = mimeType === "text/markdown";
+  const isMarkdown = isMarkdownMime(mimeType);
 
   return (
     <>
@@ -59,7 +60,7 @@ export function ShareContentArea({
               <ShareFileContent content={content} filename={filename} mimeType={mimeType} />
             )}
           </div>
-          <CommentsSection slug={slug} isAuthenticated={isAuthenticated} />
+          <CommentsSection slug={slug} isAuthenticated={isAuthenticated} password={password} />
         </>
       )}
     </>
