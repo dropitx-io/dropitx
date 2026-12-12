@@ -17,6 +17,8 @@ interface PasswordGateProps {
   isAuthenticated: boolean;
   /** The share deletes itself on its first read, which the unlock performs. */
   selfDeleting: boolean;
+  /** Optional handler when a parent shell renders the unlocked content itself. */
+  onUnlocked?: (content: ShareFilePayload, password: string) => void;
 }
 
 interface Unlocked {
@@ -37,6 +39,7 @@ export function PasswordGate({
   groupFiles,
   isAuthenticated,
   selfDeleting,
+  onUnlocked,
 }: PasswordGateProps) {
   const [password, setPassword] = useState("");
   const [unlocked, setUnlocked] = useState<Unlocked | null>(null);
@@ -60,12 +63,18 @@ export function PasswordGate({
     setLoading(true);
     setError(null);
 
-    const result = await unlockShare(slug, password);
+    const submittedPassword = password;
+    const result = await unlockShare(slug, submittedPassword);
     switch (result.status) {
       case "ok":
         if (result.content) {
-          setUnlocked({ content: { content: result.content, encoding: result.encoding }, password });
+          const payload: ShareFilePayload = { content: result.content, encoding: result.encoding };
           setPassword("");
+          if (onUnlocked) {
+            onUnlocked(payload, submittedPassword);
+          } else {
+            setUnlocked({ content: payload, password: submittedPassword });
+          }
         } else {
           // A one-time or burn share another visitor already opened unlocks to nothing.
           setError("This share is no longer available.");
