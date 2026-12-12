@@ -9,15 +9,23 @@ import { unlockShare } from "@/lib/share-unlock";
 import type { GroupShare } from "@/types/share";
 import type { ShareFilePayload } from "@/types/share-content";
 
-interface PasswordGateProps {
+interface PasswordGateBaseProps {
   slug: string;
   filename?: string | null;
-  mimeType?: string | null;
-  groupFiles: GroupShare[];
-  isAuthenticated: boolean;
   /** The share deletes itself on its first read, which the unlock performs. */
   selfDeleting: boolean;
 }
+
+type PasswordGateProps =
+  | (PasswordGateBaseProps & {
+      onUnlocked: (content: ShareFilePayload, password: string) => void;
+    })
+  | (PasswordGateBaseProps & {
+      onUnlocked?: undefined;
+      mimeType?: string | null;
+      groupFiles: GroupShare[];
+      isAuthenticated: boolean;
+    });
 
 interface Unlocked {
   content: ShareFilePayload;
@@ -30,14 +38,8 @@ interface Unlocked {
  * only in this component's state: nothing is written to storage, cookies or the
  * URL, so a refresh asks for the password again.
  */
-export function PasswordGate({
-  slug,
-  filename,
-  mimeType,
-  groupFiles,
-  isAuthenticated,
-  selfDeleting,
-}: PasswordGateProps) {
+export function PasswordGate(props: PasswordGateProps) {
+  const { slug, filename, selfDeleting, onUnlocked } = props;
   const [password, setPassword] = useState("");
   const [unlocked, setUnlocked] = useState<Unlocked | null>(null);
   const [loading, setLoading] = useState(false);
@@ -60,12 +62,18 @@ export function PasswordGate({
     setLoading(true);
     setError(null);
 
-    const result = await unlockShare(slug, password);
+    const submittedPassword = password;
+    const result = await unlockShare(slug, submittedPassword);
     switch (result.status) {
       case "ok":
         if (result.content) {
-          setUnlocked({ content: { content: result.content, encoding: result.encoding }, password });
+          const payload: ShareFilePayload = { content: result.content, encoding: result.encoding };
           setPassword("");
+          if (onUnlocked) {
+            onUnlocked(payload, submittedPassword);
+          } else {
+            setUnlocked({ content: payload, password: submittedPassword });
+          }
         } else {
           // A one-time or burn share another visitor already opened unlocks to nothing.
           setError("This share is no longer available.");
@@ -86,15 +94,15 @@ export function PasswordGate({
     setLoading(false);
   };
 
-  if (unlocked) {
+  if (unlocked && !props.onUnlocked) {
     return (
       <ShareContentArea
         slug={slug}
         filename={filename}
-        mimeType={mimeType}
+        mimeType={props.mimeType}
         content={unlocked.content}
-        groupFiles={groupFiles}
-        isAuthenticated={isAuthenticated}
+        groupFiles={props.groupFiles}
+        isAuthenticated={props.isAuthenticated}
         password={unlocked.password}
       />
     );
