@@ -9,17 +9,23 @@ import { unlockShare } from "@/lib/share-unlock";
 import type { GroupShare } from "@/types/share";
 import type { ShareFilePayload } from "@/types/share-content";
 
-interface PasswordGateProps {
+interface PasswordGateBaseProps {
   slug: string;
   filename?: string | null;
-  mimeType?: string | null;
-  groupFiles: GroupShare[];
-  isAuthenticated: boolean;
   /** The share deletes itself on its first read, which the unlock performs. */
   selfDeleting: boolean;
-  /** Optional handler when a parent shell renders the unlocked content itself. */
-  onUnlocked?: (content: ShareFilePayload, password: string) => void;
 }
+
+type PasswordGateProps =
+  | (PasswordGateBaseProps & {
+      onUnlocked: (content: ShareFilePayload, password: string) => void;
+    })
+  | (PasswordGateBaseProps & {
+      onUnlocked?: undefined;
+      mimeType?: string | null;
+      groupFiles: GroupShare[];
+      isAuthenticated: boolean;
+    });
 
 interface Unlocked {
   content: ShareFilePayload;
@@ -32,15 +38,8 @@ interface Unlocked {
  * only in this component's state: nothing is written to storage, cookies or the
  * URL, so a refresh asks for the password again.
  */
-export function PasswordGate({
-  slug,
-  filename,
-  mimeType,
-  groupFiles,
-  isAuthenticated,
-  selfDeleting,
-  onUnlocked,
-}: PasswordGateProps) {
+export function PasswordGate(props: PasswordGateProps) {
+  const { slug, filename, selfDeleting, onUnlocked } = props;
   const [password, setPassword] = useState("");
   const [unlocked, setUnlocked] = useState<Unlocked | null>(null);
   const [loading, setLoading] = useState(false);
@@ -95,15 +94,15 @@ export function PasswordGate({
     setLoading(false);
   };
 
-  if (unlocked) {
+  if (unlocked && !props.onUnlocked) {
     return (
       <ShareContentArea
         slug={slug}
         filename={filename}
-        mimeType={mimeType}
+        mimeType={props.mimeType}
         content={unlocked.content}
-        groupFiles={groupFiles}
-        isAuthenticated={isAuthenticated}
+        groupFiles={props.groupFiles}
+        isAuthenticated={props.isAuthenticated}
         password={unlocked.password}
       />
     );

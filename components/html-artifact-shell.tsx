@@ -63,9 +63,6 @@ export function HtmlArtifactShell({
             key={share.slug}
             slug={share.slug}
             filename={share.filename}
-            mimeType={share.mimeType}
-            groupFiles={[]}
-            isAuthenticated={isAuthenticated}
             selfDeleting={needsReveal}
             onUnlocked={(content, password) => setState({ kind: "viewing", content, password })}
           />

@@ -33,7 +33,6 @@ export function HtmlArtifactSkeleton() {
   );
 }
 
-/** Loads HTML artifact content on the server only when the share is neither password-gated nor self-deleting. */
 export async function HtmlArtifactLoader({
   share,
   displayName,
