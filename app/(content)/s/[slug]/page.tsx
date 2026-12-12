@@ -7,10 +7,12 @@ import { getSessionUser } from "@/lib/firebase/server";
 import { Wordmark } from "@/components/brand-mark";
 import { BookmarkToggle } from "@/components/bookmark-toggle";
 import { QrCodeButton } from "@/components/qr-code-button";
-import { getShortFileTypeLabel } from "@/lib/file-utils";
+import { formatFileSize, getShortFileTypeLabel } from "@/lib/file-utils";
 import { getShareMeta } from "@/lib/share-data";
+import { getShareViewerMode } from "@/lib/share-viewer-mode";
 import { SITE_URL } from "@/lib/site-url";
 import { cn } from "@/lib/utils";
+import { HtmlArtifactLoader, HtmlArtifactSkeleton } from "./html-artifact-loader";
 import { ShareBody, ShareBodySkeleton } from "./share-body";
 import { ShareCopyLink } from "./share-copy-link";
 import { ShareRail } from "./share-rail";
@@ -84,12 +86,6 @@ function formatUploadDate(dateStr: string): string {
   return new Date(dateStr).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 export default async function SharePage({ params }: SharePageProps) {
   const { slug } = await params;
 
@@ -115,6 +111,25 @@ export default async function SharePage({ params }: SharePageProps) {
   const viewCount = !gated && !needsReveal ? share.view_count + 1 : share.view_count;
   const displayName = share.filename ?? share.title ?? slug;
   const expiresIn = share.expires_at ? formatExpiresIn(share.expires_at) : null;
+  const shareUrl = `${SITE_URL}/s/${share.slug}`;
+
+  if (getShareViewerMode({ filename: share.filename, mimeType: share.mime_type, groupFileCount: share.group_files.length }) === "html-artifact") {
+    return (
+      <Suspense fallback={<HtmlArtifactSkeleton />}>
+        <HtmlArtifactLoader
+          share={share}
+          displayName={displayName}
+          viewCount={viewCount}
+          expiresIn={expiresIn}
+          shareUrl={shareUrl}
+          gated={gated}
+          needsReveal={needsReveal}
+          isAuthenticated={!!sessionUser}
+        />
+      </Suspense>
+    );
+  }
+
   const typeLabel = getShortFileTypeLabel(share.filename, share.mime_type);
   const badges = [
     share.file_size ? `${typeLabel}, ${formatFileSize(share.file_size)}` : typeLabel,
