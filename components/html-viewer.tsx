@@ -2,7 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { squareButton } from "@/app/(content)/_ui/public-styles";
-import { HTML_ARTIFACT_SANDBOX, injectHtmlCsp } from "@/lib/html-csp";
+import {
+  HTML_ARTIFACT_SANDBOX,
+  injectHtmlCsp,
+  sanitizeHtmlErrorMessage,
+} from "@/lib/html-csp";
 
 interface HtmlViewerProps {
   htmlContent: string;
@@ -17,15 +21,13 @@ export function HtmlViewer({ htmlContent, title, fullScreen = false }: HtmlViewe
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent<unknown>) => {
-      if (event.source !== iframeRef.current?.contentWindow) return;
+      const frameWindow = iframeRef.current?.contentWindow;
+      if (!frameWindow || event.source !== frameWindow) return;
+      if (event.origin !== "null") return;
       if (typeof event.data !== "object" || event.data === null) return;
       const payload = event.data as { type?: unknown; message?: unknown };
       if (payload.type === "error") {
-        setError(
-          typeof payload.message === "string"
-            ? payload.message
-            : "Failed to render HTML content",
-        );
+        setError(sanitizeHtmlErrorMessage(payload.message));
       }
     };
 
@@ -49,8 +51,8 @@ export function HtmlViewer({ htmlContent, title, fullScreen = false }: HtmlViewe
             : "flex h-[80vh] w-full flex-col items-center justify-center gap-4 bg-pill-negative p-6 text-center"
         }
       >
-        <p role="alert" className="text-[17px] text-pill-negative-foreground">
-          Rendering error: {error}
+        <p role="alert" className="max-w-lg break-words text-[17px] text-pill-negative-foreground">
+          Uploaded HTML reported an error: {error}
         </p>
         <button type="button" onClick={handleReload} className={squareButton("quiet", "small")}>
           Reload view
