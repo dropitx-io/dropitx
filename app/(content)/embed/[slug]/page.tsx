@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { EmbedViewedTracker } from "@/components/embed-viewed-tracker";
 import { MarkdownViewerWrapper } from "@/components/markdown-viewer-wrapper";
+import { injectHtmlCsp } from "@/lib/html-csp";
 import { getShareContent, getShareMeta } from "@/lib/share-data";
 import { textLink } from "@/app/(content)/_ui/public-styles";
 import { isMarkdownMime } from "@/lib/mime";
@@ -63,9 +64,10 @@ export default async function EmbedPage({ params }: EmbedPageProps) {
         </div>
       ) : (
         <iframe
-          srcDoc={fileContent}
+          srcDoc={injectHtmlCsp(fileContent)}
           className="block h-svh w-full border-0"
           sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
           title={share.filename ?? share.title ?? slug}
         />
       )}

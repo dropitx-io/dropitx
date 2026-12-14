@@ -2,9 +2,15 @@ export const HTML_ARTIFACT_SANDBOX =
   "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox";
 
 export const HTML_ARTIFACT_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none';";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri about:;";
 
-const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${HTML_ARTIFACT_CSP}">`;
+// In a sandboxed srcdoc iframe the document inherits the parent page's URL as
+// its base URI unless a <base> says otherwise, so a bare in-page "#anchor" link
+// resolves against the DropItX page and navigates the iframe away (the srcdoc
+// content is lost — the blank "crash"). Pinning the base to about:srcdoc keeps
+// fragment links same-document, and `base-uri about:` lets this one injected
+// base through while blocking any author-supplied <base> that follows.
+const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${HTML_ARTIFACT_CSP}"><base href="about:srcdoc">`;
 const UNSAFE_TEXT_CHARS =
   /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 const MAX_DOWNLOAD_STEM_LENGTH = 120;
