@@ -249,6 +249,9 @@ export async function rewrapAccountPassphrase(
   if (!isAcceptablePassphrase(newPassphrase)) throw new CryptoError("BAD_FORMAT");
   if (masterKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
+  if (!Number.isInteger(iterations) || iterations < PBKDF2_ITERATIONS || iterations > MAX_ITERATIONS) {
+    throw new CryptoError("BAD_FORMAT");
+  }
   const kek = await derivePassphraseKek(newPassphrase, salt, iterations);
   try {
     return await wrapKey(kek, masterKey, WRAP_CONTEXT_ACCOUNT, rng);

@@ -290,19 +290,56 @@ export function installAutoLock(): void {
 /**
  * One GET. 404 sets "none"; a record sets "locked" — unless this tab is unlocked
  * (it wrote, or unlocked, that record and still holds the keys), in which case the
- * tab stays unlocked and adopts the fresh public fields. A refresh never wipes
- * key material: only lock(), auto-lock and pagehide do.
+ * tab stays unlocked and adopts the fresh public fields. An unlocked tab holds keys
+ * for exactly one record: a refresh that finds a different record's wraps, or no
+ * record at all, locks the tab — the keys in memory would otherwise open a record
+ * that no longer exists, and a later write would graft them onto another device's
+ * record. A refresh that meets the same record again keeps the tab unlocked.
  */
+/** True when the record fields the tab holds are exactly this wire record. */
+function holdsSameRecord(record: AccountKeyRecordDto): boolean {
+  return (
+    recordSalt !== null &&
+    recordUpdatedAt !== null &&
+    b64urlEncode(recordSalt) === record.salt &&
+    b64urlEncode(recordMkWrappedPass as Uint8Array) === record.mk_wrapped_pass &&
+    b64urlEncode(recordMkWrappedRecovery as Uint8Array) === record.mk_wrapped_recovery &&
+    recordIterations === record.kdf.iterations
+  );
+}
+
+function clearRecord(): void {
+  recordSalt = null;
+  recordMkWrappedPass = null;
+  recordMkWrappedRecovery = null;
+  recordIterations = null;
+  recordUpdatedAt = null;
+}
+
 export async function refresh(): Promise<void> {
   const res = await doFetch("/api/account/key", { method: "GET" });
   if (res.status === 404) {
-    if (snapshot.status !== "unlocked") {
+    if (snapshot.status === "unlocked") {
+      // No record exists: the keys in memory open nothing, so the tab locks
+      // and the session forgets the record entirely.
+      lock();
+      clearRecord();
+      setStatus("none");
+    } else {
       setStatus("none");
     }
     return;
   }
   if (!res.ok) throw await errorFromResponse(res);
   const record = await recordFromResponse(res);
+  if (snapshot.status === "unlocked" && !holdsSameRecord(record)) {
+    // Another device's record: adopting it while staying unlocked would let the
+    // next write graft this tab's keys onto a key the tab cannot open. Adopt the
+    // fresh public fields, then lock.
+    adoptRecord(record);
+    lock();
+    return;
+  }
   adoptRecord(record);
   if (snapshot.status !== "unlocked") setStatus("locked");
 }
@@ -573,7 +610,11 @@ export async function openItem(
   const generation = captureGeneration();
   const dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
   assertSameGeneration(generation);
-  return decryptItem(container, dataKey);
+  try {
+    return await decryptItem(container, dataKey);
+  } finally {
+    wipe(dataKey);
+  }
 }
 
 // --- test observation only: the live byte arrays, so tests can assert the wipe ---
