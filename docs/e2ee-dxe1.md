@@ -124,6 +124,7 @@ crypto/errors.ts     CryptoError, CryptoErrorCode
 crypto/recovery.ts   recoveryCodeFromSecret recoverySecretFromCode
 crypto/account.ts    normalizePassphrase isAcceptablePassphrase derivePassphraseKek deriveRecoveryKek
                      deriveItemWrapKey wrapKey unwrapKey createAccount unlockAccount recoverAccount
+                     rewrapAccountPassphrase newRecoveryWrap
                      WRAP_CONTEXT_ACCOUNT WRAP_CONTEXT_RECOVERY wrapContextItem PBKDF2_ITERATIONS MAX_ITERATIONS
 crypto/item.ts       encryptItem decryptItem containerCommitment wrapItemKey unwrapItemKey
                      DEFAULT_CHUNK MIN_CHUNK MAX_CHUNK MAX_META_LEN DEFAULT_MAX_PLAIN validateItemMeta
@@ -144,6 +145,8 @@ unwrapKey(kek: Uint8Array, wrapped: Uint8Array, context: Uint8Array): Promise<Ui
 createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial>                     // throws BAD_FORMAT if !isAcceptablePassphrase
 unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE. BAD_FORMAT, before any derivation, when salt is not 16 bytes or iterations is present outside PBKDF2_ITERATIONS..MAX_ITERATIONS (NaN, non-integer, too low, too high): a weakened or hostile record fails closed
 recoverAccount(recoveryCode: string, salt: Uint8Array, mkWrappedRecovery: Uint8Array): Promise<Uint8Array>                // WRONG_RECOVERY_CODE; a malformed code or a salt that is not 16 bytes is BAD_FORMAT. The recovery secret is wiped in a finally block
+rewrapAccountPassphrase(masterKey: Uint8Array, newPassphrase: string, salt: Uint8Array, rng?: Rng): Promise<Uint8Array>   // a new mk_wrapped_pass for the same master key. BAD_FORMAT on an unacceptable passphrase, a master key that is not 32 bytes or a salt that is not 16 bytes, before any derivation. The KEK is wiped in a finally block
+newRecoveryWrap(masterKey: Uint8Array, salt: Uint8Array, rng?: Rng): Promise<{ recoveryCode: string; mkWrappedRecovery: Uint8Array }>   // a fresh 15-byte secret from rng and its derived code. BAD_FORMAT on a master key that is not 32 bytes or a salt that is not 16 bytes. The secret and the KEK are wiped in a finally block; only the code leaves the module
 
 interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string. The raw recovery secret is not returned: the code is derived from it and it is wiped. createAccount wipes its intermediates (PMK, both KEKs, the recovery secret) on success and on error
 
