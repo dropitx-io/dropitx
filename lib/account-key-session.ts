@@ -17,6 +17,12 @@
  * and passphraseDigest (the first 16 bytes of SHA-256 over the NFC passphrase —
  * the next PR refuses a page password equal to the account passphrase). No
  * passphrase string is ever kept.
+ *
+ * Lock generation: `lock()` wipes the key arrays in place, so a flow that holds a
+ * reference and then awaits would keep going over zeroed bytes. Every flow that
+ * starts unlocked captures the generation and checks it after each await, before
+ * it reads key material and before it sends a PUT; a mismatch throws
+ * INVALID_STATE and sends nothing.
  */
 
 import {
@@ -95,8 +101,8 @@ const ACCOUNT_KEY_ERROR_MESSAGES: Record<AccountKeyErrorCode, string> = {
   POLICY: "The passphrase does not meet the policy.",
   CONFLICT: "The account key changed on another device.",
   EXISTS: "An account key already exists for this account.",
-  INVALID_STATE: "The account key session is not in the state this call needs.",
-  SERVER_REJECTED: "The server refused the account key record.",
+  INVALID_STATE: "The key locked during the operation.",
+  SERVER_REJECTED: "The server refused the record.",
   RATE_LIMITED: "Too many attempts.",
   NETWORK: "Could not reach the server.",
 };
@@ -121,6 +127,8 @@ let scheduleFn: ScheduleFn = defaultSchedule;
 let cancelFn: CancelFn = defaultCancel;
 
 // The single source of truth for the status is `snapshot.status`.
+// The generation rises by one on every real lock; flows compare against it.
+let lockGeneration = 0;
 
 // The stored record's public fields, kept while the record exists (locked or unlocked).
 let recordSalt: Uint8Array | null = null;
@@ -177,13 +185,18 @@ async function doFetch(path: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+/**
+ * Maps an HTTP answer that is not ok. 409 is the compare-and-swap conflict and 429
+ * the rate limit; every other status — 400, 401, 403, 404, 5xx — is the server
+ * refusing this record, and carries its status. NETWORK is only for a transport
+ * failure, never for an answered request.
+ */
 async function errorFromResponse(res: Response): Promise<AccountKeyError> {
   if (res.status === 409) return new AccountKeyError("CONFLICT", { status: res.status });
-  if (res.status === 400) return new AccountKeyError("SERVER_REJECTED", { status: res.status });
   if (res.status === 429) return new AccountKeyError("RATE_LIMITED", { status: res.status });
   const body = (await res.json().catch(() => null)) as { detail?: { code?: unknown } } | null;
   const serverCode = typeof body?.detail?.code === "string" ? body.detail.code : undefined;
-  return new AccountKeyError("NETWORK", { status: res.status, serverCode });
+  return new AccountKeyError("SERVER_REJECTED", { status: res.status, serverCode });
 }
 
 async function recordFromResponse(res: Response): Promise<AccountKeyRecordDto> {
@@ -218,6 +231,26 @@ function assertUnlocked(): { masterKey: Uint8Array; itemWrapKey: Uint8Array } {
 function assertRecord(): { salt: Uint8Array; iterations: number | null } {
   if (!recordSalt) throw new AccountKeyError("INVALID_STATE");
   return { salt: recordSalt, iterations: recordIterations };
+}
+
+/** The work factor a replace keeps: the record's own count, or the current default for a fresh one. */
+function workFactor(): number {
+  return recordIterations ?? PBKDF2_ITERATIONS;
+}
+
+// --- lock generation: a lock during a flow must stop it, not corrupt it ---
+
+function captureGeneration(): number {
+  return lockGeneration;
+}
+
+function assertSameGeneration(generation: number): void {
+  if (generation !== lockGeneration) throw new AccountKeyError("INVALID_STATE");
+}
+
+/** True when a lock happened after this generation was captured. */
+function lockedDuring(generation: number): boolean {
+  return generation !== lockGeneration;
 }
 
 // --- auto-lock ---
@@ -292,13 +325,48 @@ async function sendPut(body: Record<string, unknown>): Promise<AccountKeyRecordD
   return recordFromResponse(res);
 }
 
+/**
+ * A PUT whose response may have been lost in transport. When the request fails
+ * without an HTTP status, one GET decides: a stored record equal to what was sent
+ * means the write landed and the flow finishes as a success. Anything else
+ * rethrows the original network error, so "Nothing was changed" stays true.
+ */
+async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Promise<AccountKeyRecordDto> {
+  const sent = {
+    salt: body.salt as string,
+    mk_wrapped_pass: body.mk_wrapped_pass as string,
+    mk_wrapped_recovery: body.mk_wrapped_recovery as string,
+  };
+  try {
+    return await sendPut(body);
+  } catch (error) {
+    if (!(error instanceof AccountKeyError && error.code === "NETWORK")) throw error;
+    try {
+      const res = await doFetch("/api/account/key", { method: "GET" });
+      if (res.ok) {
+        const record = await recordFromResponse(res);
+        if (
+          record.salt === sent.salt &&
+          record.mk_wrapped_pass === sent.mk_wrapped_pass &&
+          record.mk_wrapped_recovery === sent.mk_wrapped_recovery
+        ) {
+          return record;
+        }
+      }
+    } catch {
+      // the confirm GET failed too: the original network error is what surfaces
+    }
+    throw error;
+  }
+}
+
 async function replaceWith(
   mkWrappedPass: Uint8Array | null,
   mkWrappedRecovery: Uint8Array,
   iterations: number,
 ): Promise<AccountKeyRecordDto> {
   if (!recordSalt || !recordUpdatedAt) throw new AccountKeyError("INVALID_STATE");
-  return sendPut({
+  return sendPutWithLostResponseCheck({
     v: 1,
     kdf: { id: KDF_ID, iterations },
     salt: b64urlEncode(recordSalt),
@@ -317,7 +385,7 @@ export async function setup(passphrase: string, rng?: Rng): Promise<string> {
   const material = await createAccount(passphrase, rng);
   let record: AccountKeyRecordDto;
   try {
-    record = await sendPut({
+    record = await sendPutWithLostResponseCheck({
       v: 1,
       kdf: { id: KDF_ID, iterations: PBKDF2_ITERATIONS },
       salt: b64urlEncode(material.salt),
@@ -353,16 +421,27 @@ export async function unlock(passphrase: string): Promise<void> {
   armAutoLock();
 }
 
-/** Recovers with the code and sets a new passphrase; the record is replaced with prev_updated_at. */
+/**
+ * Recovers with the code and sets a new passphrase; the record is replaced with
+ * prev_updated_at at the record's own work factor. Started from unlocked it holds
+ * session keys, so the lock generation is checked; started from locked there is
+ * nothing of the session's to wipe.
+ */
 export async function recover(recoveryCode: string, newPassphrase: string, rng?: Rng): Promise<void> {
-  if (snapshot.status !== "locked" && snapshot.status !== "unlocked") throw new AccountKeyError("INVALID_STATE");
+  const startedUnlocked = snapshot.status === "unlocked";
+  if (!startedUnlocked && snapshot.status !== "locked") throw new AccountKeyError("INVALID_STATE");
+  const generation = startedUnlocked ? captureGeneration() : null;
   const { salt } = assertRecord();
+  const factor = workFactor();
   const recovered = await recoverAccount(recoveryCode, salt, recordMkWrappedRecovery as Uint8Array);
+  if (generation !== null) assertSameGeneration(generation);
   await policyCheck(newPassphrase);
-  const rewrapped = await rewrapAccountPassphrase(recovered, newPassphrase, salt, rng);
+  if (generation !== null) assertSameGeneration(generation);
+  const rewrapped = await rewrapAccountPassphrase(recovered, newPassphrase, salt, rng, factor);
+  if (generation !== null) assertSameGeneration(generation);
   let record: AccountKeyRecordDto;
   try {
-    record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, PBKDF2_ITERATIONS);
+    record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, factor);
   } catch (error) {
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
       await refresh();
@@ -371,6 +450,11 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
     throw error;
   }
   adoptRecord(record);
+  if (generation !== null && lockedDuring(generation)) {
+    // The tab locked while the write was in flight. The change landed, so the
+    // flow succeeds — but the lock stands: no keys go back into memory.
+    return;
+  }
   masterKey = recovered;
   itemWrapKey = await deriveItemWrapKey(masterKey, recordSalt as Uint8Array);
   passphraseDigest = await passphraseDigestOf(newPassphrase);
@@ -378,19 +462,27 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
   armAutoLock();
 }
 
-/** Proves the current passphrase against the stored wrap, then rewraps under the next one. */
+/**
+ * Proves the current passphrase against the stored wrap, then rewraps under the
+ * next one at the record's work factor, so the stored count never goes down.
+ */
 export async function changePassphrase(current: string, next: string, rng?: Rng): Promise<void> {
   const session = assertUnlocked();
+  const generation = captureGeneration();
   const { salt, iterations } = assertRecord();
+  const factor = iterations ?? PBKDF2_ITERATIONS;
   const candidate = await unlockAccount(current, salt, recordMkWrappedPass as Uint8Array, iterations ?? undefined);
+  assertSameGeneration(generation);
   const proven = equalBytes(candidate, session.masterKey);
   wipe(candidate);
   if (!proven) throw new CryptoError("WRONG_PASSPHRASE");
   await policyCheck(next);
-  const rewrapped = await rewrapAccountPassphrase(session.masterKey, next, salt, rng);
+  assertSameGeneration(generation);
+  const rewrapped = await rewrapAccountPassphrase(session.masterKey, next, salt, rng, factor);
+  assertSameGeneration(generation);
   let record: AccountKeyRecordDto;
   try {
-    record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, PBKDF2_ITERATIONS);
+    record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, factor);
   } catch (error) {
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
       await refresh();
@@ -399,14 +491,20 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
     throw error;
   }
   adoptRecord(record);
+  if (lockedDuring(generation)) {
+    // The lock stands; the landed change is adopted as public fields only.
+    return;
+  }
   passphraseDigest = await passphraseDigestOf(next);
 }
 
 /** A fresh recovery code and wrap for the same master key; the code is shown once by the caller. */
 export async function newRecoveryCode(rng?: Rng): Promise<string> {
   const session = assertUnlocked();
+  const generation = captureGeneration();
   const { salt, iterations } = assertRecord();
   const fresh = await newRecoveryWrap(session.masterKey, salt, rng);
+  assertSameGeneration(generation);
   let record: AccountKeyRecordDto;
   try {
     record = await replaceWith(null, fresh.mkWrappedRecovery, iterations ?? PBKDF2_ITERATIONS);
@@ -421,10 +519,14 @@ export async function newRecoveryCode(rng?: Rng): Promise<string> {
   return fresh.recoveryCode;
 }
 
-/** Wipes the key bytes and locks the tab. A no-op unless unlocked. */
+/**
+ * Wipes the key bytes and locks the tab. A no-op unless unlocked. The generation
+ * bump is what lets in-flight flows notice the wipe before they send or seal.
+ */
 export function lock(): void {
   if (snapshot.status !== "unlocked") return;
   clearAutoLock();
+  lockGeneration += 1;
   if (masterKey) wipe(masterKey);
   if (itemWrapKey) wipe(itemWrapKey);
   if (passphraseDigest) wipe(passphraseDigest);
@@ -445,18 +547,32 @@ export interface SealedItem {
 /** Encrypts one item under a fresh data key and wraps that key for this session. */
 export async function sealItem(plaintext: Uint8Array, meta: ItemMeta): Promise<SealedItem> {
   const session = assertUnlocked();
+  const generation = captureGeneration();
   const encrypted = await encryptItem(plaintext, meta);
+  if (lockedDuring(generation)) {
+    wipe(encrypted.dataKey);
+    throw new AccountKeyError("INVALID_STATE");
+  }
   const dekWrapped = await wrapItemKey(encrypted.container, encrypted.dataKey, session.itemWrapKey);
+  if (lockedDuring(generation)) {
+    wipe(encrypted.dataKey);
+    throw new AccountKeyError("INVALID_STATE");
+  }
   return { container: encrypted.container, dekWrapped, dataKey: encrypted.dataKey };
 }
 
-/** Unwraps the data key with the session's item wrap key and opens the container. */
+/**
+ * Unwraps the data key with the session's item wrap key and opens the container.
+ * A lock between the two awaits stops the flow before any plaintext is returned.
+ */
 export async function openItem(
   container: Uint8Array,
   dekWrapped: Uint8Array,
 ): Promise<{ meta: ItemMeta; plaintext: Uint8Array }> {
   const session = assertUnlocked();
+  const generation = captureGeneration();
   const dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
+  assertSameGeneration(generation);
   return decryptItem(container, dataKey);
 }
 

@@ -244,11 +244,12 @@ export async function rewrapAccountPassphrase(
   newPassphrase: string,
   salt: Uint8Array,
   rng?: Rng,
+  iterations: number = PBKDF2_ITERATIONS,
 ): Promise<Uint8Array> {
   if (!isAcceptablePassphrase(newPassphrase)) throw new CryptoError("BAD_FORMAT");
   if (masterKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
-  const kek = await derivePassphraseKek(newPassphrase, salt);
+  const kek = await derivePassphraseKek(newPassphrase, salt, iterations);
   try {
     return await wrapKey(kek, masterKey, WRAP_CONTEXT_ACCOUNT, rng);
   } finally {

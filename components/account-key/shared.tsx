@@ -53,6 +53,8 @@ export function accountKeyErrorWords(error: unknown): string {
         return "Too many attempts. Wait a minute and try again.";
       case "POLICY":
         return policyAssessmentWords(error.policy);
+      case "INVALID_STATE":
+        return "The key locked during the operation. Nothing was changed.";
       default:
         return "Could not reach the server. Nothing was changed.";
     }

@@ -35,6 +35,22 @@ function ensureConfigured() {
   }
 }
 
+// The activity and pagehide listeners live for the whole tab, not for the lifetime
+// of one provider mount: after a client-side navigation away from the dashboard or
+// the editor, a pagehide must still lock the keys. Installed once, never removed.
+let pageListenersInstalled = false;
+function installPageListeners() {
+  if (pageListenersInstalled || typeof window === "undefined") return;
+  pageListenersInstalled = true;
+  const onActivity = () => notifyAccountKeyActivity();
+  const onPageHidden = () => notifyAccountKeyPageHidden();
+  const activityOptions = { capture: true, passive: true } as const;
+  window.addEventListener("keydown", onActivity, activityOptions);
+  window.addEventListener("pointerdown", onActivity, activityOptions);
+  window.addEventListener("touchstart", onActivity, activityOptions);
+  window.addEventListener("pagehide", onPageHidden);
+}
+
 interface AccountKeyApi {
   status: AccountKeySnapshot["status"];
   setup: typeof setup;
@@ -52,23 +68,11 @@ export function AccountKeyProvider({ children }: { children: React.ReactNode }) 
   const snapshot = useSyncExternalStore(subscribe, getAccountKeySnapshot, getAccountKeySnapshot);
 
   useEffect(() => {
+    installPageListeners();
     refresh().catch(() => {
       // The status stays "unknown"; the Encryption section offers a retry.
     });
-    const onActivity = () => notifyAccountKeyActivity();
-    const onPageHidden = () => notifyAccountKeyPageHidden();
-    const activityOptions = { capture: true, passive: true } as const;
-    window.addEventListener("keydown", onActivity, activityOptions);
-    window.addEventListener("pointerdown", onActivity, activityOptions);
-    window.addEventListener("touchstart", onActivity, activityOptions);
-    window.addEventListener("pagehide", onPageHidden);
     installAutoLock();
-    return () => {
-      window.removeEventListener("keydown", onActivity, activityOptions);
-      window.removeEventListener("pointerdown", onActivity, activityOptions);
-      window.removeEventListener("touchstart", onActivity, activityOptions);
-      window.removeEventListener("pagehide", onPageHidden);
-    };
   }, []);
 
   const value = useMemo<AccountKeyApi>(

@@ -10,7 +10,7 @@ Drop HTML and Markdown files, write in the built-in editor, and get short sharea
 - **Share**: Short slug-based URLs (`/s/abc123`), optional custom slugs
 - **Private shares**: `is_private` flag hides shares from search and public listing
 - **Password Protection**: Passwords verified by the API; unlocked content renders in place
-- **End-to-End Encryption**: the account key can be set up under Profile; it seals pages and the share page that opens them ship next, so the editor does not offer encryption yet
+- **End-to-End Encryption**: the account key can be set up under Profile; sealing pages and the share page that opens them ship next, so the editor does not offer encryption yet
 - **Burn-After-Reading**: Share self-destructs on first view
 - **Expiration**: Configurable share expiration (default 30 days)
 - **Multi-File**: View multi-file shares with tabs (creating them from the web upload box is not available)
