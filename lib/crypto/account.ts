@@ -127,14 +127,14 @@ export async function unwrapKey(
   const ciphertext = wrapped.slice(IV_LEN);
   const key = await importAesKey(kek);
   try {
-    const plain = await globalThis.crypto.subtle.decrypt(
+    const plainBytes = await globalThis.crypto.subtle.decrypt(
       { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(context), tagLength: 128 },
       key,
       toBuffer(ciphertext),
     );
-    const unwrapped = new Uint8Array(plain);
-    if (unwrapped.length !== KEY_LEN) throw new CryptoError("CORRUPT");
-    return unwrapped;
+    const plain = new Uint8Array(plainBytes);
+    if (plain.length !== KEY_LEN) throw new CryptoError("CORRUPT");
+    return plain;
   } catch (error) {
     if (error instanceof CryptoError) throw error;
     throw new CryptoError("DECRYPT_FAILED");
