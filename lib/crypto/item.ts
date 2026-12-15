@@ -79,8 +79,11 @@ export async function encryptItem(
   const metaJson = JSON.stringify(validMeta);
   const metaBytes = utf8Encode(metaJson);
   if (metaBytes.length > MAX_META_LEN) throw new CryptoError("BAD_FORMAT");
+  // The reader caps plain_len = 4 + meta_len + content; the writer refuses the same
+  // sum before the body is built, so nothing is sealed that the reader would reject.
+  const plainLen = 4 + metaBytes.length + plaintext.length;
+  if (plainLen > maxPlainSize) throw new CryptoError("TOO_LARGE");
   const body = concatBytes(u32be(metaBytes.length), metaBytes, plaintext);
-  const plainLen = body.length;
   const count = Math.max(1, Math.ceil(plainLen / chunkSize));
   const dataKey = draw(rng, KEY_LEN);
   // A wrong-length draw never reaches SubtleCrypto as a raw exception.

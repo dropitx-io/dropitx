@@ -1,6 +1,6 @@
 # DXE1 — the DropItX encrypted envelope, version 1
 
-Status: fixed contract for Stage 1 (15 Dec 2026, Oyakata). Owner of changes: Oyakata. Do not change a byte layout or a constant in a PR without a new version number and Oyakata's written OK. This copy lives at `docs/e2ee-dxe1.md` in `dropitx-io/dropitx`.
+Status: fixed contract for Stage 1 (15 Dec 2026). Owner of changes: the dropitx maintainers. Do not change a byte layout or a constant in a PR without a new version number and the maintainers' written OK.
 
 Two code bases implement this format and must produce identical bytes:
 `dropitx-io/dropitx` (web, `lib/crypto/`) and `dropitx-io/dropitx-cli` (`src/crypto/`).
@@ -150,7 +150,7 @@ interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrap
 interface ItemMeta { v: 1; name: string; mime: string; kind: "text" | "binary" }
 interface EncryptedItem { container: Uint8Array; dataKey: Uint8Array; meta: ItemMeta }
 
-encryptItem(plaintext: Uint8Array, meta: ItemMeta, rng?: Rng, opts?: { chunkSize?: number; maxPlainSize?: number }): Promise<EncryptedItem>   // TOO_LARGE when the plaintext exceeds maxPlainSize (default DEFAULT_MAX_PLAIN): the writer guard equals the reader guard
+encryptItem(plaintext: Uint8Array, meta: ItemMeta, rng?: Rng, opts?: { chunkSize?: number; maxPlainSize?: number }): Promise<EncryptedItem>   // TOO_LARGE when plain_len (the 4-byte meta length, the meta and the plaintext) exceeds maxPlainSize (default DEFAULT_MAX_PLAIN): the writer guard equals the reader guard, checked before the body is built
 decryptItem(container: Uint8Array, dataKey: Uint8Array, opts?: { maxPlainSize?: number }): Promise<{ meta: ItemMeta; plaintext: Uint8Array }>   // maxPlainSize must be a non-negative safe integer, else BAD_FORMAT
 containerCommitment(container: Uint8Array): Promise<Uint8Array>       // SHA-256
 wrapItemKey(container: Uint8Array, dataKey: Uint8Array, itemWrapKey: Uint8Array, rng?: Rng): Promise<Uint8Array>
@@ -171,7 +171,7 @@ Rules for the code: TypeScript strict, no `any`, no new dependency, no top-level
 5. **Meta**: invalid JSON, `v` not 1, a missing key, an upper-case or pattern-failing `mime`, `name` over 1,024 code points, `kind` not `text` or `binary`.
 6. **Wraps**: wrong passphrase and wrong recovery code (including one symbol changed, and `U` in the code), a changed byte in a wrapped MK or DEK, a wrapped DEK presented with another container.
 7. **Determinism**: the same random stream gives the same container twice.
-8. **Record and input guards**: salt of any length other than 16; iterations 599,999, 10,000,001, NaN, 1.5; a wrap of 59 and 61 bytes; a wrap that holds a 31-byte key; a passphrase with a lone surrogate; a non-canonical base64url value (non-zero trailing bits); a 15-byte data key on a shape-valid container; `maxPlainSize` of NaN; a plaintext one byte over `DEFAULT_MAX_PLAIN` on encrypt; a key of the wrong length in `withKeyFragment`. Each gives its `CryptoError` code and never another exception.
+8. **Record and input guards**: salt of any length other than 16; iterations 599,999, 10,000,001, NaN, 1.5; a wrap of 59 and 61 bytes; a wrap that holds a 31-byte key; a passphrase with a lone surrogate; a non-canonical base64url value (non-zero trailing bits); a 15-byte data key on a shape-valid container; `maxPlainSize` of NaN, a negative number and a non-integer, on encrypt and on decrypt; a plaintext one byte over `DEFAULT_MAX_PLAIN` on encrypt, and one whose meta frame pushes `plain_len` one byte over the cap; a key of the wrong length in `withKeyFragment`, in `wrapItemKey` (both key arguments) and in `unwrapItemKey`. Each gives its `CryptoError` code and never another exception.
 
 ## 10. Rules for callers (UI and API code)
 
