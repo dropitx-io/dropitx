@@ -8,15 +8,20 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CryptoError } from "@/lib/crypto";
 import { AccountKeyError } from "@/lib/account-key-session";
+import { PASSPHRASE_MIN_CODE_POINTS } from "@/lib/passphrase-policy";
 import type { PassphraseAssessment } from "@/lib/passphrase-policy";
 import { Field, INPUT } from "@/components/team/settings-row";
+
+/** The words for a write whose answer was lost or unconfirmable: it may have landed. */
+const MAY_HAVE_LANDED_WORDS =
+  "Could not reach the server. A change that was being saved may or may not have gone through — check the Encryption section before trying again.";
 
 /** The words for a failed passphrase policy check. */
 export function policyAssessmentWords(policy?: PassphraseAssessment): string {
   const hint = policy?.hint ?? "Try 4 or 5 unrelated words.";
   switch (policy?.reason) {
     case "too_short":
-      return `That passphrase is too short — use at least 15 characters. ${hint}`;
+      return `That passphrase is too short — use at least ${PASSPHRASE_MIN_CODE_POINTS} characters. ${hint}`;
     case "too_long":
       return `That passphrase is too long — use at most 128 characters. ${hint}`;
     case "lone_surrogate":
@@ -48,7 +53,9 @@ export function accountKeyErrorWords(error: unknown): string {
       case "CONFLICT":
         return "Your account key changed on another device. We loaded the new record; try again.";
       case "SERVER_REJECTED":
-        return "The server refused the record. Nothing was changed.";
+        return error.mayHaveLanded
+          ? MAY_HAVE_LANDED_WORDS
+          : "The server refused the record. Nothing was changed.";
       case "RATE_LIMITED":
         return "Too many attempts. Wait a minute and try again.";
       case "POLICY":
@@ -58,7 +65,7 @@ export function accountKeyErrorWords(error: unknown): string {
       case "EXISTS":
         return "An account key already exists. Unlock it instead.";
       case "NETWORK":
-        return "Could not reach the server. A change that was being saved may or may not have gone through — check the Encryption section before trying again.";
+        return MAY_HAVE_LANDED_WORDS;
       default:
         return "Could not reach the server. Nothing was changed.";
     }

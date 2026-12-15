@@ -23,6 +23,7 @@ import {
 import { auth } from "@/lib/firebase/client";
 import { authFetch } from "@/lib/api-client";
 import { readSessionProfile } from "@/lib/session-profile";
+import { notifyAccountKeyUserChanged } from "@/lib/account-key-session";
 
 export interface UserProfile {
   display_name: string | null;
@@ -117,6 +118,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsub = onAuthStateChanged((u) => {
       setUser(u);
       setLoading(false);
+      // The signed-in user left this tab — a sign-out here or in another tab, a
+      // revoked session — so the account key locks at once; a user arriving
+      // changes nothing.
+      notifyAccountKeyUserChanged(u);
       if (u) void refreshProfile();
       else setProfile(null);
     });

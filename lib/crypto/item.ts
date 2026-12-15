@@ -7,7 +7,7 @@
  * container  = H || for each chunk: u32be(12 + len(chunk_i) + 16) || iv_i || ct_i
  */
 
-import { concatBytes, equalBytes, utf8Encode, utf8Decode } from "./bytes.ts";
+import { concatBytes, equalBytes, utf8Encode, utf8Decode, wipe } from "./bytes.ts";
 import type { Rng } from "./bytes.ts";
 import { CryptoError } from "./errors.ts";
 import { unwrapKey, wrapContextItem, wrapKey } from "./account.ts";
@@ -138,47 +138,56 @@ export async function decryptItem(
   const aesKey = await importAesKey(dataKey);
   const header = container.slice(0, HEADER_LEN);
   const chunks: Uint8Array[] = [];
-  let offset = HEADER_LEN;
-  for (let i = 0; i < count; i++) {
-    const declared = view.getUint32(offset, false);
-    const want = Math.min(chunkSize, plainLen - i * chunkSize);
-    if (declared !== IV_LEN + want + TAG_LEN) throw new CryptoError("CORRUPT");
-    const iv = container.slice(offset + 4, offset + 4 + IV_LEN);
-    const ciphertext = container.slice(offset + 4 + IV_LEN, offset + 4 + declared);
-    const isLast = i === count - 1;
-    const aad = concatBytes(header, u32be(i), new Uint8Array([isLast ? 1 : 0]));
-    let plain: ArrayBuffer;
-    try {
-      plain = await globalThis.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(aad), tagLength: 128 },
-        aesKey,
-        toBuffer(ciphertext),
-      );
-    } catch {
-      throw new CryptoError("DECRYPT_FAILED");
+  let plaintext: Uint8Array | null = null;
+  try {
+    let offset = HEADER_LEN;
+    for (let i = 0; i < count; i++) {
+      const declared = view.getUint32(offset, false);
+      const want = Math.min(chunkSize, plainLen - i * chunkSize);
+      if (declared !== IV_LEN + want + TAG_LEN) throw new CryptoError("CORRUPT");
+      const iv = container.slice(offset + 4, offset + 4 + IV_LEN);
+      const ciphertext = container.slice(offset + 4 + IV_LEN, offset + 4 + declared);
+      const isLast = i === count - 1;
+      const aad = concatBytes(header, u32be(i), new Uint8Array([isLast ? 1 : 0]));
+      let plain: ArrayBuffer;
+      try {
+        plain = await globalThis.crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(aad), tagLength: 128 },
+          aesKey,
+          toBuffer(ciphertext),
+        );
+      } catch {
+        throw new CryptoError("DECRYPT_FAILED");
+      }
+      chunks.push(new Uint8Array(plain));
+      offset += 4 + declared;
     }
-    chunks.push(new Uint8Array(plain));
-    offset += 4 + declared;
-  }
-  const plaintext = concatBytes(...chunks);
-  if (plaintext.length < 4) throw new CryptoError("BAD_FORMAT");
+    plaintext = concatBytes(...chunks);
+    if (plaintext.length < 4) throw new CryptoError("BAD_FORMAT");
 
-  const plainView = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
-  const metaLen = plainView.getUint32(0, false);
-  if (metaLen > MAX_META_LEN || 4 + metaLen > plaintext.length) throw new CryptoError("BAD_FORMAT");
-  let metaText: string;
-  try {
-    metaText = utf8Decode(plaintext.slice(4, 4 + metaLen));
-  } catch {
-    throw new CryptoError("BAD_FORMAT");
+    const plainView = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
+    const metaLen = plainView.getUint32(0, false);
+    if (metaLen > MAX_META_LEN || 4 + metaLen > plaintext.length) throw new CryptoError("BAD_FORMAT");
+    let metaText: string;
+    try {
+      metaText = utf8Decode(plaintext.slice(4, 4 + metaLen));
+    } catch {
+      throw new CryptoError("BAD_FORMAT");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(metaText);
+    } catch {
+      throw new CryptoError("BAD_FORMAT");
+    }
+    // The returned plaintext is the one copy that leaves: a fresh slice, so the
+    // chunk answers and the concatenated buffer are zeroed behind it, on success
+    // and on every throw.
+    return { meta: validateItemMeta(parsed), plaintext: plaintext.slice(4 + metaLen) };
+  } finally {
+    for (const chunk of chunks) wipe(chunk);
+    if (plaintext !== null) wipe(plaintext);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(metaText);
-  } catch {
-    throw new CryptoError("BAD_FORMAT");
-  }
-  return { meta: validateItemMeta(parsed), plaintext: plaintext.slice(4 + metaLen) };
 }
 
 /** SHA-256 of the whole container: the item's commitment. */

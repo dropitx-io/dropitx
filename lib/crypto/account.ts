@@ -75,7 +75,16 @@ export async function derivePassphraseKek(
   iterations: number = PBKDF2_ITERATIONS,
 ): Promise<Uint8Array> {
   if (!Number.isInteger(iterations) || iterations < 1) throw new CryptoError("BAD_FORMAT");
-  const pmk = await pbkdf2(utf8Encode(normalizePassphrase(passphrase)), salt, iterations);
+  const passBytes = utf8Encode(normalizePassphrase(passphrase));
+  const passBuffer = toBuffer(passBytes); // the ArrayBuffer copy SubtleCrypto imports
+  let pmk: Uint8Array;
+  try {
+    pmk = await pbkdf2(passBuffer, salt, iterations);
+  } finally {
+    // The passphrase's byte copies are wiped, not left to the collector.
+    wipe(passBytes);
+    wipe(new Uint8Array(passBuffer));
+  }
   let kek: Uint8Array;
   try {
     kek = await hkdf32(pmk, salt, INFO_PASS);
@@ -301,10 +310,10 @@ function draw(rng: Rng | undefined, n: number): Uint8Array {
   return bytes;
 }
 
-async function pbkdf2(password: Uint8Array, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+async function pbkdf2(password: ArrayBuffer, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
   const material = await globalThis.crypto.subtle.importKey(
     "raw",
-    toBuffer(password),
+    password,
     "PBKDF2",
     false,
     ["deriveBits"],
