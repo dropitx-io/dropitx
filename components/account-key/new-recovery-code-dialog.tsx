@@ -49,8 +49,9 @@ export function NewRecoveryCodeDialog({ open, onOpenChange }: NewRecoveryCodeDia
           <>
             <DialogTitle className="text-lg font-semibold">Your new recovery code</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">
-              The recovery code is a second way in, not a second factor. The old code stopped working. We cannot show
-              this code again. We cannot reset your passphrase.
+              The recovery code is a second way in, not a second factor. The old code stopped working. A copy of the
+              record taken before this change, with the old code, still opens the items sealed before it. We cannot
+              show this code again. We cannot reset your passphrase.
             </DialogDescription>
             <RecoveryCodeView code={recoveryCode} />
             <div className="flex justify-end pt-2">
@@ -63,8 +64,9 @@ export function NewRecoveryCodeDialog({ open, onOpenChange }: NewRecoveryCodeDia
           <>
             <DialogTitle className="text-lg font-semibold">New recovery code</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">
-              A new code replaces the old one at once: the old code stops working. The recovery code is a second way in,
-              not a second factor.
+              A new code replaces the old one at once: the old code stops working. A copy of the record taken before
+              this change, with the old code, still opens the items sealed before it. The recovery code is a second way
+              in, not a second factor.
             </DialogDescription>
             {error && (
               <p role="alert" className="text-xs text-destructive">

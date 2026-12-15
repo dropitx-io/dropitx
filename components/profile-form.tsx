@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/components/auth-provider";
+import { lock } from "@/lib/account-key-session";
 import { apiErrorDetail } from "@/lib/api-client";
 import { usernameError } from "@/lib/username";
 import { putProfile, type ProfileResponseBody } from "@/lib/profile-api";
@@ -99,6 +100,9 @@ export function ProfileForm({ userId, displayName, avatarUrl, username: initialU
     setSigningOut(true);
     try {
       await signOut();
+      // The account key lives in tab memory: a client-side navigation would carry it
+      // to the public landing page, so lock it before leaving.
+      lock();
       router.push("/");
     } catch {
       toast.error("Failed to sign out");

@@ -476,10 +476,23 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
   if (generation !== null) assertSameGeneration(generation);
   const rewrapped = await rewrapAccountPassphrase(recovered, newPassphrase, salt, rng, factor);
   if (generation !== null) assertSameGeneration(generation);
+  // Everything the flow would store is derived before the PUT, so no await
+  // remains after a landed write: a lock during the PUT wipes what was drawn
+  // and stores nothing.
+  const nextItemWrapKey = await deriveItemWrapKey(recovered, salt);
+  if (generation !== null) assertSameGeneration(generation);
+  const nextDigest = await passphraseDigestOf(newPassphrase);
+  if (generation !== null) assertSameGeneration(generation);
+  const wipeDrawn = () => {
+    wipe(recovered);
+    wipe(nextItemWrapKey);
+    wipe(nextDigest);
+  };
   let record: AccountKeyRecordDto;
   try {
     record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, factor);
   } catch (error) {
+    if (generation !== null && lockedDuring(generation)) wipeDrawn();
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
       await refresh();
       throw error;
@@ -490,11 +503,12 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
   if (generation !== null && lockedDuring(generation)) {
     // The tab locked while the write was in flight. The change landed, so the
     // flow succeeds — but the lock stands: no keys go back into memory.
+    wipeDrawn();
     return;
   }
   masterKey = recovered;
-  itemWrapKey = await deriveItemWrapKey(masterKey, recordSalt as Uint8Array);
-  passphraseDigest = await passphraseDigestOf(newPassphrase);
+  itemWrapKey = nextItemWrapKey;
+  passphraseDigest = nextDigest;
   setStatus("unlocked");
   armAutoLock();
 }
@@ -517,10 +531,15 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
   assertSameGeneration(generation);
   const rewrapped = await rewrapAccountPassphrase(session.masterKey, next, salt, rng, factor);
   assertSameGeneration(generation);
+  // Derived before the PUT, so no await remains after a landed write: a lock
+  // during the PUT leaves nothing of this flow in memory.
+  const nextDigest = await passphraseDigestOf(next);
+  assertSameGeneration(generation);
   let record: AccountKeyRecordDto;
   try {
     record = await replaceWith(rewrapped, recordMkWrappedRecovery as Uint8Array, factor);
   } catch (error) {
+    if (lockedDuring(generation)) wipe(nextDigest);
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
       await refresh();
       throw error;
@@ -530,9 +549,10 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
   adoptRecord(record);
   if (lockedDuring(generation)) {
     // The lock stands; the landed change is adopted as public fields only.
+    wipe(nextDigest);
     return;
   }
-  passphraseDigest = await passphraseDigestOf(next);
+  passphraseDigest = nextDigest;
 }
 
 /** A fresh recovery code and wrap for the same master key; the code is shown once by the caller. */
@@ -600,7 +620,10 @@ export async function sealItem(plaintext: Uint8Array, meta: ItemMeta): Promise<S
 
 /**
  * Unwraps the data key with the session's item wrap key and opens the container.
- * A lock between the two awaits stops the flow before any plaintext is returned.
+ * A lock between the two awaits stops the flow before any plaintext is returned:
+ * a lock during the unwrap surfaces as INVALID_STATE (the wiped wrap key can
+ * make the unwrap itself fail, which is not a decrypt failure of the item), and
+ * a lock during the decrypt wipes the plaintext before it is thrown away.
  */
 export async function openItem(
   container: Uint8Array,
@@ -608,13 +631,29 @@ export async function openItem(
 ): Promise<{ meta: ItemMeta; plaintext: Uint8Array }> {
   const session = assertUnlocked();
   const generation = captureGeneration();
-  const dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
+  let dataKey: Uint8Array;
+  try {
+    dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
+  } catch (error) {
+    if (error instanceof CryptoError && lockedDuring(generation)) {
+      // The lock zeroed the item wrap key mid-unwrap: the failure is the lock,
+      // not a broken container, and the words must say so.
+      throw new AccountKeyError("INVALID_STATE");
+    }
+    throw error;
+  }
   if (lockedDuring(generation)) {
     wipe(dataKey);
     throw new AccountKeyError("INVALID_STATE");
   }
   try {
-    return await decryptItem(container, dataKey);
+    const opened = await decryptItem(container, dataKey);
+    if (lockedDuring(generation)) {
+      // The tab locked while the item was being opened: no plaintext leaves.
+      wipe(opened.plaintext);
+      throw new AccountKeyError("INVALID_STATE");
+    }
+    return opened;
   } finally {
     wipe(dataKey);
   }
@@ -627,6 +666,22 @@ export function __accountKeySessionInternals(): {
   masterKey: Uint8Array | null;
   itemWrapKey: Uint8Array | null;
   passphraseDigest: Uint8Array | null;
+  recordSalt: Uint8Array | null;
+  recordMkWrappedPass: Uint8Array | null;
+  recordMkWrappedRecovery: Uint8Array | null;
+  recordIterations: number | null;
+  recordUpdatedAt: string | null;
 } {
-  return { masterKey, itemWrapKey, passphraseDigest };
+  return {
+    masterKey,
+    itemWrapKey,
+    passphraseDigest,
+    // Copies, never the live arrays: a caller writing into these must not
+    // reach the session's record fields.
+    recordSalt: recordSalt ? recordSalt.slice() : null,
+    recordMkWrappedPass: recordMkWrappedPass ? recordMkWrappedPass.slice() : null,
+    recordMkWrappedRecovery: recordMkWrappedRecovery ? recordMkWrappedRecovery.slice() : null,
+    recordIterations,
+    recordUpdatedAt,
+  };
 }

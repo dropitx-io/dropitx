@@ -1,13 +1,17 @@
 /**
  * Passphrase policy for the account key, at the product level (spec:
  * docs/e2ee-dxe1.md keeps the module floor at 8 code points; this policy asks
- * for 12). Checks, in order: NFC length 12..128 code points, no lone surrogate,
- * not on the bundled common-password list. No strength score — a verdict and a
- * one-line hint, that is all.
+ * for 15 — the account passphrase has no second factor, and OWASP's
+ * Authentication Cheat Sheet treats passwords under 15 characters as weak
+ * without MFA). Checks, in order: no lone surrogate, on the bundled common
+ * list, then NFC length 15..128 code points. No strength score — a
+ * verdict and a one-line hint, that is all.
  *
- * The common list ships as 10,000 SHA-256 digests (lib/passphrase-blocklist.generated.ts,
- * built by scripts/build-passphrase-blocklist.mjs). It is loaded lazily on the first
- * common check, so the main bundle never carries it. No network call at use time.
+ * The common list ships as 9,728 SHA-256 digests (lib/passphrase-blocklist.generated.ts,
+ * built by scripts/build-passphrase-blocklist.mjs: every entry of the pinned
+ * SecLists source whose NFC-lowercased form has at least 15 code points, one
+ * digest per distinct entry). It is loaded lazily on the first common check, so
+ * the main bundle never carries it. No network call at use time.
  *
  * This module is imported dynamically (by the account-key dialogs and by the
  * account-key session) precisely so that the generated data stays out of the
@@ -16,7 +20,7 @@
 
 import { normalizePassphrase } from "./crypto/account.ts";
 
-export const PASSPHRASE_MIN_CODE_POINTS = 12;
+export const PASSPHRASE_MIN_CODE_POINTS = 15;
 export const PASSPHRASE_MAX_CODE_POINTS = 128;
 
 /** One line, always the same, shown whenever a passphrase is refused. */

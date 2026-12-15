@@ -16,7 +16,7 @@ export function policyAssessmentWords(policy?: PassphraseAssessment): string {
   const hint = policy?.hint ?? "Try 4 or 5 unrelated words.";
   switch (policy?.reason) {
     case "too_short":
-      return `That passphrase is too short — use at least 12 characters. ${hint}`;
+      return `That passphrase is too short — use at least 15 characters. ${hint}`;
     case "too_long":
       return `That passphrase is too long — use at most 128 characters. ${hint}`;
     case "lone_surrogate":
@@ -55,6 +55,10 @@ export function accountKeyErrorWords(error: unknown): string {
         return policyAssessmentWords(error.policy);
       case "INVALID_STATE":
         return "The key locked during the operation. Nothing was changed.";
+      case "EXISTS":
+        return "An account key already exists. Unlock it instead.";
+      case "NETWORK":
+        return "Could not reach the server. A change that was being saved may or may not have gone through — check the Encryption section before trying again.";
       default:
         return "Could not reach the server. Nothing was changed.";
     }
