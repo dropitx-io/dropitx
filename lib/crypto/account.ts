@@ -1,0 +1,236 @@
+/**
+ * Account keys: passphrase and recovery-code KDFs, key wrapping, account lifecycle.
+ * Spec: docs/e2ee-dxe1.md, sections 4 and 8.
+ *
+ * passphrase --PBKDF2-SHA256--> PMK --HKDF--> KEK_pass --wrap--> MK
+ * recovery secret ---------------------------HKDF--> KEK_rec --wrap--> MK
+ */
+
+import { concatBytes, utf8Encode, wipe } from "./bytes.ts";
+import type { Rng } from "./bytes.ts";
+import { CryptoError } from "./errors.ts";
+import { recoveryCodeFromSecret, recoverySecretFromCode } from "./recovery.ts";
+
+export const PBKDF2_ITERATIONS = 600000;
+
+const KEY_LEN = 32;
+const IV_LEN = 12;
+const SALT_LEN = 16;
+const TAG_LEN = 16;
+const RECOVERY_SECRET_LEN = 15;
+
+const INFO_PASS = utf8Encode("DXE1 account kek passphrase");
+const INFO_RECOVERY = utf8Encode("DXE1 account kek recovery");
+const INFO_ITEM = utf8Encode("DXE1 item wrap");
+const ITEM_WRAP_PREFIX = utf8Encode("DXE1 wrap item");
+
+/** AAD when the master key is wrapped under the passphrase KEK. */
+export const WRAP_CONTEXT_ACCOUNT = utf8Encode("DXE1 wrap account");
+/** AAD when the master key is wrapped under the recovery KEK. */
+export const WRAP_CONTEXT_RECOVERY = utf8Encode("DXE1 wrap account-recovery");
+
+/** AAD binding a wrapped item key to one container: "DXE1 wrap item" || SHA-256(container). */
+export async function wrapContextItem(container: Uint8Array): Promise<Uint8Array> {
+  return concatBytes(ITEM_WRAP_PREFIX, await sha256(container));
+}
+
+/** Everything createAccount returns; raw bytes stay in the caller's memory. */
+export interface AccountMaterial {
+  salt: Uint8Array;
+  recoverySecret: Uint8Array;
+  recoveryCode: string;
+  masterKey: Uint8Array;
+  mkWrappedPass: Uint8Array;
+  mkWrappedRecovery: Uint8Array;
+}
+
+/** Unicode normalization form NFC, as the format requires before UTF-8. */
+export function normalizePassphrase(passphrase: string): string {
+  return passphrase.normalize("NFC");
+}
+
+/** Passphrase policy: 8 to 128 code points after NFC. */
+export function isAcceptablePassphrase(passphrase: string): boolean {
+  const length = [...normalizePassphrase(passphrase)].length;
+  return length >= 8 && length <= 128;
+}
+
+/** KEK_pass = HKDF-SHA256(PBKDF2-HMAC-SHA256(utf8(NFC(passphrase)), salt, iterations, 32), salt, info). */
+export async function derivePassphraseKek(
+  passphrase: string,
+  salt: Uint8Array,
+  iterations: number = PBKDF2_ITERATIONS,
+): Promise<Uint8Array> {
+  if (!Number.isInteger(iterations) || iterations < 1) throw new CryptoError("BAD_FORMAT");
+  const pmk = await pbkdf2(utf8Encode(normalizePassphrase(passphrase)), salt, iterations);
+  const kek = await hkdf32(pmk, salt, INFO_PASS);
+  wipe(pmk);
+  return kek;
+}
+
+/** KEK_rec = HKDF-SHA256(ikm = recovery secret, salt = account salt, info). */
+export async function deriveRecoveryKek(recoverySecret: Uint8Array, salt: Uint8Array): Promise<Uint8Array> {
+  return hkdf32(recoverySecret, salt, INFO_RECOVERY);
+}
+
+/** K_item = HKDF-SHA256(ikm = master key, salt = account salt, info). */
+export async function deriveItemWrapKey(masterKey: Uint8Array, salt: Uint8Array): Promise<Uint8Array> {
+  return hkdf32(masterKey, salt, INFO_ITEM);
+}
+
+/** AES-256-GCM under the KEK: output is iv || ciphertext+tag (60 bytes for a 32-byte key). */
+export async function wrapKey(
+  kek: Uint8Array,
+  keyToWrap: Uint8Array,
+  context: Uint8Array,
+  rng?: Rng,
+): Promise<Uint8Array> {
+  const iv = draw(rng, IV_LEN);
+  const key = await importAesKey(kek);
+  const ciphertext = await globalThis.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(context), tagLength: 128 },
+    key,
+    toBuffer(keyToWrap),
+  );
+  return concatBytes(iv, new Uint8Array(ciphertext));
+}
+
+/** Reverse of wrapKey; a tag failure throws DECRYPT_FAILED and returns nothing. */
+export async function unwrapKey(
+  kek: Uint8Array,
+  wrapped: Uint8Array,
+  context: Uint8Array,
+): Promise<Uint8Array> {
+  if (wrapped.length < IV_LEN + TAG_LEN) throw new CryptoError("BAD_FORMAT");
+  const iv = wrapped.slice(0, IV_LEN);
+  const ciphertext = wrapped.slice(IV_LEN);
+  const key = await importAesKey(kek);
+  try {
+    const plain = await globalThis.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(context), tagLength: 128 },
+      key,
+      toBuffer(ciphertext),
+    );
+    return new Uint8Array(plain);
+  } catch {
+    throw new CryptoError("DECRYPT_FAILED");
+  }
+}
+
+/**
+ * Create an account: draws salt (16), recovery secret (15), master key (32), then the two
+ * wrap IVs (12 each), in that order, from rng. Throws BAD_FORMAT on an unacceptable passphrase.
+ */
+export async function createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial> {
+  if (!isAcceptablePassphrase(passphrase)) throw new CryptoError("BAD_FORMAT");
+  const salt = draw(rng, SALT_LEN);
+  const recoverySecret = draw(rng, RECOVERY_SECRET_LEN);
+  const masterKey = draw(rng, KEY_LEN);
+  const kekPass = await derivePassphraseKek(passphrase, salt);
+  const mkWrappedPass = await wrapKey(kekPass, masterKey, WRAP_CONTEXT_ACCOUNT, rng);
+  wipe(kekPass);
+  const kekRec = await deriveRecoveryKek(recoverySecret, salt);
+  const mkWrappedRecovery = await wrapKey(kekRec, masterKey, WRAP_CONTEXT_RECOVERY, rng);
+  wipe(kekRec);
+  return {
+    salt,
+    recoverySecret,
+    recoveryCode: recoveryCodeFromSecret(recoverySecret),
+    masterKey,
+    mkWrappedPass,
+    mkWrappedRecovery,
+  };
+}
+
+/** Unwrap the master key with a passphrase; mk_wrapped_pass doubles as the passphrase verifier. */
+export async function unlockAccount(
+  passphrase: string,
+  salt: Uint8Array,
+  mkWrappedPass: Uint8Array,
+  iterations?: number,
+): Promise<Uint8Array> {
+  const kek = await derivePassphraseKek(passphrase, salt, iterations ?? PBKDF2_ITERATIONS);
+  try {
+    return await unwrapKey(kek, mkWrappedPass, WRAP_CONTEXT_ACCOUNT);
+  } catch (error) {
+    if (error instanceof CryptoError && error.code === "DECRYPT_FAILED") {
+      throw new CryptoError("WRONG_PASSPHRASE");
+    }
+    throw error;
+  } finally {
+    wipe(kek);
+  }
+}
+
+/** Unwrap the master key with a recovery code; a malformed code is BAD_FORMAT. */
+export async function recoverAccount(
+  recoveryCode: string,
+  salt: Uint8Array,
+  mkWrappedRecovery: Uint8Array,
+): Promise<Uint8Array> {
+  const recoverySecret = recoverySecretFromCode(recoveryCode);
+  const kek = await deriveRecoveryKek(recoverySecret, salt);
+  try {
+    return await unwrapKey(kek, mkWrappedRecovery, WRAP_CONTEXT_RECOVERY);
+  } catch (error) {
+    if (error instanceof CryptoError && error.code === "DECRYPT_FAILED") {
+      throw new CryptoError("WRONG_RECOVERY_CODE");
+    }
+    throw error;
+  } finally {
+    wipe(kek);
+  }
+}
+
+// --- Web Crypto helpers (no window/document here: the module runs in Node too) ---
+
+function toBuffer(bytes: Uint8Array): ArrayBuffer {
+  const out = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(out).set(bytes);
+  return out;
+}
+
+function draw(rng: Rng | undefined, n: number): Uint8Array {
+  const bytes = rng ? rng(n) : globalThis.crypto.getRandomValues(new Uint8Array(n));
+  if (bytes.length !== n) throw new CryptoError("BAD_FORMAT");
+  return bytes;
+}
+
+async function pbkdf2(password: Uint8Array, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const material = await globalThis.crypto.subtle.importKey(
+    "raw",
+    toBuffer(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: toBuffer(salt), iterations },
+    material,
+    KEY_LEN * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+async function hkdf32(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Promise<Uint8Array> {
+  const material = await globalThis.crypto.subtle.importKey("raw", toBuffer(ikm), "HKDF", false, [
+    "deriveBits",
+  ]);
+  const bits = await globalThis.crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt: toBuffer(salt), info: toBuffer(info) },
+    material,
+    KEY_LEN * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+async function importAesKey(raw: Uint8Array): Promise<CryptoKey> {
+  return globalThis.crypto.subtle.importKey("raw", toBuffer(raw), { name: "AES-GCM" }, false, [
+    "encrypt",
+    "decrypt",
+  ]);
+}
+
+async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", toBuffer(bytes)));
+}
