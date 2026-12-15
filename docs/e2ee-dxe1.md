@@ -1,6 +1,6 @@
 # DXE1 — the DropItX encrypted envelope, version 1
 
-Status: fixed contract for Stage 1 (15 Dec 2026). Owner of changes: the dropitx maintainers. Do not change a byte layout or a constant in a PR without a new version number and the maintainers' written OK.
+Status: fixed contract for Stage 1 (15 Dec 2026; on 16 Dec 2026 the product passphrase minimum was raised from 12 to 15 code points — no byte layout and no constant of this format changed). Owner of changes: the dropitx maintainers. Do not change a byte layout or a constant in a PR without a new version number and the maintainers' written OK.
 
 Two code bases implement this format and must produce identical bytes:
 `dropitx-io/dropitx` (web, `lib/crypto/`) and `dropitx-io/dropitx-cli` (`src/crypto/`).
@@ -52,7 +52,7 @@ Info strings (UTF-8, no trailing NUL): `"DXE1 account kek passphrase"`, `"DXE1 a
 - **base64url**: RFC 4648 section 5, no `=` padding, canonical. Decoders reject `=`, whitespace, characters outside `A-Z a-z 0-9 - _`, a length of 4k+1, and non-canonical trailing bits (re-encoding the decoded bytes must reproduce the input).
 - **hex**: lowercase.
 - **Recovery code**: Crockford base32 of the 15-byte secret, big-endian, 5 bits per symbol, most significant first, alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (no I, L, O, U). 24 symbols, shown as six groups of four joined by `-`: `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. Decoding: drop spaces and hyphens, upper-case, map `O o → 0` and `I i L l → 1`, then require exactly 24 symbols from the alphabet.
-- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points, and no lone surrogate (UTF-8 would replace it, so two different passphrases would open one account). This is the format's floor only. The product policy on top of it (minimum 12 code points, and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced by the setup UI (web PR 4) and the CLI (PR 6) before this function is reached.
+- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points, and no lone surrogate (UTF-8 would replace it, so two different passphrases would open one account). This is the format's floor only. The product policy on top of it (a minimum of 15 code points — the account passphrase has no second factor, and a password under 15 is weak without one — and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced with the same minimum by the web app's account-key dialogs (web PR 4) and by the CLI (PR 6), before this function is reached.
 
 ## 4. Key derivation and wrapping
 
