@@ -609,7 +609,10 @@ export async function openItem(
   const session = assertUnlocked();
   const generation = captureGeneration();
   const dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
-  assertSameGeneration(generation);
+  if (lockedDuring(generation)) {
+    wipe(dataKey);
+    throw new AccountKeyError("INVALID_STATE");
+  }
   try {
     return await decryptItem(container, dataKey);
   } finally {
