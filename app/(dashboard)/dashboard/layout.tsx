@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/firebase/server";
 import { AccountSetupState } from "@/components/account-setup-state";
+import { AccountKeyProvider } from "@/components/account-key-provider";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { loadShellProps } from "@/components/app-shell/load-shell-props";
 
@@ -17,5 +18,9 @@ export default async function DashboardLayout({
 
   const { needsSetup, ...shell } = await loadShellProps(session);
 
-  return <DashboardShell {...shell}>{needsSetup ? <AccountSetupState /> : children}</DashboardShell>;
+  return (
+    <AccountKeyProvider>
+      <DashboardShell {...shell}>{needsSetup ? <AccountSetupState /> : children}</DashboardShell>
+    </AccountKeyProvider>
+  );
 }

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import { getSessionUser } from "@/lib/firebase/server";
 import { EditorShell } from "@/components/editor-shell";
+import { AccountKeyProvider } from "@/components/account-key-provider";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { Wordmark } from "@/components/brand-mark";
 import { loadShellProps } from "@/components/app-shell/load-shell-props";
@@ -33,7 +34,9 @@ export default async function EditorPage() {
         storageUsedBytes={shell.storageUsedBytes}
         sheetClassName={EDITOR_SHEET}
       >
-        <EditorShell />
+        <AccountKeyProvider>
+          <EditorShell />
+        </AccountKeyProvider>
       </DashboardShell>
     );
   }
