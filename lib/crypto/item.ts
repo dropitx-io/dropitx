@@ -65,13 +65,17 @@ export async function encryptItem(
   plaintext: Uint8Array,
   meta: ItemMeta,
   rng?: Rng,
-  opts?: { chunkSize?: number },
+  opts?: { chunkSize?: number; maxPlainSize?: number },
 ): Promise<EncryptedItem> {
   const validMeta = validateItemMeta(meta);
   const chunkSize = opts?.chunkSize ?? DEFAULT_CHUNK;
   if (!Number.isInteger(chunkSize) || chunkSize < MIN_CHUNK || chunkSize > MAX_CHUNK) {
     throw new CryptoError("BAD_FORMAT");
   }
+  // The writer guard equals the reader guard: reject before building anything.
+  const maxPlainSize = opts?.maxPlainSize ?? DEFAULT_MAX_PLAIN;
+  if (!Number.isSafeInteger(maxPlainSize) || maxPlainSize < 0) throw new CryptoError("BAD_FORMAT");
+  if (plaintext.length > maxPlainSize) throw new CryptoError("TOO_LARGE");
   const metaJson = JSON.stringify(validMeta);
   const metaBytes = utf8Encode(metaJson);
   if (metaBytes.length > MAX_META_LEN) throw new CryptoError("BAD_FORMAT");
@@ -79,6 +83,8 @@ export async function encryptItem(
   const plainLen = body.length;
   const count = Math.max(1, Math.ceil(plainLen / chunkSize));
   const dataKey = draw(rng, KEY_LEN);
+  // A wrong-length draw never reaches SubtleCrypto as a raw exception.
+  if (dataKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   const header = concatBytes(MAGIC, u32be(chunkSize), u64be(plainLen));
   const aesKey = await importAesKey(dataKey);
   const parts: Uint8Array[] = [header];
@@ -107,7 +113,9 @@ export async function decryptItem(
   dataKey: Uint8Array,
   opts?: { maxPlainSize?: number },
 ): Promise<{ meta: ItemMeta; plaintext: Uint8Array }> {
+  if (dataKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   const maxPlainSize = opts?.maxPlainSize ?? DEFAULT_MAX_PLAIN;
+  if (!Number.isSafeInteger(maxPlainSize) || maxPlainSize < 0) throw new CryptoError("BAD_FORMAT");
   const magicPresent = container.length >= MAGIC.length && equalBytes(container.slice(0, MAGIC.length), MAGIC);
   if (!magicPresent && container.length >= MAGIC.length) throw new CryptoError("UNSUPPORTED_VERSION");
   if (container.length < HEADER_LEN + 4 + IV_LEN + TAG_LEN) throw new CryptoError("BAD_FORMAT");
@@ -182,6 +190,7 @@ export async function wrapItemKey(
   itemWrapKey: Uint8Array,
   rng?: Rng,
 ): Promise<Uint8Array> {
+  if (dataKey.length !== KEY_LEN || itemWrapKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   return wrapKey(itemWrapKey, dataKey, await wrapContextItem(container), rng);
 }
 
@@ -191,6 +200,7 @@ export async function unwrapItemKey(
   wrappedDataKey: Uint8Array,
   itemWrapKey: Uint8Array,
 ): Promise<Uint8Array> {
+  if (itemWrapKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   return unwrapKey(itemWrapKey, wrappedDataKey, await wrapContextItem(container));
 }
 

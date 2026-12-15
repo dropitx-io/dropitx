@@ -40,6 +40,7 @@ Only what Web Crypto offers in every supported browser and in Node 20 and 22: AE
 | RECOVERY_SECRET_LEN | 15 bytes (120 bits) |
 | MAX_META_LEN | 16,384 bytes |
 | DEFAULT_MAX_PLAIN | 52,428,800 bytes (50 MiB): the reader guard and the Stage 1 product cap. Tests that need more pass `maxPlainSize` explicitly |
+| MAX_ITERATIONS | 10,000,000 (the server's ceiling for `kdf_iterations`; a record above it is `BAD_FORMAT`, so a hostile record cannot pin a CPU core) |
 | Randomness | `crypto.getRandomValues` only (Node: `crypto.getRandomValues` from `node:crypto` or the global `crypto`) |
 
 Every HKDF in this format uses SHA-256, outputs 32 bytes, and uses the **account salt** as its salt.
@@ -48,10 +49,10 @@ Info strings (UTF-8, no trailing NUL): `"DXE1 account kek passphrase"`, `"DXE1 a
 
 ## 3. Encodings
 
-- **base64url**: RFC 4648 section 5, no `=` padding. Decoders reject `=`, whitespace and characters outside `A-Z a-z 0-9 - _`.
+- **base64url**: RFC 4648 section 5, no `=` padding, canonical. Decoders reject `=`, whitespace, characters outside `A-Z a-z 0-9 - _`, a length of 4k+1, and non-canonical trailing bits (re-encoding the decoded bytes must reproduce the input).
 - **hex**: lowercase.
 - **Recovery code**: Crockford base32 of the 15-byte secret, big-endian, 5 bits per symbol, most significant first, alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (no I, L, O, U). 24 symbols, shown as six groups of four joined by `-`: `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. Decoding: drop spaces and hyphens, upper-case, map `O o → 0` and `I i L l → 1`, then require exactly 24 symbols from the alphabet.
-- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points. This is the format's floor only. The product policy on top of it (minimum 12 code points, and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced by the setup UI (web PR 4) and the CLI (PR 6) before this function is reached.
+- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points, and no lone surrogate (UTF-8 would replace it, so two different passphrases would open one account). This is the format's floor only. The product policy on top of it (minimum 12 code points, and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced by the setup UI (web PR 4) and the CLI (PR 6) before this function is reached.
 
 ## 4. Key derivation and wrapping
 
@@ -123,7 +124,7 @@ crypto/errors.ts     CryptoError, CryptoErrorCode
 crypto/recovery.ts   recoveryCodeFromSecret recoverySecretFromCode
 crypto/account.ts    normalizePassphrase isAcceptablePassphrase derivePassphraseKek deriveRecoveryKek
                      deriveItemWrapKey wrapKey unwrapKey createAccount unlockAccount recoverAccount
-                     WRAP_CONTEXT_ACCOUNT WRAP_CONTEXT_RECOVERY wrapContextItem PBKDF2_ITERATIONS
+                     WRAP_CONTEXT_ACCOUNT WRAP_CONTEXT_RECOVERY wrapContextItem PBKDF2_ITERATIONS MAX_ITERATIONS
 crypto/item.ts       encryptItem decryptItem containerCommitment wrapItemKey unwrapItemKey
                      DEFAULT_CHUNK MIN_CHUNK MAX_CHUNK MAX_META_LEN DEFAULT_MAX_PLAIN validateItemMeta
 crypto/link.ts       withKeyFragment parseKeyFragment stripFragment dataKeyToFragment
@@ -134,27 +135,29 @@ Signatures (Uint8Array everywhere for bytes; `Rng = (n: number) => Uint8Array`; 
 
 ```ts
 normalizePassphrase(p: string): string
-isAcceptablePassphrase(p: string): boolean            // 8..128 code points after NFC
+isAcceptablePassphrase(p: string): boolean            // 8..128 code points after NFC, and no lone surrogate
 derivePassphraseKek(passphrase: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<Uint8Array>
 deriveRecoveryKek(recoverySecret: Uint8Array, salt: Uint8Array): Promise<Uint8Array>
 deriveItemWrapKey(masterKey: Uint8Array, salt: Uint8Array): Promise<Uint8Array>
 wrapKey(kek: Uint8Array, keyToWrap: Uint8Array, context: Uint8Array, rng?: Rng): Promise<Uint8Array>
-unwrapKey(kek: Uint8Array, wrapped: Uint8Array, context: Uint8Array): Promise<Uint8Array>   // WRONG_PASSPHRASE / WRONG_RECOVERY_CODE come from the callers below
+unwrapKey(kek: Uint8Array, wrapped: Uint8Array, context: Uint8Array): Promise<Uint8Array>   // WRONG_PASSPHRASE / WRONG_RECOVERY_CODE come from the callers below. A wrap that is not 60 bytes, or that does not hold a 32-byte key, is CORRUPT
 createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial>                     // throws BAD_FORMAT if !isAcceptablePassphrase
-unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE; BAD_FORMAT when iterations is below PBKDF2_ITERATIONS (a weakened record fails closed)
-recoverAccount(recoveryCode: string, salt: Uint8Array, mkWrappedRecovery: Uint8Array): Promise<Uint8Array>                // WRONG_RECOVERY_CODE (a malformed code is BAD_FORMAT)
+unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE. BAD_FORMAT, before any derivation, when salt is not 16 bytes or iterations is present outside PBKDF2_ITERATIONS..MAX_ITERATIONS (NaN, non-integer, too low, too high): a weakened or hostile record fails closed
+recoverAccount(recoveryCode: string, salt: Uint8Array, mkWrappedRecovery: Uint8Array): Promise<Uint8Array>                // WRONG_RECOVERY_CODE; a malformed code or a salt that is not 16 bytes is BAD_FORMAT. The recovery secret is wiped in a finally block
 
 interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string. The raw recovery secret is not returned: the code is derived from it and it is wiped. createAccount wipes its intermediates (PMK, both KEKs, the recovery secret) on success and on error
 
 interface ItemMeta { v: 1; name: string; mime: string; kind: "text" | "binary" }
 interface EncryptedItem { container: Uint8Array; dataKey: Uint8Array; meta: ItemMeta }
 
-encryptItem(plaintext: Uint8Array, meta: ItemMeta, rng?: Rng, opts?: { chunkSize?: number }): Promise<EncryptedItem>
-decryptItem(container: Uint8Array, dataKey: Uint8Array, opts?: { maxPlainSize?: number }): Promise<{ meta: ItemMeta; plaintext: Uint8Array }>
+encryptItem(plaintext: Uint8Array, meta: ItemMeta, rng?: Rng, opts?: { chunkSize?: number; maxPlainSize?: number }): Promise<EncryptedItem>   // TOO_LARGE when the plaintext exceeds maxPlainSize (default DEFAULT_MAX_PLAIN): the writer guard equals the reader guard
+decryptItem(container: Uint8Array, dataKey: Uint8Array, opts?: { maxPlainSize?: number }): Promise<{ meta: ItemMeta; plaintext: Uint8Array }>   // maxPlainSize must be a non-negative safe integer, else BAD_FORMAT
 containerCommitment(container: Uint8Array): Promise<Uint8Array>       // SHA-256
 wrapItemKey(container: Uint8Array, dataKey: Uint8Array, itemWrapKey: Uint8Array, rng?: Rng): Promise<Uint8Array>
 unwrapItemKey(container: Uint8Array, wrappedDataKey: Uint8Array, itemWrapKey: Uint8Array): Promise<Uint8Array>   // DECRYPT_FAILED
 validateItemMeta(meta: unknown): ItemMeta                              // BAD_FORMAT
+// Every key argument of the five functions above (encryptItem, decryptItem, wrapItemKey, unwrapItemKey, withKeyFragment) must be 32 bytes, else BAD_FORMAT: a wrong-length key never reaches SubtleCrypto, so no raw DOMException leaves the module.
+withKeyFragment(url: string, key: Uint8Array): string                   // BAD_FORMAT unless the key is 32 bytes
 ```
 
 Rules for the code: TypeScript strict, no `any`, no new dependency, no top-level reference to `window` or `document` (the module also runs in Node and in tests). Keys are imported into SubtleCrypto as **non-extractable** `CryptoKey` objects; the raw bytes a function returns stay in the caller's memory. The 64-bit length uses `BigInt` with `DataView.setBigUint64` / `getBigUint64`, then a `Number.MAX_SAFE_INTEGER` check.
@@ -168,6 +171,7 @@ Rules for the code: TypeScript strict, no `any`, no new dependency, no top-level
 5. **Meta**: invalid JSON, `v` not 1, a missing key, an upper-case or pattern-failing `mime`, `name` over 1,024 code points, `kind` not `text` or `binary`.
 6. **Wraps**: wrong passphrase and wrong recovery code (including one symbol changed, and `U` in the code), a changed byte in a wrapped MK or DEK, a wrapped DEK presented with another container.
 7. **Determinism**: the same random stream gives the same container twice.
+8. **Record and input guards**: salt of any length other than 16; iterations 599,999, 10,000,001, NaN, 1.5; a wrap of 59 and 61 bytes; a wrap that holds a 31-byte key; a passphrase with a lone surrogate; a non-canonical base64url value (non-zero trailing bits); a 15-byte data key on a shape-valid container; `maxPlainSize` of NaN; a plaintext one byte over `DEFAULT_MAX_PLAIN` on encrypt; a key of the wrong length in `withKeyFragment`. Each gives its `CryptoError` code and never another exception.
 
 ## 10. Rules for callers (UI and API code)
 

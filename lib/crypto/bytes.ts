@@ -15,9 +15,14 @@ export function b64urlEncode(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-/** Strict base64url decode: rejects `=`, whitespace and any character outside A-Z a-z 0-9 - _. */
+/**
+ * Strict canonical base64url decode: rejects `=`, whitespace, any character outside
+ * A-Z a-z 0-9 - _, a length of 4k+1, and non-canonical trailing bits (re-encoding the
+ * decoded bytes must reproduce the input; four spellings of one key must not all open it).
+ */
 export function b64urlDecode(text: string): Uint8Array {
   if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new CryptoError("BAD_FORMAT");
+  if (text.length % 4 === 1) throw new CryptoError("BAD_FORMAT");
   const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
   const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
   let binary: string;
@@ -28,6 +33,7 @@ export function b64urlDecode(text: string): Uint8Array {
   }
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  if (b64urlEncode(out) !== text) throw new CryptoError("BAD_FORMAT");
   return out;
 }
 

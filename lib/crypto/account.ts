@@ -12,6 +12,8 @@ import { CryptoError } from "./errors.ts";
 import { recoveryCodeFromSecret, recoverySecretFromCode } from "./recovery.ts";
 
 export const PBKDF2_ITERATIONS = 600000;
+/** The server's ceiling for kdf_iterations: a record above it is rejected, not derived. */
+export const MAX_ITERATIONS = 10000000;
 
 const KEY_LEN = 32;
 const IV_LEN = 12;
@@ -51,10 +53,19 @@ export function normalizePassphrase(passphrase: string): string {
   return passphrase.normalize("NFC");
 }
 
-/** Passphrase policy: 8 to 128 code points after NFC. */
+/**
+ * Passphrase policy: 8 to 128 code points after NFC, and no lone surrogate — UTF-8
+ * would replace it (U+FFFD), so two different passphrases would open one account.
+ */
 export function isAcceptablePassphrase(passphrase: string): boolean {
-  const length = [...normalizePassphrase(passphrase)].length;
-  return length >= 8 && length <= 128;
+  const normalized = normalizePassphrase(passphrase);
+  const length = [...normalized].length;
+  if (length < 8 || length > 128) return false;
+  for (const symbol of normalized) {
+    const code = symbol.codePointAt(0) ?? 0;
+    if (code >= 0xd800 && code <= 0xdfff) return false;
+  }
+  return true;
 }
 
 /** KEK_pass = HKDF-SHA256(PBKDF2-HMAC-SHA256(utf8(NFC(passphrase)), salt, iterations, 32), salt, info). */
@@ -101,13 +112,17 @@ export async function wrapKey(
   return concatBytes(iv, new Uint8Array(ciphertext));
 }
 
-/** Reverse of wrapKey; a tag failure throws DECRYPT_FAILED and returns nothing. */
+/**
+ * Reverse of wrapKey; a tag failure throws DECRYPT_FAILED and returns nothing. A wrap
+ * that is not exactly 60 bytes (iv + 32-byte key + tag), or that decrypts to something
+ * other than a 32-byte key, is CORRUPT: wrong lengths never reach SubtleCrypto.
+ */
 export async function unwrapKey(
   kek: Uint8Array,
   wrapped: Uint8Array,
   context: Uint8Array,
 ): Promise<Uint8Array> {
-  if (wrapped.length < IV_LEN + TAG_LEN) throw new CryptoError("BAD_FORMAT");
+  if (wrapped.length !== IV_LEN + KEY_LEN + TAG_LEN) throw new CryptoError("CORRUPT");
   const iv = wrapped.slice(0, IV_LEN);
   const ciphertext = wrapped.slice(IV_LEN);
   const key = await importAesKey(kek);
@@ -117,8 +132,11 @@ export async function unwrapKey(
       key,
       toBuffer(ciphertext),
     );
-    return new Uint8Array(plain);
-  } catch {
+    const unwrapped = new Uint8Array(plain);
+    if (unwrapped.length !== KEY_LEN) throw new CryptoError("CORRUPT");
+    return unwrapped;
+  } catch (error) {
+    if (error instanceof CryptoError) throw error;
     throw new CryptoError("DECRYPT_FAILED");
   }
 }
@@ -158,8 +176,9 @@ export async function createAccount(passphrase: string, rng?: Rng): Promise<Acco
 
 /**
  * Unwrap the master key with a passphrase; mk_wrapped_pass doubles as the passphrase
- * verifier. BAD_FORMAT when iterations is present and below PBKDF2_ITERATIONS: a
- * weakened record fails closed, before any derivation.
+ * verifier. BAD_FORMAT, before any derivation, when the salt is not 16 bytes or when
+ * iterations is present outside PBKDF2_ITERATIONS..MAX_ITERATIONS (NaN, non-integer,
+ * too low, too high): a weakened or hostile record fails closed.
  */
 export async function unlockAccount(
   passphrase: string,
@@ -167,7 +186,13 @@ export async function unlockAccount(
   mkWrappedPass: Uint8Array,
   iterations?: number,
 ): Promise<Uint8Array> {
-  if (iterations !== undefined && iterations < PBKDF2_ITERATIONS) throw new CryptoError("BAD_FORMAT");
+  if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
+  if (
+    iterations !== undefined &&
+    (!Number.isInteger(iterations) || iterations < PBKDF2_ITERATIONS || iterations > MAX_ITERATIONS)
+  ) {
+    throw new CryptoError("BAD_FORMAT");
+  }
   const kek = await derivePassphraseKek(passphrase, salt, iterations ?? PBKDF2_ITERATIONS);
   try {
     return await unwrapKey(kek, mkWrappedPass, WRAP_CONTEXT_ACCOUNT);
@@ -181,24 +206,28 @@ export async function unlockAccount(
   }
 }
 
-/** Unwrap the master key with a recovery code; a malformed code is BAD_FORMAT. */
+/** Unwrap the master key with a recovery code; a malformed code or a salt that is not 16 bytes is BAD_FORMAT. */
 export async function recoverAccount(
   recoveryCode: string,
   salt: Uint8Array,
   mkWrappedRecovery: Uint8Array,
 ): Promise<Uint8Array> {
+  if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
   const recoverySecret = recoverySecretFromCode(recoveryCode);
-  const kek = await deriveRecoveryKek(recoverySecret, salt);
-  wipe(recoverySecret);
+  let kek: Uint8Array | undefined;
   try {
-    return await unwrapKey(kek, mkWrappedRecovery, WRAP_CONTEXT_RECOVERY);
-  } catch (error) {
-    if (error instanceof CryptoError && error.code === "DECRYPT_FAILED") {
-      throw new CryptoError("WRONG_RECOVERY_CODE");
+    kek = await deriveRecoveryKek(recoverySecret, salt);
+    try {
+      return await unwrapKey(kek, mkWrappedRecovery, WRAP_CONTEXT_RECOVERY);
+    } catch (error) {
+      if (error instanceof CryptoError && error.code === "DECRYPT_FAILED") {
+        throw new CryptoError("WRONG_RECOVERY_CODE");
+      }
+      throw error;
     }
-    throw error;
   } finally {
-    wipe(kek);
+    if (kek) wipe(kek);
+    wipe(recoverySecret);
   }
 }
 

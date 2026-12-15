@@ -14,8 +14,9 @@ export function dataKeyToFragment(dataKey: Uint8Array): string {
   return KEY_PREFIX + b64urlEncode(dataKey);
 }
 
-/** Append or replace the `#key=...` fragment of a URL. */
+/** Append or replace the `#key=...` fragment of a URL; the key must be 32 bytes. */
 export function withKeyFragment(url: string, dataKey: Uint8Array): string {
+  if (dataKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
   return stripFragment(url) + "#" + dataKeyToFragment(dataKey);
 }
 
