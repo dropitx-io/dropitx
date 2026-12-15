@@ -16,7 +16,8 @@ export const DEFAULT_CHUNK = 1048576;
 export const MIN_CHUNK = 1024;
 export const MAX_CHUNK = 1048576;
 export const MAX_META_LEN = 16384;
-export const DEFAULT_MAX_PLAIN = 1073741824;
+/** 50 MiB: the reader guard and the Stage 1 product cap (tests pass maxPlainSize to go higher). */
+export const DEFAULT_MAX_PLAIN = 52428800;
 
 const KEY_LEN = 32;
 const IV_LEN = 12;

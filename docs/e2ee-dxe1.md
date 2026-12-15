@@ -31,7 +31,7 @@ Only what Web Crypto offers in every supported browser and in Node 20 and 22: AE
 |---|---|
 | MAGIC | ASCII `DXE1` |
 | KEY_LEN | 32 bytes (AES-256) |
-| IV_LEN | 12 bytes, random, never reused under one key |
+| IV_LEN | 12 bytes, random (CSPRNG), never reused under one key. Bound: NIST SP 800-38D §8.3 allows at most 2^32 random IVs per key; this format allows at most 51,200 chunks per data key (50 MiB at the 1 KiB minimum chunk) and far fewer wraps per account |
 | TAG_LEN | 16 bytes (128-bit GCM tag) |
 | DEFAULT_CHUNK | 1,048,576 bytes |
 | MIN_CHUNK / MAX_CHUNK | 1,024 / 1,048,576 bytes |
@@ -39,7 +39,7 @@ Only what Web Crypto offers in every supported browser and in Node 20 and 22: AE
 | SALT_LEN | 16 bytes |
 | RECOVERY_SECRET_LEN | 15 bytes (120 bits) |
 | MAX_META_LEN | 16,384 bytes |
-| DEFAULT_MAX_PLAIN | 1,073,741,824 bytes (reader guard; callers pass smaller limits) |
+| DEFAULT_MAX_PLAIN | 52,428,800 bytes (50 MiB): the reader guard and the Stage 1 product cap. Tests that need more pass `maxPlainSize` explicitly |
 | Randomness | `crypto.getRandomValues` only (Node: `crypto.getRandomValues` from `node:crypto` or the global `crypto`) |
 
 Every HKDF in this format uses SHA-256, outputs 32 bytes, and uses the **account salt** as its salt.
@@ -51,7 +51,7 @@ Info strings (UTF-8, no trailing NUL): `"DXE1 account kek passphrase"`, `"DXE1 a
 - **base64url**: RFC 4648 section 5, no `=` padding. Decoders reject `=`, whitespace and characters outside `A-Z a-z 0-9 - _`.
 - **hex**: lowercase.
 - **Recovery code**: Crockford base32 of the 15-byte secret, big-endian, 5 bits per symbol, most significant first, alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (no I, L, O, U). 24 symbols, shown as six groups of four joined by `-`: `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. Decoding: drop spaces and hyphens, upper-case, map `O o → 0` and `I i L l → 1`, then require exactly 24 symbols from the alphabet.
-- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points.
+- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points. This is the format's floor only. The product policy on top of it (minimum 12 code points, and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced by the setup UI (web PR 4) and the CLI (PR 6) before this function is reached.
 
 ## 4. Key derivation and wrapping
 
@@ -99,7 +99,7 @@ container  = H || for each chunk: u32be(12 + len(chunk_i) + 16) || iv_i || ct_i
 **Reading, in this order, before any cryptography or large allocation:**
 1. Length at least 16 + 4 + 12 + 16, and magic `DXE1`. Otherwise `UNSUPPORTED_VERSION` (magic differs) or `BAD_FORMAT`.
 2. `chunk_size` in range; `plain_len` at most the caller's limit (default DEFAULT_MAX_PLAIN). Otherwise `BAD_FORMAT` or `TOO_LARGE`.
-3. Compute `count` and the exact expected container length. A different length is `CORRUPT`.
+3. Compute `count` and the exact expected container length in closed form: `16 + plain_len + 32 × count` (32 = 4-byte length prefix + 12-byte IV + 16-byte tag per chunk). Never iterate over `count` to reach this check: a forged header may claim 2^40 bytes. A different length is `CORRUPT`.
 4. Each declared chunk length equals `12 + len(chunk_i) + 16`. Otherwise `CORRUPT`.
 5. Decrypt every chunk with its own aad. Any failure is `DECRYPT_FAILED` (wrong key or changed bytes; the reader does not try to tell which).
 6. Parse the plaintext: `meta_len` at most MAX_META_LEN and `4 + meta_len <= plain_len`; UTF-8 strict; a JSON object as defined above. Otherwise `BAD_FORMAT`.
@@ -141,10 +141,10 @@ deriveItemWrapKey(masterKey: Uint8Array, salt: Uint8Array): Promise<Uint8Array>
 wrapKey(kek: Uint8Array, keyToWrap: Uint8Array, context: Uint8Array, rng?: Rng): Promise<Uint8Array>
 unwrapKey(kek: Uint8Array, wrapped: Uint8Array, context: Uint8Array): Promise<Uint8Array>   // WRONG_PASSPHRASE / WRONG_RECOVERY_CODE come from the callers below
 createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial>                     // throws BAD_FORMAT if !isAcceptablePassphrase
-unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE
+unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE; BAD_FORMAT when iterations is below PBKDF2_ITERATIONS (a weakened record fails closed)
 recoverAccount(recoveryCode: string, salt: Uint8Array, mkWrappedRecovery: Uint8Array): Promise<Uint8Array>                // WRONG_RECOVERY_CODE (a malformed code is BAD_FORMAT)
 
-interface AccountMaterial { salt; recoverySecret; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string
+interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string. The raw recovery secret is not returned: the code is derived from it and it is wiped. createAccount wipes its intermediates (PMK, both KEKs, the recovery secret) on success and on error
 
 interface ItemMeta { v: 1; name: string; mime: string; kind: "text" | "binary" }
 interface EncryptedItem { container: Uint8Array; dataKey: Uint8Array; meta: ItemMeta }
@@ -173,6 +173,7 @@ Rules for the code: TypeScript strict, no `any`, no new dependency, no top-level
 
 - The master key, data keys and passphrases live in JavaScript memory for the tab's lifetime only. Never write them to `localStorage`, `sessionStorage`, IndexedDB, a cookie, a URL other than the share link's `#key=`, an analytics property or a log line.
 - Call `wipe` on key byte arrays when the account is locked or the tab unloads.
+- JavaScript zeroing is best effort: a garbage-collected runtime may have copied a buffer. The module wipes its own intermediates; product copy must never promise that a key is unrecoverable from memory.
 - A share page keeps `#key=` in the address bar (copy and reload need it) and must not call `clearKeyFromFragment`.
 - Encrypted items are capped at 50 MiB of plaintext in Stage 1, on the client and on the server.
 - The passphrase is typed by the user. The recovery code is shown once after the account key is created and is never shown again.

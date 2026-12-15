@@ -34,10 +34,12 @@ export async function wrapContextItem(container: Uint8Array): Promise<Uint8Array
   return concatBytes(ITEM_WRAP_PREFIX, await sha256(container));
 }
 
-/** Everything createAccount returns; raw bytes stay in the caller's memory. */
+/**
+ * Everything createAccount returns; raw bytes stay in the caller's memory. The raw
+ * recovery secret is not returned: the code is derived from it and it is wiped.
+ */
 export interface AccountMaterial {
   salt: Uint8Array;
-  recoverySecret: Uint8Array;
   recoveryCode: string;
   masterKey: Uint8Array;
   mkWrappedPass: Uint8Array;
@@ -63,8 +65,12 @@ export async function derivePassphraseKek(
 ): Promise<Uint8Array> {
   if (!Number.isInteger(iterations) || iterations < 1) throw new CryptoError("BAD_FORMAT");
   const pmk = await pbkdf2(utf8Encode(normalizePassphrase(passphrase)), salt, iterations);
-  const kek = await hkdf32(pmk, salt, INFO_PASS);
-  wipe(pmk);
+  let kek: Uint8Array;
+  try {
+    kek = await hkdf32(pmk, salt, INFO_PASS);
+  } finally {
+    wipe(pmk);
+  }
   return kek;
 }
 
@@ -119,36 +125,49 @@ export async function unwrapKey(
 
 /**
  * Create an account: draws salt (16), recovery secret (15), master key (32), then the two
- * wrap IVs (12 each), in that order, from rng. Throws BAD_FORMAT on an unacceptable passphrase.
+ * wrap IVs (12 each), in that order, from rng. Throws BAD_FORMAT on an unacceptable
+ * passphrase. On success and on error the recovery secret, both KEKs and the PMK are
+ * wiped; only the derived recovery code leaves the module.
  */
 export async function createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial> {
   if (!isAcceptablePassphrase(passphrase)) throw new CryptoError("BAD_FORMAT");
-  const salt = draw(rng, SALT_LEN);
-  const recoverySecret = draw(rng, RECOVERY_SECRET_LEN);
-  const masterKey = draw(rng, KEY_LEN);
-  const kekPass = await derivePassphraseKek(passphrase, salt);
-  const mkWrappedPass = await wrapKey(kekPass, masterKey, WRAP_CONTEXT_ACCOUNT, rng);
-  wipe(kekPass);
-  const kekRec = await deriveRecoveryKek(recoverySecret, salt);
-  const mkWrappedRecovery = await wrapKey(kekRec, masterKey, WRAP_CONTEXT_RECOVERY, rng);
-  wipe(kekRec);
-  return {
-    salt,
-    recoverySecret,
-    recoveryCode: recoveryCodeFromSecret(recoverySecret),
-    masterKey,
-    mkWrappedPass,
-    mkWrappedRecovery,
-  };
+  let recoverySecret: Uint8Array | undefined;
+  let kekPass: Uint8Array | undefined;
+  let kekRec: Uint8Array | undefined;
+  try {
+    const salt = draw(rng, SALT_LEN);
+    recoverySecret = draw(rng, RECOVERY_SECRET_LEN);
+    const masterKey = draw(rng, KEY_LEN);
+    kekPass = await derivePassphraseKek(passphrase, salt);
+    const mkWrappedPass = await wrapKey(kekPass, masterKey, WRAP_CONTEXT_ACCOUNT, rng);
+    kekRec = await deriveRecoveryKek(recoverySecret, salt);
+    const mkWrappedRecovery = await wrapKey(kekRec, masterKey, WRAP_CONTEXT_RECOVERY, rng);
+    return {
+      salt,
+      recoveryCode: recoveryCodeFromSecret(recoverySecret),
+      masterKey,
+      mkWrappedPass,
+      mkWrappedRecovery,
+    };
+  } finally {
+    if (kekPass) wipe(kekPass);
+    if (kekRec) wipe(kekRec);
+    if (recoverySecret) wipe(recoverySecret);
+  }
 }
 
-/** Unwrap the master key with a passphrase; mk_wrapped_pass doubles as the passphrase verifier. */
+/**
+ * Unwrap the master key with a passphrase; mk_wrapped_pass doubles as the passphrase
+ * verifier. BAD_FORMAT when iterations is present and below PBKDF2_ITERATIONS: a
+ * weakened record fails closed, before any derivation.
+ */
 export async function unlockAccount(
   passphrase: string,
   salt: Uint8Array,
   mkWrappedPass: Uint8Array,
   iterations?: number,
 ): Promise<Uint8Array> {
+  if (iterations !== undefined && iterations < PBKDF2_ITERATIONS) throw new CryptoError("BAD_FORMAT");
   const kek = await derivePassphraseKek(passphrase, salt, iterations ?? PBKDF2_ITERATIONS);
   try {
     return await unwrapKey(kek, mkWrappedPass, WRAP_CONTEXT_ACCOUNT);
@@ -170,6 +189,7 @@ export async function recoverAccount(
 ): Promise<Uint8Array> {
   const recoverySecret = recoverySecretFromCode(recoveryCode);
   const kek = await deriveRecoveryKek(recoverySecret, salt);
+  wipe(recoverySecret);
   try {
     return await unwrapKey(kek, mkWrappedRecovery, WRAP_CONTEXT_RECOVERY);
   } catch (error) {
