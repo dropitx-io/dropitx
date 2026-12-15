@@ -39,23 +39,33 @@ const DIGEST_LEN = 16;
 let digestIndex: string[] | null = null;
 let digestIndexLoading: Promise<string[]> | null = null;
 
-/** The sorted digest hexes of the common list, loaded once. */
+/** The sorted digest hexes of the common list, loaded once; a failed load is not cached. */
 function loadCommonDigests(): Promise<string[]> {
   if (digestIndex) return Promise.resolve(digestIndex);
-  digestIndexLoading ??= import("./passphrase-blocklist.generated.ts").then((mod) => {
-    const binary = atob(mod.COMMON_PASSPHRASE_DIGESTS_B64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    const hexes: string[] = [];
-    for (let offset = 0; offset < bytes.length; offset += DIGEST_LEN) {
-      let hex = "";
-      for (let i = 0; i < DIGEST_LEN; i++) hex += bytes[offset + i].toString(16).padStart(2, "0");
-      hexes.push(hex);
-    }
-    digestIndex = hexes; // the generator sorted the digests before encoding
-    return hexes;
+  let loading = digestIndexLoading;
+  if (loading === null) {
+    loading = import("./passphrase-blocklist.generated.ts").then((mod) => {
+      const binary = atob(mod.COMMON_PASSPHRASE_DIGESTS_B64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const hexes: string[] = [];
+      for (let offset = 0; offset < bytes.length; offset += DIGEST_LEN) {
+        let hex = "";
+        for (let i = 0; i < DIGEST_LEN; i++) hex += bytes[offset + i].toString(16).padStart(2, "0");
+        hexes.push(hex);
+      }
+      digestIndex = hexes; // the generator sorted the digests before encoding
+      return hexes;
+    });
+    digestIndexLoading = loading;
+  }
+  // A rejected load clears itself, so the next check loads again; checks that
+  // arrived while the load was in flight still share this same promise, and the
+  // failure still refuses the passphrase (fail closed).
+  return loading.catch((error) => {
+    if (digestIndexLoading === loading) digestIndexLoading = null;
+    throw error;
   });
-  return digestIndexLoading;
 }
 
 /** SHA-256 over the NFC-normalized lowercased text; the first 16 digest bytes as hex. */
