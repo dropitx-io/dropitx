@@ -4,6 +4,44 @@
  */
 
 export interface paths {
+    "/api/v1/documents/{slug}/access": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List who the document is shared with */
+        get: operations["list_access_api_v1_documents__slug__access_get"];
+        /**
+         * Grant or change a user's role on the document
+         * @description Share the document with the user named by `username` (an existing grant changes role).
+         */
+        put: operations["put_access_api_v1_documents__slug__access_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{slug}/access/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke a user's access to the document */
+        delete: operations["delete_access_api_v1_documents__slug__access__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/documents": {
         parameters: {
             query?: never;
@@ -14,6 +52,9 @@ export interface paths {
         /**
          * List documents
          * @description List documents for the authenticated user or team.
+         *
+         *     `scope=shared` lists the documents other users granted to the caller instead of the
+         *     caller's own (a team key has none).
          */
         get: operations["list_documents_api_v1_documents_get"];
         put?: never;
@@ -53,8 +94,23 @@ export interface paths {
          * Update document
          * @description Update an existing document. Saves a revision before updating.
          *
-         *     A team key may edit an open team share but never reads or changes a private or
+         *     A user the owner granted the page to as `editor` may edit it too, but never change its
+         *     privacy. A team key may edit an open team share but never reads or changes a private or
          *     password-protected one, nor a share's privacy.
+         *
+         *     Every successful update moves the document's `revision` on by one. When the caller
+         *     states the revision it read (`expected_revision` in the body, or `If-Match: "r<n>"`)
+         *     and the document has moved on, nothing is written and the answer is 409
+         *     `revision_conflict` with the `current_revision`. Without a precondition the update
+         *     is last-writer-wins, as before.
+         *
+         *     On a DXE1-encrypted row (`enc_version` set) a request carrying any content-bearing
+         *     field (`content`, `filename`, `title`, `encryption_iv`, `encryption_salt`) is
+         *     refused with 409 `encrypted_conflict` before any write. A privacy-only request
+         *     (only `is_private`, optionally `expected_revision`) is allowed: `is_private` is
+         *     the one column written — no revision claim, no authorship columns, no content
+         *     column — so the row changes in that field alone and the container's revision
+         *     history stays coherent.
          */
         patch: operations["update_document_api_v1_documents__slug__patch"];
         trace?: never;
@@ -161,8 +217,11 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update the caller's display name
-         * @description Set the caller's display name, creating their profile row when they have none yet.
+         * Update the caller's profile
+         * @description Set the caller's display name, and optionally username and public visibility.
+         *
+         *     Creates the profile row when the caller has none yet. 409 when another user has
+         *     the username; 422 when it is malformed or reserved.
          */
         put: operations["update_profile_api_v1_profile_put"];
         post?: never;
@@ -181,7 +240,10 @@ export interface paths {
         };
         /**
          * List revisions
-         * @description List all revisions for a document, newest first.
+         * @description List revisions for a document, newest first.
+         *
+         *     With `since` (ISO 8601) only snapshots created after it are listed, and `total` counts
+         *     just those.
          */
         get: operations["list_revisions_api_v1_documents__slug__revisions_get"];
         put?: never;
@@ -225,8 +287,9 @@ export interface paths {
          * Restore a revision
          * @description Restore a document to a specific revision.
          *
-         *     This creates a new revision with the restored content, and updates
-         *     the share's storage and content_text.
+         *     The current content is snapshotted first, then the restored content becomes the
+         *     document's next revision. `expected_revision` (body) or `If-Match: "r<n>"` makes the
+         *     restore fail with 409 when the document moved on since the caller read it.
          */
         post: operations["restore_revision_api_v1_documents__slug__revisions__revision__restore_post"];
         delete?: never;
@@ -767,7 +830,7 @@ export interface paths {
         };
         /**
          * Get public user profile
-         * @description Get a user's public profile by username.
+         * @description A user's public profile: handle, display name, avatar, bio and open-share stats. Never the email.
          */
         get: operations["get_public_profile_api_u__username__get"];
         put?: never;
@@ -787,7 +850,7 @@ export interface paths {
         };
         /**
          * List user's public shares
-         * @description Get a user's public shares.
+         * @description The shares listed on a public profile (see `_open_shares`), newest, most viewed or most starred first.
          */
         get: operations["list_user_shares_api_u__username__shares_get"];
         put?: never;
@@ -810,7 +873,7 @@ export interface paths {
          * @description View a share's content. Handles:
          *     - Expiration check (returns 410 if expired)
          *     - Password protection (empty content with password_protected=true; the owner gets the content)
-         *     - Burn-after-reading (deletes after first view)
+         *     - Burn-after-reading (removes the content after the first view)
          *     - E2E encryption metadata passthrough
          *     - Download limit enforcement
          */
@@ -902,7 +965,9 @@ export interface paths {
         put?: never;
         /**
          * Burn a share (mark as consumed)
-         * @description Burn a share — marks it as consumed. Returns 410 Gone if already burned.
+         * @description Burn a share — removes its content and keeps the row as a burned tombstone.
+         *
+         *     Returns 410 Gone if already burned.
          *
          *     Auth: owner cookie OR delete_token in body.
          */
@@ -1064,13 +1129,24 @@ export interface paths {
         };
         /**
          * List Comments
-         * @description List comments for a share (paginated).
+         * @description List comments for a share (paginated, newest first).
+         *
+         *     With `since` (ISO 8601) only comments created after it are returned, oldest first, so an
+         *     agent can poll for what is new and read it in order.
+         *
+         *     Comments follow the share: a private share needs its owner, and a password share
+         *     needs the password in the `X-Share-Password` header (the owner needs none).
          */
         get: operations["list_comments_api_shares__slug__comments_get"];
         put?: never;
         /**
          * Add Comment
          * @description Add a comment to a share. Rate limited.
+         *
+         *     A caller authenticated by session or API key is the author: the server sets
+         *     ``author_name`` (the key's name, or the profile's display name) and ignores the
+         *     body's. An API key that does not validate is a 401. Access follows the share, as
+         *     for listing: a password share needs the `X-Share-Password` header.
          */
         post: operations["add_comment_api_shares__slug__comments_post"];
         delete?: never;
@@ -1136,6 +1212,26 @@ export interface paths {
          *     with the content from the target version.
          */
         post: operations["restore_version_api_shares__slug__versions__version_num__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shares/{slug}/versions/{version_num}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Version Content
+         * @description Read an encrypted version's DXE1 container (base64) and its wrapped DEK.
+         */
+        get: operations["get_version_content_api_shares__slug__versions__version_num__content_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1328,6 +1424,26 @@ export interface paths {
          *     Use these IDs in the `language` parameter when uploading code files.
          */
         get: operations["list_languages_api_languages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Account
+         * @description The account's plan, storage limit, usage and the per-request caps.
+         */
+        get: operations["get_account_api_account_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1636,6 +1752,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/account/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Account Key */
+        get: operations["get_account_key_api_account_key_get"];
+        /** Put Account Key */
+        put: operations["put_account_key_api_account_key_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/encrypted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Encrypted Share
+         * @description Store a DXE1 container as a new encrypted share (ciphertext only).
+         */
+        post: operations["create_encrypted_share_api_encrypted_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/encrypted/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update Encrypted Share
+         * @description Replace a share's container with a new DXE1 one. Owner only.
+         *
+         *     Encrypted → encrypted: the previous container becomes a version with its
+         *     own wrapped data key. Plain → encrypted (S2): the same operation removes
+         *     the earlier plain objects and history first, in the order and with the
+         *     failure behaviour `_transition_plain_to_encrypted` documents.
+         *
+         *     A share with member files in `share_files` is refused with 409
+         *     `multipart_share_unsupported` before anything is read, uploaded or
+         *     removed: Stage 1 encrypts single-container shares only.
+         */
+        put: operations["update_encrypted_share_api_encrypted__slug__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/session": {
         parameters: {
             query?: never;
@@ -1721,6 +1904,8 @@ export interface components {
             name: string;
             /** Team Id */
             team_id?: string | null;
+            /** Scopes */
+            scopes?: ("read" | "comment" | "write" | "delete" | "share")[];
         };
         /**
          * ApiKeyCreateResponse
@@ -1735,6 +1920,8 @@ export interface components {
             key_prefix: string;
             /** Team Id */
             team_id?: string | null;
+            /** Scopes */
+            scopes?: string[];
             /** Last Used At */
             last_used_at?: string | null;
             /**
@@ -1758,6 +1945,8 @@ export interface components {
             key_prefix: string;
             /** Team Id */
             team_id?: string | null;
+            /** Scopes */
+            scopes?: string[];
             /** Last Used At */
             last_used_at?: string | null;
             /**
@@ -1765,6 +1954,20 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /**
+         * Author
+         * @description Who wrote some content: the user, the API key they used and that key's name at the time.
+         *
+         *     All None for content written before authorship was recorded or through the web.
+         */
+        Author: {
+            /** User Id */
+            user_id?: string | null;
+            /** Key Id */
+            key_id?: string | null;
+            /** Key Name */
+            key_name?: string | null;
         };
         /** Body_cli_upload_api_cli_upload_post */
         Body_cli_upload_api_cli_upload_post: {
@@ -1800,6 +2003,36 @@ export interface components {
             /** Slug */
             slug?: string | null;
         };
+        /** Body_create_encrypted_share_api_encrypted_post */
+        Body_create_encrypted_share_api_encrypted_post: {
+            /** File */
+            file: string;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner: string;
+            /**
+             * Is Private
+             * @default false
+             */
+            is_private: boolean;
+            /** Expires In */
+            expires_in?: string | null;
+            /**
+             * Burn After Reading
+             * @default false
+             */
+            burn_after_reading: boolean;
+            /**
+             * One Time Download
+             * @default false
+             */
+            one_time_download: boolean;
+            /** Password */
+            password?: string | null;
+            /** Max Downloads */
+            max_downloads?: number | null;
+            /** Custom Slug */
+            custom_slug?: string | null;
+        };
         /** Body_multi_upload_api_upload_multi_post */
         Body_multi_upload_api_upload_multi_post: {
             /**
@@ -1818,6 +2051,19 @@ export interface components {
             is_private: boolean;
             /** Password */
             password?: string | null;
+        };
+        /** Body_update_encrypted_share_api_encrypted__slug__put */
+        Body_update_encrypted_share_api_encrypted__slug__put: {
+            /** File */
+            file: string;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner: string;
+            /** Is Private */
+            is_private?: boolean | null;
+            /** Expires In */
+            expires_in?: string | null;
+            /** Max Downloads */
+            max_downloads?: number | null;
         };
         /** Body_upload_api_upload_post */
         Body_upload_api_upload_post: {
@@ -1870,7 +2116,7 @@ export interface components {
         };
         /**
          * CommentCreate
-         * @description Request to add a comment.
+         * @description Request to add a comment. ``author_name`` is used only for an anonymous caller.
          */
         CommentCreate: {
             /**
@@ -1899,7 +2145,7 @@ export interface components {
         };
         /**
          * CommentResponse
-         * @description A single comment.
+         * @description A single comment. ``verified`` means the server knows who wrote it (``user_id`` is set).
          */
         CommentResponse: {
             /** Id */
@@ -1916,6 +2162,16 @@ export interface components {
             user_id?: string | null;
             /** Parent Id */
             parent_id?: string | null;
+            /**
+             * Verified
+             * @default false
+             */
+            verified: boolean;
+            /**
+             * Author Type
+             * @default anonymous
+             */
+            author_type: string;
         };
         /**
          * CreateTeamInput
@@ -2003,6 +2259,16 @@ export interface components {
              */
             updated_at: string;
             /**
+             * Revision
+             * @default 1
+             */
+            revision: number;
+            updated_by?: components["schemas"]["Author"];
+            /** Comment Count */
+            comment_count?: number | null;
+            /** Last Comment At */
+            last_comment_at?: string | null;
+            /**
              * Encrypted
              * @default false
              */
@@ -2011,6 +2277,8 @@ export interface components {
             encryption_iv?: string | null;
             /** Encryption Salt */
             encryption_salt?: string | null;
+            /** Enc Version */
+            enc_version?: number | null;
             /**
              * Burn After Reading
              * @default false
@@ -2038,6 +2306,8 @@ export interface components {
             encryption_iv?: string | null;
             /** Encryption Salt */
             encryption_salt?: string | null;
+            /** Expected Revision */
+            expected_revision?: number | null;
         };
         /**
          * DomainVerificationStatus
@@ -2163,6 +2433,10 @@ export interface components {
              * @default false
              */
             encrypted: boolean;
+            /** Enc Version */
+            enc_version?: number | null;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner?: string | null;
             /**
              * Is Owner
              * @default false
@@ -2243,6 +2517,29 @@ export interface components {
              * @default 0
              */
             views: number;
+        };
+        /** Grant */
+        Grant: {
+            /** User Id */
+            user_id: string;
+            /** Username */
+            username?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Role */
+            role: string;
+            /** Created At */
+            created_at?: string | null;
+        };
+        /** GrantRequest */
+        GrantRequest: {
+            /** Username */
+            username: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "viewer" | "commenter" | "editor";
         };
         /**
          * GroupFile
@@ -2393,14 +2690,97 @@ export interface components {
             display_name: string;
             /** Avatar Url */
             avatar_url?: string | null;
+            /** Username */
+            username?: string | null;
+            /**
+             * Is Public
+             * @default false
+             */
+            is_public: boolean;
+        };
+        /**
+         * ProfileShare
+         * @description A share listed on a user's public profile.
+         */
+        ProfileShare: {
+            /** Slug */
+            slug: string;
+            /** Filename */
+            filename: string;
+            /** Title */
+            title?: string | null;
+            /**
+             * Tags
+             * @default []
+             */
+            tags: string[];
+            /**
+             * View Count
+             * @default 0
+             */
+            view_count: number;
+            /**
+             * Star Count
+             * @default 0
+             */
+            star_count: number;
+            /** Created At */
+            created_at: string;
+        };
+        /**
+         * ProfileSharesResponse
+         * @description Paginated shares for a user profile.
+         */
+        ProfileSharesResponse: {
+            /** Shares */
+            shares: components["schemas"]["ProfileShare"][];
+            /** Page */
+            page: number;
+            /** Limit */
+            limit: number;
+            /** Has More */
+            has_more: boolean;
         };
         /**
          * ProfileUpdate
-         * @description Body of PUT /api/v1/profile.
+         * @description Body of PUT /api/v1/profile. An omitted optional field is left as it is.
          */
         ProfileUpdate: {
             /** Display Name */
             display_name: string;
+            /** Username */
+            username?: string | null;
+            /** Is Public */
+            is_public?: boolean | null;
+        };
+        /**
+         * PublicProfile
+         * @description Public user profile.
+         */
+        PublicProfile: {
+            /** Username */
+            username: string;
+            /** Display Name */
+            display_name?: string | null;
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /** Bio */
+            bio?: string | null;
+            /**
+             * Share Count
+             * @default 0
+             */
+            share_count: number;
+            /**
+             * Total Views
+             * @default 0
+             */
+            total_views: number;
+            /**
+             * Total Stars
+             * @default 0
+             */
+            total_stars: number;
         };
         /** PublishRequest */
         PublishRequest: {
@@ -2519,6 +2899,11 @@ export interface components {
              * @default 0
              */
             views: number;
+        };
+        /** RestoreRequest */
+        RestoreRequest: {
+            /** Expected Revision */
+            expected_revision?: number | null;
         };
         /**
          * RevisionListResponse
@@ -2672,6 +3057,10 @@ export interface components {
              * @default false
              */
             encrypted: boolean;
+            /** Enc Version */
+            enc_version?: number | null;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner?: string | null;
             /**
              * Is Owner
              * @default false
@@ -2712,6 +3101,7 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            author?: components["schemas"]["Author"];
         };
         /**
          * ShareTotals
@@ -2827,6 +3217,29 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** VersionContentResponse */
+        VersionContentResponse: {
+            /** Slug */
+            slug: string;
+            /** Version Num */
+            version_num: number;
+            /** Content */
+            content: string;
+            /**
+             * Encoding
+             * @default base64
+             */
+            encoding: string;
+            /**
+             * Encrypted
+             * @default false
+             */
+            encrypted: boolean;
+            /** Enc Version */
+            enc_version?: number | null;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner?: string | null;
+        };
         /**
          * VersionItem
          * @description A single version snapshot.
@@ -2844,6 +3257,12 @@ export interface components {
             version_num: number;
             /** Created At */
             created_at: string;
+            /** Enc Version */
+            enc_version?: number | null;
+            /** Dek Wrapped Owner */
+            dek_wrapped_owner?: string | null;
+            /** File Size */
+            file_size?: number | null;
         };
         /**
          * VersionListResponse
@@ -2907,11 +3326,108 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_access_api_v1_documents__slug__access_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_access_api_v1_documents__slug__access_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Grant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_access_api_v1_documents__slug__access__user_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_documents_api_v1_documents_get: {
         parameters: {
             query?: {
                 page?: number;
                 limit?: number;
+                scope?: "owned" | "shared";
             };
             header?: never;
             path?: never;
@@ -3035,7 +3551,9 @@ export interface operations {
     update_document_api_v1_documents__slug__patch: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
             path: {
                 slug: string;
             };
@@ -3311,6 +3829,8 @@ export interface operations {
             query?: {
                 page?: number;
                 limit?: number;
+                /** @description ISO 8601 timestamp. Only items created strictly after it are returned. A timestamp without an offset is read as UTC. */
+                since?: string | null;
             };
             header?: never;
             path: {
@@ -3375,14 +3895,20 @@ export interface operations {
     restore_revision_api_v1_documents__slug__revisions__revision__restore_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "if-match"?: string | null;
+            };
             path: {
                 slug: string;
                 revision: number;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RestoreRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4526,7 +5052,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["PublicProfile"];
                 };
             };
             /** @description Validation Error */
@@ -4562,7 +5088,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ProfileSharesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -4981,6 +5507,8 @@ export interface operations {
             query?: {
                 page?: number;
                 per_page?: number;
+                /** @description ISO 8601 timestamp. Only items created strictly after it are returned. A timestamp without an offset is read as UTC. */
+                since?: string | null;
             };
             header?: never;
             path: {
@@ -5127,6 +5655,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["app__public__versions__RestoreResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_version_content_api_shares__slug__versions__version_num__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+                version_num: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionContentResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5366,6 +5926,26 @@ export interface operations {
         };
     };
     list_languages_api_languages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_account_api_account_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -5868,6 +6448,127 @@ export interface operations {
         requestBody: {
             content: {
                 "application/x-www-form-urlencoded": components["schemas"]["Body_cli_upload_text_api_cli_upload_text_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_account_key_api_account_key_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    put_account_key_api_account_key_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_encrypted_share_api_encrypted_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_create_encrypted_share_api_encrypted_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_encrypted_share_api_encrypted__slug__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_update_encrypted_share_api_encrypted__slug__put"];
             };
         };
         responses: {

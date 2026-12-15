@@ -7,6 +7,7 @@ import { getPublicProfile, getPublicProfileShares } from "@/lib/public-profile-d
 import { AccountSetupState } from "@/components/account-setup-state";
 import { ProfileForm } from "@/components/profile-form";
 import { ApiKeyManager } from "@/components/api-key-manager";
+import { AccountKeyManager } from "@/components/account-key/manager";
 import { SettingsRow } from "@/components/team/settings-row";
 import { TitleRow } from "@/components/analytics/title-row";
 import { ProfilePreview } from "@/components/team/profile-preview";
@@ -87,6 +88,14 @@ export default async function ProfilePage() {
           description="Personal keys (shk_) publish as you from the CLI or an MCP client. A key is shown once when it's created and stored only as a hash. Team keys live in each team's settings."
         >
           <ApiKeyManager />
+        </SettingsRow>
+      </div>
+      <div id="encryption" className="mt-10 scroll-mt-16">
+        <SettingsRow
+          title="Encryption"
+          description="Your account key seals pages so only someone with your passphrase can open them. The passphrase and keys stay in your browser; the recovery code is a second way in, not a second factor."
+        >
+          <AccountKeyManager />
         </SettingsRow>
       </div>
     </>

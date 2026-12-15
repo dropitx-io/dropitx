@@ -10,6 +10,14 @@ const securityHeaders: Record<string, string> = {
 
 const SESSION_COOKIE = "session";
 
+// A signed-in user's account key state (and, from the next PR, page ciphertext) is
+// keyed to this response: no cache may hold it (DXE1 design, docs/e2ee-dxe1.md §10).
+const NO_STORE_PATHS = ["/editor", "/dashboard/profile"];
+
+function isNoStorePath(pathname: string): boolean {
+  return NO_STORE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
 // Embed pages exist to be framed by third-party sites, so they drop X-Frame-Options
 // (which cannot name an allowed origin) and allow any frame ancestor instead.
 const EMBED_FRAMING_HEADERS: Record<string, string> = {
@@ -35,6 +43,9 @@ export async function middleware(request: NextRequest) {
   const response = NextResponse.next();
   for (const [key, value] of Object.entries(securityHeaders)) {
     response.headers.set(key, value);
+  }
+  if (isNoStorePath(pathname)) {
+    response.headers.set("Cache-Control", "no-store");
   }
   if (isEmbedPath(pathname)) {
     response.headers.delete("x-frame-options");

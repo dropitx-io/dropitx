@@ -231,6 +231,62 @@ export async function recoverAccount(
   }
 }
 
+/**
+ * A new mk_wrapped_pass for the same master key under a new passphrase. BAD_FORMAT
+ * on an unacceptable passphrase, a master key that is not 32 bytes or a salt that
+ * is not 16 bytes — all before any derivation. The KEK is wiped in finally, on
+ * success and on error. Change-passphrase flows prove the current passphrase
+ * themselves and then call this; the caller replaces the stored wrap with the
+ * result in a compare-and-swap PUT.
+ */
+export async function rewrapAccountPassphrase(
+  masterKey: Uint8Array,
+  newPassphrase: string,
+  salt: Uint8Array,
+  rng?: Rng,
+  iterations: number = PBKDF2_ITERATIONS,
+): Promise<Uint8Array> {
+  if (!isAcceptablePassphrase(newPassphrase)) throw new CryptoError("BAD_FORMAT");
+  if (masterKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
+  if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
+  if (!Number.isInteger(iterations) || iterations < PBKDF2_ITERATIONS || iterations > MAX_ITERATIONS) {
+    throw new CryptoError("BAD_FORMAT");
+  }
+  const kek = await derivePassphraseKek(newPassphrase, salt, iterations);
+  try {
+    return await wrapKey(kek, masterKey, WRAP_CONTEXT_ACCOUNT, rng);
+  } finally {
+    wipe(kek);
+  }
+}
+
+/**
+ * A fresh recovery wrap for the same master key: a new 15-byte secret drawn from
+ * rng, its derived code, and the wrap of the master key under the recovery KEK.
+ * BAD_FORMAT on a master key that is not 32 bytes or a salt that is not 16 bytes.
+ * The secret and the KEK are wiped in finally, on success and on error; only the
+ * derived code leaves the module and it is shown to the caller exactly once.
+ */
+export async function newRecoveryWrap(
+  masterKey: Uint8Array,
+  salt: Uint8Array,
+  rng?: Rng,
+): Promise<{ recoveryCode: string; mkWrappedRecovery: Uint8Array }> {
+  if (masterKey.length !== KEY_LEN) throw new CryptoError("BAD_FORMAT");
+  if (salt.length !== SALT_LEN) throw new CryptoError("BAD_FORMAT");
+  let recoverySecret: Uint8Array | undefined;
+  let kek: Uint8Array | undefined;
+  try {
+    recoverySecret = draw(rng, RECOVERY_SECRET_LEN);
+    kek = await deriveRecoveryKek(recoverySecret, salt);
+    const mkWrappedRecovery = await wrapKey(kek, masterKey, WRAP_CONTEXT_RECOVERY, rng);
+    return { recoveryCode: recoveryCodeFromSecret(recoverySecret), mkWrappedRecovery };
+  } finally {
+    if (kek) wipe(kek);
+    if (recoverySecret) wipe(recoverySecret);
+  }
+}
+
 // --- Web Crypto helpers (no window/document here: the module runs in Node too) ---
 
 function toBuffer(bytes: Uint8Array): ArrayBuffer {

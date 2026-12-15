@@ -1,6 +1,6 @@
 # DXE1 — the DropItX encrypted envelope, version 1
 
-Status: fixed contract for Stage 1 (15 Dec 2026). Owner of changes: the dropitx maintainers. Do not change a byte layout or a constant in a PR without a new version number and the maintainers' written OK.
+Status: fixed contract for Stage 1 (15 Dec 2026; on 16 Dec 2026 the product passphrase minimum was raised from 12 to 15 code points — no byte layout and no constant of this format changed). Owner of changes: the dropitx maintainers. Do not change a byte layout or a constant in a PR without a new version number and the maintainers' written OK.
 
 Two code bases implement this format and must produce identical bytes:
 `dropitx-io/dropitx` (web, `lib/crypto/`) and `dropitx-io/dropitx-cli` (`src/crypto/`).
@@ -52,7 +52,7 @@ Info strings (UTF-8, no trailing NUL): `"DXE1 account kek passphrase"`, `"DXE1 a
 - **base64url**: RFC 4648 section 5, no `=` padding, canonical. Decoders reject `=`, whitespace, characters outside `A-Z a-z 0-9 - _`, a length of 4k+1, and non-canonical trailing bits (re-encoding the decoded bytes must reproduce the input).
 - **hex**: lowercase.
 - **Recovery code**: Crockford base32 of the 15-byte secret, big-endian, 5 bits per symbol, most significant first, alphabet `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (no I, L, O, U). 24 symbols, shown as six groups of four joined by `-`: `XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`. Decoding: drop spaces and hyphens, upper-case, map `O o → 0` and `I i L l → 1`, then require exactly 24 symbols from the alphabet.
-- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points, and no lone surrogate (UTF-8 would replace it, so two different passphrases would open one account). This is the format's floor only. The product policy on top of it (minimum 12 code points, and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced by the setup UI (web PR 4) and the CLI (PR 6) before this function is reached.
+- **Passphrase**: Unicode Normalization Form **NFC**, then UTF-8. Policy function (not the KDF): 8 to 128 code points, and no lone surrogate (UTF-8 would replace it, so two different passphrases would open one account). This is the format's floor only. The product policy on top of it (a minimum of 15 code points — the account passphrase has no second factor, and a password under 15 is weak without one — and refusal of passphrases found on a common-password list bundled with the app, never a network call) is enforced with the same minimum by the web app's account-key dialogs (web PR 4) and by the CLI (PR 6), before this function is reached.
 
 ## 4. Key derivation and wrapping
 
@@ -124,6 +124,7 @@ crypto/errors.ts     CryptoError, CryptoErrorCode
 crypto/recovery.ts   recoveryCodeFromSecret recoverySecretFromCode
 crypto/account.ts    normalizePassphrase isAcceptablePassphrase derivePassphraseKek deriveRecoveryKek
                      deriveItemWrapKey wrapKey unwrapKey createAccount unlockAccount recoverAccount
+                     rewrapAccountPassphrase newRecoveryWrap
                      WRAP_CONTEXT_ACCOUNT WRAP_CONTEXT_RECOVERY wrapContextItem PBKDF2_ITERATIONS MAX_ITERATIONS
 crypto/item.ts       encryptItem decryptItem containerCommitment wrapItemKey unwrapItemKey
                      DEFAULT_CHUNK MIN_CHUNK MAX_CHUNK MAX_META_LEN DEFAULT_MAX_PLAIN validateItemMeta
@@ -144,6 +145,8 @@ unwrapKey(kek: Uint8Array, wrapped: Uint8Array, context: Uint8Array): Promise<Ui
 createAccount(passphrase: string, rng?: Rng): Promise<AccountMaterial>                     // throws BAD_FORMAT if !isAcceptablePassphrase
 unlockAccount(passphrase: string, salt: Uint8Array, mkWrappedPass: Uint8Array, iterations?: number): Promise<Uint8Array>   // WRONG_PASSPHRASE. BAD_FORMAT, before any derivation, when salt is not 16 bytes or iterations is present outside PBKDF2_ITERATIONS..MAX_ITERATIONS (NaN, non-integer, too low, too high): a weakened or hostile record fails closed
 recoverAccount(recoveryCode: string, salt: Uint8Array, mkWrappedRecovery: Uint8Array): Promise<Uint8Array>                // WRONG_RECOVERY_CODE; a malformed code or a salt that is not 16 bytes is BAD_FORMAT. The recovery secret is wiped in a finally block
+rewrapAccountPassphrase(masterKey: Uint8Array, newPassphrase: string, salt: Uint8Array, rng?: Rng, iterations = PBKDF2_ITERATIONS): Promise<Uint8Array>   // a new mk_wrapped_pass for the same master key, derived at `iterations` — the caller sends the same count it stores. BAD_FORMAT, before any derivation, on an unacceptable passphrase, a master key that is not 32 bytes, a salt that is not 16 bytes, or iterations outside PBKDF2_ITERATIONS..MAX_ITERATIONS (NaN, non-integer, too low, too high). The KEK is wiped in a finally block
+newRecoveryWrap(masterKey: Uint8Array, salt: Uint8Array, rng?: Rng): Promise<{ recoveryCode: string; mkWrappedRecovery: Uint8Array }>   // a fresh 15-byte secret from rng and its derived code. BAD_FORMAT on a master key that is not 32 bytes or a salt that is not 16 bytes. The secret and the KEK are wiped in a finally block; only the code leaves the module
 
 interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string. The raw recovery secret is not returned: the code is derived from it and it is wiped. createAccount wipes its intermediates (PMK, both KEKs, the recovery secret) on success and on error
 
