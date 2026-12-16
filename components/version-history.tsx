@@ -12,6 +12,9 @@ import {
 import { RotateCcw, Eye } from "lucide-react";
 import { toast } from "sonner";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { AccountKeyError, openItem } from "@/lib/account-key-session";
+import { useOptionalAccountKey } from "@/components/account-key-provider";
+import { decodeEncryptedBody } from "@/lib/editor-encrypt";
 
 interface Version {
   version_num: number;
@@ -20,6 +23,10 @@ interface Version {
 
 interface VersionHistoryProps {
   slug: string;
+  /** The page is a DXE1 row: previews open the version's container with the account key. */
+  encrypted?: boolean;
+  /** After a restore of an encrypted page: the editor reloads it in place (its key changed). */
+  onRestored?: () => void;
 }
 
 function formatVersionDate(dateStr: string): string {
@@ -33,7 +40,7 @@ function formatVersionDate(dateStr: string): string {
   });
 }
 
-export function VersionHistory({ slug }: VersionHistoryProps) {
+export function VersionHistory({ slug, encrypted = false, onRestored }: VersionHistoryProps) {
   const [versions, setVersions] = useState<Version[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +48,9 @@ export function VersionHistory({ slug }: VersionHistoryProps) {
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [restoring, setRestoring] = useState<number | null>(null);
+  const accountKey = useOptionalAccountKey();
+  // An encrypted preview needs the keys in this tab; the plain preview never does.
+  const previewLocked = encrypted && accountKey?.status !== "unlocked";
 
   const fetchVersions = useCallback(async () => {
     try {
@@ -66,6 +76,31 @@ export function VersionHistory({ slug }: VersionHistoryProps) {
     setPreviewContent(null);
 
     try {
+      if (encrypted) {
+        if (accountKey?.status !== "unlocked") {
+          setPreviewContent("Locked. Unlock to preview.");
+          return;
+        }
+        const res = await authFetch(`/api/shares/${slug}/versions/${version.version_num}/content`);
+        if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to load version"));
+        const body = (await res.json()) as Parameters<typeof decodeEncryptedBody>[0];
+        try {
+          const decoded = await decodeEncryptedBody(body, openItem);
+          if (!decoded.ok) {
+            setPreviewContent("This version could not be decrypted.");
+          } else {
+            setPreviewContent(decoded.plaintext);
+          }
+        } catch (err) {
+          // The key locked while the version was being opened: the words say so.
+          setPreviewContent(
+            err instanceof AccountKeyError && err.code === "INVALID_STATE"
+              ? "Locked. Unlock to preview."
+              : "This version could not be decrypted.",
+          );
+        }
+        return;
+      }
       const res = await authFetch(
         `/api/shares/${slug}/versions/${version.version_num}`
       );
@@ -92,6 +127,13 @@ export function VersionHistory({ slug }: VersionHistoryProps) {
 
       if (!res.ok) throw new Error(await apiErrorDetail(res, "Restore failed"));
 
+      if (encrypted) {
+        // The restored page carries a fresh key: the editor reloads it in place,
+        // which also rebuilds this list from the new row.
+        toast.success("Restored. This page has a new key: copy its link again from the dashboard.");
+        onRestored?.();
+        return;
+      }
       toast.success(`Restored to version ${versionNum}`);
       // Refresh version list
       await fetchVersions();
@@ -135,7 +177,14 @@ export function VersionHistory({ slug }: VersionHistoryProps) {
               </p>
               <p className="text-xs tabular-nums text-muted-foreground">{formatVersionDate(version.created_at)}</p>
             </div>
-            <Button variant="ghost" size="icon-sm" onClick={() => previewVersion(version)} aria-label={`Preview version ${version.version_num}`} title="Preview">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => previewVersion(version)}
+              disabled={previewLocked}
+              aria-label={`Preview version ${version.version_num}`}
+              title={previewLocked ? "Unlock to preview" : "Preview"}
+            >
               <Eye className="size-4" strokeWidth={1.5} />
             </Button>
             {version.version_num !== currentNum && (
