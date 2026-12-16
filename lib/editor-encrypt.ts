@@ -369,6 +369,21 @@ export async function sendEncryptedSave(deps: SendEncryptedSaveDeps): Promise<Se
   return { sent: true, response };
 }
 
+/**
+ * True when the account's assert returns: the answer may enter the page.
+ * False when it throws — the caller ends the flow with nothing shown. The
+ * caller keeps no `await` between this line and the adoption it guards, so a
+ * change inside the answer's own read is seen before anything is adopted.
+ */
+export function stillSameAccount(assertMoved: () => void): boolean {
+  try {
+    assertMoved();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // --- the words a failed encrypted publish or update shows ---
 
 const SHARE_STATE_CONFLICT_WORDS = "This page changed on another device. Load it again, then retry.";

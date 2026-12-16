@@ -36,6 +36,7 @@ import {
   findUploadedImages,
   inlineImages,
   sendEncryptedSave,
+  stillSameAccount,
   updateTitleToSend,
   type ImageRead,
 } from "@/lib/editor-encrypt";
@@ -217,6 +218,10 @@ export function EditorPublishBar({
           const res = sent.response;
           if (!res.ok) throw await encryptedResponseError(res, "Publishing failed", "Nothing was published. ");
           const data = (await res.json()) as { slug: string; url: string };
+          // The answer's own read sits inside the guard: from here to the last
+          // adoption there is no await, so the result enters the page only as
+          // the account that started the save.
+          if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
           const link = encryptLink(data.url, sealed.dataKey);
           wipe(sealed.dataKey);
           sealed = null;
@@ -270,6 +275,7 @@ export function EditorPublishBar({
       ]
         .filter(Boolean)
         .join(", ");
+      if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
       setPublished({ slug: data.slug, url: data.url, encrypted: false, summary });
       toast.success("Published");
       trackEvent(AnalyticsEvent.CONTENT_PUBLISHED, { is_private: isPrivate, encrypted: false, burn: burnAfterReading });
@@ -328,6 +334,7 @@ export function EditorPublishBar({
           const link = encryptLink(data.url, sealed.dataKey);
           wipe(sealed.dataKey);
           sealed = null;
+          if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
           setPublished({ slug: data.slug, url: data.url, link, encrypted: true });
           toast.success("Updated. This page has a new key: share the new link.");
           setExpiresIn("");
@@ -361,6 +368,7 @@ export function EditorPublishBar({
       if (!res.ok) throw new Error(await apiErrorDetail(res, "Update failed"));
 
       const data = await res.json();
+      if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
       toast.success(turningOff ? "Encryption is off. This page is stored as plain text from now on." : "Updated");
       // The expiry was applied; a later update keeps it unless the user picks another.
       setExpiresIn("");
