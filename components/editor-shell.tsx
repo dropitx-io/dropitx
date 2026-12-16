@@ -23,6 +23,8 @@ import { apiErrorDetail, authFetch } from "@/lib/api-client";
 import type { components } from "@/lib/api-types";
 import {
   AccountKeyError,
+  assertAccountKeyGuard,
+  captureAccountKeyGuard,
   getAccountKeyStatus,
   openItem,
   refresh,
@@ -36,6 +38,7 @@ import {
   isEmbeddableImage,
   loadedDisplayName,
   shouldHideWhileLocked,
+  stillSameAccount,
   userChanged,
 } from "@/lib/editor-encrypt";
 import { removeDraft } from "@/lib/draft-storage";
@@ -187,6 +190,9 @@ export function EditorShell() {
     setInitialContent(editSlug ? null : "");
     setGate(editSlug ? { status: "loading" } : { status: "ready" });
     loadStartedFor.current = null;
+    // A load still in flight leaves every effect dependency unchanged: bump
+    // the run so the slug page loads again, now for the account just signed in.
+    if (editSlug) setLoadRun((n) => n + 1);
     setUserEpoch((n) => n + 1);
   }, [editSlug]);
 
@@ -201,13 +207,16 @@ export function EditorShell() {
   }, [user, resetForUserChange]);
 
   const loadEncryptedPage = useCallback(
-    async (path: string, meta: ShareMeta, slug: string): Promise<EditorGate> => {
+    async (path: string, meta: ShareMeta, slug: string): Promise<EditorGate | null> => {
+      // The open is held to the account that started it: captured before any wait.
+      const loadGuard = captureAccountKeyGuard();
       // A legacy encrypted row (no enc_version) has no key this editor could try.
       if (meta.enc_version == null) {
         return blocked(Lock, "Encrypted shares can't be edited here.", "Its content is encrypted, and the editor cannot decrypt it. Publish a new document instead.");
       }
       // The account key decides; "unknown" means the record has not been read yet.
       if (getAccountKeyStatus() === "unknown") await refresh();
+      if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
       const status = getAccountKeyStatus();
       if (status === "locked") return { status: "locked-encrypted" };
       if (status === "none") {
@@ -218,14 +227,22 @@ export function EditorShell() {
         throw new Error(LOAD_FAILED);
       }
       const contentRes = await authFetch(`${path}/content`);
-      if (!contentRes.ok) return blocked(TriangleAlert, "This document could not be opened.", await apiErrorDetail(contentRes, LOAD_FAILED));
+      if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
+      if (!contentRes.ok) {
+        const detail = await apiErrorDetail(contentRes, LOAD_FAILED);
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
+        return blocked(TriangleAlert, "This document could not be opened.", detail);
+      }
       const body = (await contentRes.json()) as Parameters<typeof decodeEncryptedBody>[0];
+      if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
       try {
         const decoded = await decodeEncryptedBody(body, openItem);
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         if (!decoded.ok) {
           // A body this editor cannot open is never text on screen.
           return blocked(Lock, "This page cannot be opened.", "Its content is not in the shape of an encrypted page, so it is not shown as text.");
         }
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         setLoadedIsPrivate(meta.is_private);
         setLoadedEncrypted(true);
         setPageIsEncrypted(true);
@@ -272,11 +289,18 @@ export function EditorShell() {
       if (loadStartedFor.current === editSlug) return;
       loadStartedFor.current = editSlug;
       const path = `/api/shares/${encodeURIComponent(editSlug)}`;
-      (async (): Promise<EditorGate> => {
+      (async (): Promise<EditorGate | null> => {
+        // The load is held to the account that started it: captured before any wait.
+        const loadGuard = captureAccountKeyGuard();
         const metaRes = await authFetch(path);
-        if (!metaRes.ok) return blocked(TriangleAlert, "This document could not be opened.", await apiErrorDetail(metaRes, LOAD_FAILED));
+        if (!metaRes.ok) {
+          const detail = await apiErrorDetail(metaRes, LOAD_FAILED);
+          if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
+          return blocked(TriangleAlert, "This document could not be opened.", detail);
+        }
         const meta = (await metaRes.json()) as ShareMeta;
         const name = loadedDisplayName(meta);
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         setEditTitle(name);
         if (!meta.is_owner) {
           return blocked(Ban, "You can only edit your own shares.", "Sign in with the account that published this document to edit it.");
@@ -291,11 +315,18 @@ export function EditorShell() {
         if (meta.encrypted) {
           return loadEncryptedPage(path, meta, editSlug);
         }
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         setLoadedEncrypted(false);
         setEncryptOn(initialEncryptSwitch(false));
         const contentRes = await authFetch(`${path}/content`);
-        if (!contentRes.ok) return blocked(TriangleAlert, "This document could not be opened.", await apiErrorDetail(contentRes, LOAD_FAILED));
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
+        if (!contentRes.ok) {
+          const detail = await apiErrorDetail(contentRes, LOAD_FAILED);
+          if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
+          return blocked(TriangleAlert, "This document could not be opened.", detail);
+        }
         const data = (await contentRes.json()) as { content?: string; password_protected?: boolean };
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         if (!data.content) {
           return blocked(
             data.password_protected ? Lock : TriangleAlert,
@@ -303,6 +334,7 @@ export function EditorShell() {
             data.password_protected ? "Its content is protected by a password and was not returned." : "The document has no content to edit.",
           );
         }
+        if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
         setLoadedIsPrivate(meta.is_private);
         setTitle(meta.title ?? "");
         setInitialTitle(meta.title ?? "");
@@ -311,7 +343,9 @@ export function EditorShell() {
         return { status: "ready" };
       })()
         .catch(() => blocked(TriangleAlert, "This document could not be opened.", LOAD_FAILED))
-        .then(setGate);
+        .then((gate) => {
+          if (gate) setGate(gate);
+        });
       return;
     }
 

@@ -174,16 +174,20 @@ export function EditorPublishBar({
       // flow's first await, asserted right before the request and again after
       // the answer (inside sendEncryptedSave).
       const saveGuard = captureAccountKeyGuard();
+      // The page password may not be the account passphrase: refused before
+      // anything runs, on the encrypted publish and on the plain one alike.
+      if (passwordOn && (await isAccountPassphrase(password))) {
+        toast.error(PASSPHRASE_PASSWORD_WORDS);
+        return;
+      }
       let savedContent = content;
       if (encryptOn) {
-        // The page password may not be the account passphrase: refused before anything runs.
-        if (passwordOn && (await isAccountPassphrase(password))) {
-          toast.error(PASSPHRASE_PASSWORD_WORDS);
-          return;
-        }
         const inlined = await inlineUploadedImages(content);
         if (inlined === null) return;
         savedContent = inlined;
+        // The inlining waited on the network: the text goes back into the
+        // editor only while the account that started the save is still here.
+        if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
         onContentReplace?.(savedContent);
       }
 
@@ -299,6 +303,9 @@ export function EditorPublishBar({
         const inlined = await inlineUploadedImages(content);
         if (inlined === null) return;
         const savedContent = inlined;
+        // The inlining waited on the network: the text goes back into the
+        // editor only while the account that started the save is still here.
+        if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
         onContentReplace?.(savedContent);
         const meta = buildItemMeta(title);
         let sealed: SealedItem | null = null;
