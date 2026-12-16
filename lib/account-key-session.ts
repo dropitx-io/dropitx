@@ -800,8 +800,12 @@ export async function setup(passphrase: string, rng?: Rng): Promise<string> {
   if (snapshot.status !== "none") {
     // The account, read before the status speaks: a refetch that left as the
     // account that started the flow while the reader answers another names the
-    // account, not an existing key — what exists is not this page's.
+    // account, not an existing key — what exists is not this page's. The
+    // shared reset leaves the tab holding nothing, as the catches do; it runs
+    // only when the callback has not risen yet — if it has, its own reset and
+    // its refresh have already spoken.
     if (accountMovedDuring(user, startedUid)) {
+      if (!userMovedDuring(user)) resetForAccountChange();
       throw new AccountKeyError("INVALID_STATE", { userChanged: true });
     }
     throw new AccountKeyError("EXISTS");
