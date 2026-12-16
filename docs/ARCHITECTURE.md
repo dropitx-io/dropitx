@@ -91,6 +91,7 @@ The `session` cookie is minted by `POST /api/auth/session-login` from a Firebase
 | Abstraction | File | Responsibility |
 | --- | --- | --- |
 | `authFetch`, `getAuthHeaders`, `getApiUrl` | `lib/api-client.ts` | Browser→FastAPI calls; injects the Firebase ID token as Bearer, single 401 refresh-retry. |
+| `fetchAsSignedInAccount` | `lib/auth-fetch.ts` | The account decision of an authenticated call: the account and its token read once at the call, and a 401 retried at most once — only as the same account (same uid), with that account's refreshed token. |
 | `serverApiFetch`, `ApiError` | `lib/server-api.ts` | Server→FastAPI calls; forwards the client IP and session cookie bearer. |
 | `getShareMeta`, `getShareContent` | `lib/share-data.ts` | Share metadata (no view counted) and content (counts a view). |
 | `getSessionUser` | `lib/firebase/server.ts` | Verifies the Firebase session cookie with `firebase-admin`. |
