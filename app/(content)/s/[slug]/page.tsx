@@ -152,7 +152,6 @@ export default async function SharePage({ params }: SharePageProps) {
           </div>
           <ShareRail
             share={share}
-            viewCount={share.view_count}
             expiresIn={share.expires_at ? formatExpiresIn(share.expires_at) : null}
             showEmbed={false}
           />

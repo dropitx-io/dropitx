@@ -10,6 +10,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { authFetch } from "@/lib/api-client";
+import { auth } from "@/lib/firebase/client";
 import {
   changePassphrase,
   configureAccountKeySession,
@@ -30,7 +31,13 @@ import {
 let configured = false;
 function ensureConfigured() {
   if (!configured) {
-    configureAccountKeySession({ fetch: authFetch });
+    configureAccountKeySession({
+      fetch: authFetch,
+      // The signed-in account read straight from the SDK: a flow's checks
+      // compare it with the account the flow started under, even when the
+      // user-change callback has not been delivered yet.
+      currentUserUid: () => auth.currentUser?.uid ?? null,
+    });
     configured = true;
   }
 }

@@ -26,9 +26,11 @@ export function renderMode(meta: ItemMeta, plaintextBytes: number): ItemRenderMo
   return "text";
 }
 
-// Control characters (C0 and C1) and the bidi overrides: never shown, so a name
-// cannot hide text direction tricks behind them (design N8).
-const CONTROL_AND_BIDI = /[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/gu;
+// Control characters (C0 and C1), every format character — the bidi controls,
+// the zero-width marks, the byte order mark, the Arabic letter mark and the
+// tag characters — and the variation selectors: never shown, so a name cannot
+// hide text direction tricks or invisible separators behind them (design N8).
+const CONTROL_AND_BIDI = /[\p{Cc}\p{Cf}\u{FE00}-\u{FE0F}]/gu;
 
 export function displayName(meta: Pick<ItemMeta, "name">, slug: string): string {
   // slug is part of the signature but unused: an empty name falls back to the
@@ -60,6 +62,12 @@ export function downloadFileName(meta: ItemMeta, slug: string): string {
   const points = Array.from(name);
   if (points.length > MAX_NAME_CODE_POINTS) name = points.slice(0, MAX_NAME_CODE_POINTS).join("");
   if (!name) return slug;
-  if (meta.kind === "text" && !name.includes(".")) name += EXTENSION_BY_MIME[meta.mime] ?? "";
+  if (meta.kind === "text") {
+    // A text item's download always ends with its mime's extension, ignoring
+    // case: `invoice.pdf` as HTML must not travel as HTML bytes under a PDF
+    // name. A binary item keeps its name exactly as sanitised.
+    const extension = EXTENSION_BY_MIME[meta.mime] ?? "";
+    if (extension && !name.toLowerCase().endsWith(extension.toLowerCase())) name += extension;
+  }
   return name;
 }
