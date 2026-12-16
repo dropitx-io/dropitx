@@ -15,6 +15,9 @@ export type ShareListItem = Pick<
   | "expires_at"
   | "burn_after_reading"
   | "burned"
+  | "one_time_download"
+  | "encrypted"
+  | "enc_version"
 >;
 
 export interface Share {

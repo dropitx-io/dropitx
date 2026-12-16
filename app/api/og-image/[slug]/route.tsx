@@ -43,7 +43,8 @@ export async function GET(
     return new NextResponse("Not found", { status: 404 });
   }
 
-  const title = (share.title ?? share.filename ?? share.slug).slice(0, 80);
+  // An encrypted row shows no name: the only safe card is the generic one.
+  const title = share.enc_version === 1 ? "Encrypted page" : (share.title ?? share.filename ?? share.slug).slice(0, 80);
 
   return new ImageResponse(
     (

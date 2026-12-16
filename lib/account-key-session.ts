@@ -913,6 +913,39 @@ export async function openItem(
   }
 }
 
+/**
+ * Unwraps an item's data key with the session's item wrap key and hands the key
+ * to the caller: unlike `openItem`, the key must outlive this call, because the
+ * dashboard's Copy link puts it in the link it copies (PR 5, B3). The caller
+ * wipes the key it gets back, in a `finally`. A lock or a page hide while the
+ * unwrap ran wipes the unwrapped key and throws INVALID_STATE. The helper never
+ * fetches and never sends.
+ */
+export async function unwrapItemDataKey(
+  container: Uint8Array,
+  dekWrapped: Uint8Array,
+): Promise<Uint8Array> {
+  const session = assertUnlocked();
+  const generation = captureGeneration();
+  const page = capturePageGeneration();
+  let dataKey: Uint8Array;
+  try {
+    dataKey = await unwrapItemKey(container, dekWrapped, session.itemWrapKey);
+  } catch (error) {
+    if (error instanceof CryptoError && lockedDuring(generation)) {
+      // The lock zeroed the item wrap key mid-unwrap: the failure is the lock,
+      // not a broken container, and the words must say so.
+      throw new AccountKeyError("INVALID_STATE");
+    }
+    throw error;
+  }
+  if (lockedDuring(generation) || pageMovedDuring(page)) {
+    wipe(dataKey);
+    throw new AccountKeyError("INVALID_STATE");
+  }
+  return dataKey;
+}
+
 // --- test observation only: the live byte arrays, so tests can assert the wipe ---
 
 /** Returns the session's live key arrays while unlocked, or null. Never logs, never serializes. */

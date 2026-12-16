@@ -95,7 +95,32 @@ export async function getAllShares(): Promise<ShareListItem[]> {
     expires_at: s.expires_at,
     burn_after_reading: s.burn_after_reading,
     burned: s.burned,
+    encrypted: s.encrypted,
+    enc_version: s.enc_version ?? null,
+    one_time_download: s.one_time_download,
   }));
+}
+
+/**
+ * The account's plan and storage usage (`GET /api/account`), for the dashboard's
+ * storage line. The API answers a plain JSONResponse without a response model
+ * (`app/internal/account.py`, `get_account`), so the generated type for this
+ * endpoint is `unknown`; the fields below are exactly what that handler writes.
+ * Null when the one call fails: the line is omitted and the page still renders.
+ */
+export interface AccountUsage {
+  plan: string;
+  plan_name: string;
+  storage_limit_bytes: number;
+  storage_used_bytes: number;
+}
+
+export async function getAccountUsage(): Promise<AccountUsage | null> {
+  try {
+    return await dashboardCall(() => serverApiFetch<AccountUsage>("/api/account"));
+  } catch {
+    return null;
+  }
 }
 
 /**

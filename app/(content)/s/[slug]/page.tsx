@@ -12,6 +12,7 @@ import { getShareMeta } from "@/lib/share-data";
 import { getShareViewerMode } from "@/lib/share-viewer-mode";
 import { SITE_URL } from "@/lib/site-url";
 import { cn } from "@/lib/utils";
+import { EncryptedShareBody } from "./encrypted-share-body";
 import { HtmlArtifactLoader, HtmlArtifactSkeleton } from "./html-artifact-loader";
 import { ShareBody, ShareBodySkeleton } from "./share-body";
 import { ShareCopyLink } from "./share-copy-link";
@@ -26,6 +27,29 @@ export async function generateMetadata({ params }: SharePageProps): Promise<Meta
   const share = await getShareMeta(slug);
 
   if (!share) return { title: "Not Found" };
+
+  // An encrypted page leaks nothing but its slug and its size: one generic card,
+  // public or protected alike, with no view count and no name.
+  if (share.enc_version === 1) {
+    const description = "This page is encrypted. Only a link with its key can open it.";
+    return {
+      title: "Encrypted page — DropItX",
+      description,
+      openGraph: {
+        title: "Encrypted page",
+        description,
+        siteName: "DropItX",
+        images: [{ url: `${SITE_URL}/og-card-default.png`, width: 1200, height: 630 }],
+        type: "article",
+      },
+      twitter: {
+        card: "summary_large_image",
+        title: "Encrypted page",
+        description,
+        images: [`${SITE_URL}/og-card-default.png`],
+      },
+    };
+  }
 
   // Red Team Fix: 5 — Don't leak OG tags for private/password-protected shares
   if (share.is_private || share.has_password) {
@@ -91,6 +115,60 @@ export default async function SharePage({ params }: SharePageProps) {
 
   const share = await getShareMeta(slug);
   if (!share) notFound();
+
+  // A DXE1 item never reaches the plain path below: every content read counts a
+  // view and can consume the share, so nothing here reads content on the server.
+  // The client body fetches and decrypts with the key from the link (or shows
+  // why it cannot). The .dxe file name is never shown.
+  if (share.enc_version === 1) {
+    return (
+      <div className="site">
+        <header className="site-nav share-bar" data-testid="share-bar">
+          <a className="skip" href="#doc">Skip to the document</a>
+          <div className="wrap">
+            <Wordmark />
+            <div className="share-file"><span className="badge">End-to-end encrypted</span></div>
+            <div className="share-actions">
+              <BookmarkToggle shareId={share.id} slug={share.slug} />
+              <ShareCopyLink url={`${SITE_URL}/s/${share.slug}`} copyCurrentHref />
+            </div>
+          </div>
+        </header>
+
+        <main className="wrap reader" id="doc">
+          <div className="reader-body grid gap-[clamp(48px,6vw,80px)]">
+            <EncryptedShareBody
+              slug={share.slug}
+              facts={{
+                is_owner: share.is_owner,
+                has_password: share.has_password,
+                burn_after_reading: share.burn_after_reading,
+                one_time_download: share.one_time_download,
+                view_count: share.view_count,
+                created_at: share.created_at,
+                expires_at: share.expires_at ?? null,
+              }}
+            />
+          </div>
+          <ShareRail
+            share={share}
+            viewCount={share.view_count}
+            expiresIn={share.expires_at ? formatExpiresIn(share.expires_at) : null}
+            showEmbed={false}
+          />
+        </main>
+
+        <footer className="share-foot">
+          <div className="wrap">
+            <Wordmark />
+            <p className="ui-text fg-2">
+              Shared with DropItX. <Link href="/search">Search other shared pages</Link>
+            </p>
+          </div>
+        </footer>
+      </div>
+    );
+  }
 
   // --- ACCESS GATE ---
   // A session only decides which affordances the page offers (guest comment form,

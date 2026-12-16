@@ -15,6 +15,10 @@ export interface LinkRow {
   expires_at: string | null;
   burn_after_reading: boolean;
   burned: boolean;
+  /** DXE1 fields; the dashboard's Copy link opens the key for these rows (PR 5). */
+  encrypted: boolean;
+  enc_version: number | null;
+  one_time_download: boolean;
 }
 
 export type LinkFilter = "all" | "md" | "html" | "protected";
@@ -92,10 +96,14 @@ export function personalLinkRows(shares: ShareListItem[]): LinkRow[] {
     expires_at: s.expires_at ?? null,
     burn_after_reading: s.burn_after_reading,
     burned: s.burned,
+    encrypted: s.encrypted,
+    enc_version: s.enc_version ?? null,
+    one_time_download: s.one_time_download,
   }));
 }
 
-/** A team's rows; a share deleted since it was added to the team arrives as null and is dropped. */
+/** A team's rows; a share deleted since it was added to the team arrives as null and is dropped.
+ *  Team rows keep today's Copy link (a link without a key): the encrypted copy is for the caller's own items. */
 export function teamLinkRows(rows: TeamShareRow[]): LinkRow[] {
   return rows.flatMap(({ shares: s }) =>
     s
@@ -113,6 +121,9 @@ export function teamLinkRows(rows: TeamShareRow[]): LinkRow[] {
             expires_at: s.expires_at ?? null,
             burn_after_reading: s.burn_after_reading ?? false,
             burned: s.burned ?? false,
+            encrypted: false,
+            enc_version: null,
+            one_time_download: false,
           },
         ]
       : [],
