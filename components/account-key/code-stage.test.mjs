@@ -1,22 +1,27 @@
-// The pure close rule of the code stage, on its four outcomes: while a
-// recovery code is on screen only the dialog's own button closes it, and
-// without a code on screen every close attempt goes through.
+// The pure close rule of the code stage, on its eight outcomes: while a
+// recovery code is on screen or is being made, only the dialog's own button
+// closes it; with neither, every close attempt goes through.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mayCloseCodeDialog } from "./code-stage.ts";
 
-test("a code on screen and a dialog-sourced attempt (Escape, overlay, close control) may not close", () => {
-  assert.equal(mayCloseCodeDialog(true, "dialog"), false);
-});
-
-test("a code on screen and the button's own attempt closes", () => {
-  assert.equal(mayCloseCodeDialog(true, "button"), true);
-});
-
-test("no code on screen: a dialog-sourced attempt closes (the form stage keeps its Cancel)", () => {
-  assert.equal(mayCloseCodeDialog(false, "dialog"), true);
-});
-
-test("no code on screen: a button-sourced attempt closes", () => {
-  assert.equal(mayCloseCodeDialog(false, "button"), true);
+test("mayCloseCodeDialog on its eight outcomes, as one table", () => {
+  const outcomes = [];
+  for (const codeShown of [true, false]) {
+    for (const makingCode of [true, false]) {
+      for (const source of ["button", "dialog"]) {
+        outcomes.push({ codeShown, makingCode, source, mayClose: mayCloseCodeDialog(codeShown, makingCode, source) });
+      }
+    }
+  }
+  assert.deepEqual(outcomes, [
+    { codeShown: true, makingCode: true, source: "button", mayClose: true },
+    { codeShown: true, makingCode: true, source: "dialog", mayClose: false },
+    { codeShown: true, makingCode: false, source: "button", mayClose: true },
+    { codeShown: true, makingCode: false, source: "dialog", mayClose: false },
+    { codeShown: false, makingCode: true, source: "button", mayClose: true },
+    { codeShown: false, makingCode: true, source: "dialog", mayClose: false },
+    { codeShown: false, makingCode: false, source: "button", mayClose: true },
+    { codeShown: false, makingCode: false, source: "dialog", mayClose: true },
+  ]);
 });

@@ -35,20 +35,14 @@ export function AccountKeyManager() {
   const [retrying, setRetrying] = useState(false);
   const close = () => setDialog(null);
 
-  // The two code dialogs close from outside: nothing of a locked tab's or of
-  // another account's recovery code stays on screen. Unlock stays open while
-  // locked (it is the way back in); Recover and Change passphrase keep their
-  // behavior.
+  // A different signed-in account closes both code dialogs from outside:
+  // nothing of another account's recovery code stays on screen. The tab's own
+  // lock closes them inside the dialogs, which hold a flow in flight open
+  // until its answer is on screen. Unlock stays open while locked (it is the
+  // way back in); Recover and Change passphrase keep their behavior.
   const closeCodeDialogs = useCallback(() => {
     setDialog((current) => (current === "setup" || current === "new-code" ? null : current));
   }, []);
-
-  // The keys lock (15 minutes away, or an explicit lock): the code stage ends.
-  useEffect(() => {
-    if (status !== "locked") return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the lock arrives as a status change; the code dialogs must close on it
-    closeCodeDialogs();
-  }, [status, closeCodeDialogs]);
 
   // A different signed-in account closes both code dialogs. The last non-null
   // uid is kept across sign-outs: a sign-out alone, and the same uid after a
