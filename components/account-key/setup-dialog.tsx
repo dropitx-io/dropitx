@@ -2,7 +2,8 @@
 
 /** The Setup dialog: creates the account key and shows the recovery code exactly once. */
 
-import { useState } from "react";
+import { mayCloseCodeDialog } from "./code-stage";
+import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -23,7 +24,9 @@ export function SetupDialog({ open, onOpenChange }: SetupDialogProps) {
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
 
   function change(next: boolean) {
-    if (!next && recoveryCode) return; // "I have saved it" is the only way out of the code stage
+    // The Dialog's own close attempts (Escape, the overlay, its close control)
+    // never close the code stage; "I have saved it" below is the only way out.
+    if (!next && !mayCloseCodeDialog(Boolean(recoveryCode), "dialog")) return;
     if (!next) {
       setPassphrase("");
       setConfirm("");
@@ -32,6 +35,35 @@ export function SetupDialog({ open, onOpenChange }: SetupDialogProps) {
     }
     onOpenChange(next);
   }
+
+  // The button's own way out of the code stage: drop everything the dialog
+  // holds, then close through the same onOpenChange the Dialog got.
+  function saveCode() {
+    if (!mayCloseCodeDialog(Boolean(recoveryCode), "button")) return;
+    setPassphrase("");
+    setConfirm("");
+    setError(null);
+    setRecoveryCode(null);
+    onOpenChange(false);
+  }
+
+  // Whoever closes the dialog, a closed dialog holds nothing: the recovery
+  // code leaves the screen even when the close came from outside this file
+  // (the tab locked, or a different account signed in).
+  const clearDialog = useCallback(() => {
+    setPassphrase("");
+    setConfirm("");
+    setError(null);
+    setRecoveryCode(null);
+  }, []);
+
+  useEffect(() => {
+    if (open) return;
+    // The close arrived from the parent (the tab locked, or the account
+    // changed): a closed dialog must not keep the recovery code.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the clear must run when open lands false, whoever closed it
+    clearDialog();
+  }, [open, clearDialog]);
 
   async function handleSetup(event: React.FormEvent) {
     event.preventDefault();
@@ -71,7 +103,7 @@ export function SetupDialog({ open, onOpenChange }: SetupDialogProps) {
             </DialogDescription>
             <RecoveryCodeView code={recoveryCode} />
             <div className="flex justify-end pt-2">
-              <Button type="button" size="sm" onClick={() => change(false)}>
+              <Button type="button" size="sm" onClick={saveCode}>
                 I have saved it
               </Button>
             </div>

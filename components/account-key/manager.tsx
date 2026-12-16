@@ -6,11 +6,13 @@
  * while the tab holds the keys (unlocked).
  */
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CircleAlert, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAccountKey } from "@/components/account-key-provider";
+import { useAuth } from "@/components/auth-provider";
 import { refresh } from "@/lib/account-key-session";
+import { userChanged } from "@/lib/editor-encrypt";
 import { SetupDialog } from "./setup-dialog";
 import { UnlockDialog } from "./unlock-dialog";
 import { RecoverDialog } from "./recover-dialog";
@@ -28,9 +30,37 @@ const STATUS_WORDS: Record<string, string> = {
 
 export function AccountKeyManager() {
   const { status, lock } = useAccountKey();
+  const { user } = useAuth();
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [retrying, setRetrying] = useState(false);
   const close = () => setDialog(null);
+
+  // The two code dialogs close from outside: nothing of a locked tab's or of
+  // another account's recovery code stays on screen. Unlock stays open while
+  // locked (it is the way back in); Recover and Change passphrase keep their
+  // behavior.
+  const closeCodeDialogs = useCallback(() => {
+    setDialog((current) => (current === "setup" || current === "new-code" ? null : current));
+  }, []);
+
+  // The keys lock (15 minutes away, or an explicit lock): the code stage ends.
+  useEffect(() => {
+    if (status !== "locked") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the lock arrives as a status change; the code dialogs must close on it
+    closeCodeDialogs();
+  }, [status, closeCodeDialogs]);
+
+  // A different signed-in account closes both code dialogs. The last non-null
+  // uid is kept across sign-outs: a sign-out alone, and the same uid after a
+  // sign-out, change nothing — as the editor shell does.
+  const lastNonNullUid = useRef<string | null>(null);
+  useEffect(() => {
+    const uid = user?.uid ?? null;
+    const changed = userChanged(lastNonNullUid.current, uid);
+    if (uid !== null) lastNonNullUid.current = uid;
+    if (!changed) return;
+    closeCodeDialogs();
+  }, [user, closeCodeDialogs]);
 
   async function retry() {
     setRetrying(true);
