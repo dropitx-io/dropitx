@@ -129,6 +129,10 @@ export async function copyEncryptedShareLink(
   let dataKey: Uint8Array | null = null;
   try {
     dataKey = await deps.session.unwrapItemDataKey(container, dekWrapped);
+    // The switch can land between the helper's own last check and this line, so
+    // the guard is asserted before the link string exists: a key the tab may no
+    // longer hold never reaches the text that would leave the page.
+    deps.session.assertAccountKeyGuard(guard);
     const url = withKeyFragment(deps.shareUrl(slug), dataKey);
     // The copy's last check, with no await between it and the write: an account
     // that moved inside the final await is caught here, so the clipboard never
