@@ -96,6 +96,8 @@ export class AccountKeyError extends Error {
   readonly policy?: PassphraseAssessment;
   /** True when the write may have landed although the answer refused: the words must not claim nothing was changed. */
   readonly mayHaveLanded?: boolean;
+  /** True when the signed-in account changed mid-flow: the words speak of the other account, not of a lock. */
+  readonly userChanged?: boolean;
 
   constructor(
     code: AccountKeyErrorCode,
@@ -105,6 +107,7 @@ export class AccountKeyError extends Error {
       policy?: PassphraseAssessment;
       message?: string;
       mayHaveLanded?: boolean;
+      userChanged?: boolean;
     },
   ) {
     super(options?.message ?? ACCOUNT_KEY_ERROR_MESSAGES[code]);
@@ -114,6 +117,7 @@ export class AccountKeyError extends Error {
     this.serverCode = options?.serverCode;
     this.policy = options?.policy;
     this.mayHaveLanded = options?.mayHaveLanded;
+    this.userChanged = options?.userChanged;
   }
 }
 
@@ -135,6 +139,12 @@ export interface AccountKeySessionConfig {
   fetch: FetchFn;
   scheduleTimeout?: ScheduleFn;
   cancelTimeout?: CancelFn;
+  /**
+   * Reads the signed-in account's uid now, straight from the auth SDK — not only
+   * through the user-change callback, which a fast account switch can outrun.
+   * When no reader is configured, the uid comparison in a flow's checks is skipped.
+   */
+  currentUserUid?: () => string | null;
 }
 
 const defaultSchedule: ScheduleFn = (fn, ms) => setTimeout(fn, ms);
@@ -145,6 +155,7 @@ const defaultCancel: CancelFn = (handle) => clearTimeout(handle as number);
 let fetchFn: FetchFn | null = null;
 let scheduleFn: ScheduleFn = defaultSchedule;
 let cancelFn: CancelFn = defaultCancel;
+let uidReader: (() => string | null) | null = null;
 
 // The single source of truth for the status is `snapshot.status`.
 // The generation rises by one on every real lock; flows compare against it.
@@ -153,6 +164,12 @@ let lockGeneration = 0;
 // The page-hidden generation rises on every pagehide, locked or not: a flow that
 // started from locked or none captures it and stops when the page hid mid-flight.
 let pageGeneration = 0;
+
+// The user generation rises only when the signed-in account changes to a
+// different uid — never on a sign-out, which keeps the record for the same
+// user's return. A flow that captured it stops once the account moved, even
+// when the callback's reset has already cleared everything it could see.
+let userGeneration = 0;
 
 // The last non-null uid ever told, never reset by a sign-out. A sign-out keeps
 // the record fields (the same user signing back in refreshes into them, as PR 42
@@ -203,6 +220,7 @@ export function configureAccountKeySession(config: AccountKeySessionConfig): voi
   fetchFn = config.fetch;
   scheduleFn = config.scheduleTimeout ?? defaultSchedule;
   cancelFn = config.cancelTimeout ?? defaultCancel;
+  uidReader = config.currentUserUid ?? null;
 }
 
 async function doFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -361,6 +379,15 @@ function pageMovedDuring(page: number): boolean {
   return page !== pageGeneration;
 }
 
+function captureUserGeneration(): number {
+  return userGeneration;
+}
+
+/** True when the signed-in account changed after this generation was captured. */
+function userMovedDuring(user: number): boolean {
+  return user !== userGeneration;
+}
+
 // --- auto-lock ---
 
 function clearAutoLock(): void {
@@ -422,6 +449,7 @@ export function notifyAccountKeyUserChanged(user: { uid?: string } | null | unde
       // A second, different user — with or without a sign-out in between: drop
       // everything of the first, then re-read the record for this one.
       pageGeneration += 1;
+      userGeneration += 1;
       lock();
       clearRecord();
       setStatus("unknown");
@@ -590,7 +618,7 @@ async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Prom
           // a refresh that fails changes nothing: the original error surfaces
         }
       }
-      if (lost) throw error;
+      if (lost) throw new AccountKeyError("NETWORK", { mayHaveLanded: true });
       throw new AccountKeyError("SERVER_REJECTED", {
         status: error.status,
         serverCode: error.serverCode,
@@ -642,13 +670,21 @@ async function replaceWith(
 export async function setup(passphrase: string, rng?: Rng): Promise<string> {
   if (snapshot.status === "unlocked") throw new AccountKeyError("INVALID_STATE");
   const page = capturePageGeneration();
+  // The account that starts the flow, seen twice: once through the callback's
+  // generation, once straight from the auth SDK — a fast account switch can
+  // outrun the callback, so the reader is what the pre-PUT checks trust.
+  const user = captureUserGeneration();
+  const startedUid = uidReader !== null ? uidReader() : null;
   await refresh();
   if (snapshot.status !== "none") throw new AccountKeyError("EXISTS");
   // Between the refetch and the PUT the session checks its own state, not the
   // server's compare-and-swap alone: a refresh() that adopts a record (the
   // refetch's 404 is no longer true) stops the flow, and a page hidden mid-flow
-  // stops it too.
+  // stops it too. A changed account stops it first.
   const assertStillNone = () => {
+    if (userMovedDuring(user) || (uidReader !== null && uidReader() !== startedUid)) {
+      throw new AccountKeyError("INVALID_STATE", { userChanged: true });
+    }
     if (pageMovedDuring(page)) throw new AccountKeyError("INVALID_STATE");
     if (recordSalt !== null) throw new AccountKeyError("EXISTS");
   };
@@ -685,6 +721,15 @@ export async function setup(passphrase: string, rng?: Rng): Promise<string> {
       throw new AccountKeyError("CONFLICT");
     }
     throw error;
+  }
+  if (userMovedDuring(user)) {
+    // The account changed while the write was in flight: the record that just
+    // landed belongs to the account that started the flow, and this page is
+    // another account's now. Nothing this flow drew enters memory, nothing is
+    // adopted, no status is set — the reset's refresh already spoke — and the
+    // recovery code is not returned: it is not this page's to show.
+    for (const bytes of drawn) wipe(bytes);
+    throw new AccountKeyError("INVALID_STATE", { userChanged: true });
   }
   if (recordSalt !== null && !holdsSameRecord(record)) {
     // A refresh adopted another device's record while the PUT was in flight:
@@ -762,6 +807,7 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
   if (!startedUnlocked && snapshot.status !== "locked") throw new AccountKeyError("INVALID_STATE");
   const generation = startedUnlocked ? captureGeneration() : null;
   const page = capturePageGeneration();
+  const user = captureUserGeneration();
   const captured = captureRecord();
   const factor = captured.iterations ?? PBKDF2_ITERATIONS;
   const stopped = () =>
@@ -806,6 +852,14 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
     }
     throw error;
   }
+  if (userMovedDuring(user)) {
+    // The account changed while the write was in flight: what landed belongs to
+    // the account that started the flow, and this page is another account's
+    // now. Nothing is adopted, no status is set — the reset's refresh already
+    // spoke — and no key goes back into memory.
+    for (const bytes of drawn) wipe(bytes);
+    throw new AccountKeyError("INVALID_STATE", { userChanged: true });
+  }
   if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
     // A refresh adopted another device's record while the PUT was in flight:
     // the tab keeps that record — the server's — and ends locked, as after a
@@ -837,6 +891,7 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
   const session = assertUnlocked();
   const generation = captureGeneration();
   const page = capturePageGeneration();
+  const user = captureUserGeneration();
   const captured = captureRecord();
   const factor = captured.iterations ?? PBKDF2_ITERATIONS;
   const stopped = () =>
@@ -882,6 +937,14 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
     }
     throw error;
   }
+  if (userMovedDuring(user)) {
+    // The account changed while the write was in flight: what landed belongs to
+    // the account that started the flow, and this page is another account's
+    // now. Nothing is adopted, no status is set — the reset's refresh already
+    // spoke — and no key goes back into memory.
+    for (const bytes of drawn) wipe(bytes);
+    throw new AccountKeyError("INVALID_STATE", { userChanged: true });
+  }
   if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
     // A refresh adopted another device's record while the PUT was in flight:
     // the tab keeps that record — the server's — and ends locked, as after a
@@ -904,6 +967,7 @@ export async function newRecoveryCode(rng?: Rng): Promise<string> {
   const session = assertUnlocked();
   const generation = captureGeneration();
   const page = capturePageGeneration();
+  const user = captureUserGeneration();
   const captured = captureRecord();
   const factor = captured.iterations ?? PBKDF2_ITERATIONS;
   const stopped = () =>
@@ -922,6 +986,14 @@ export async function newRecoveryCode(rng?: Rng): Promise<string> {
       throw error;
     }
     throw error;
+  }
+  if (userMovedDuring(user)) {
+    // The account changed while the write was in flight: what landed belongs to
+    // the account that started the flow, and this page is another account's
+    // now. The drawn wrap never outlives the flow, nothing is adopted, no
+    // status is set, and no code comes back — it is not this page's to show.
+    wipe(fresh.mkWrappedRecovery);
+    throw new AccountKeyError("INVALID_STATE", { userChanged: true });
   }
   if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
     // Another device's record replaced this write's: adopting it would leave the

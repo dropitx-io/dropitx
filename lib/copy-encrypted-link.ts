@@ -43,6 +43,7 @@ export type EncryptedCopyOutcome =
   | { kind: "locked" }
   | { kind: "unrecoverable" }
   | { kind: "unavailable" }
+  | { kind: "clipboard-refused" }
   | { kind: "network" };
 
 const TOAST_SUCCESS = "Link copied with its key. Anyone who has it can read the page.";
@@ -51,7 +52,11 @@ const TOAST_SELF_DELETING =
 const TOAST_LOCKED = "The key locked. Unlock it and try again.";
 const TOAST_UNRECOVERABLE = "This item's key could not be recovered.";
 const TOAST_UNAVAILABLE = "This link is no longer available.";
+const TOAST_CLIPBOARD_REFUSED = "Your browser blocked the copy. Allow clipboard access for this site, then try again.";
 const TOAST_NETWORK = "Could not copy the link. Check your connection and try again.";
+
+/** The exact wire byte length of an item wrap: iv(12) + key(32) + tag(16). */
+const ITEM_WRAP_BYTES = 60;
 
 /**
  * The locked check comes before the self-deleting refusal (B3's order): a locked
@@ -84,6 +89,17 @@ export async function copyEncryptedShareLink(
   const metaBody = (await metaRes.json().catch(() => null)) as { dek_wrapped_owner?: unknown } | null;
   const dekWrapped = typeof metaBody?.dek_wrapped_owner === "string" ? tryB64urlDecode(metaBody.dek_wrapped_owner) : null;
   if (dekWrapped === null) return finished(deps, { kind: "unrecoverable" });
+  // The state can move while the meta was on the wire — a lock, a page hide, a
+  // second user — so the lock is checked again before anything more is fetched:
+  // a content read counts a view and consumes self-deleting shares.
+  try {
+    deps.session.requireUnlocked();
+  } catch (error) {
+    return finished(deps, mapFlowError(error));
+  }
+  // A wrap of any other length is not this product's wrap: refusing it here
+  // keeps the wrong-shape answer from costing a content read.
+  if (dekWrapped.length !== ITEM_WRAP_BYTES) return finished(deps, { kind: "unrecoverable" });
 
   let contentRes: Response;
   try {
@@ -109,7 +125,8 @@ export async function copyEncryptedShareLink(
     try {
       await deps.clipboard.writeText(url);
     } catch {
-      return finished(deps, { kind: "network" });
+      // The browser refused the clipboard: a connection sentence would be false.
+      return finished(deps, { kind: "clipboard-refused" });
     }
     deps.toast.success(TOAST_SUCCESS);
     return { kind: "copied", url };
@@ -140,6 +157,9 @@ function finished(deps: CopyEncryptedLinkDeps, outcome: EncryptedCopyOutcome): E
       break;
     case "unavailable":
       deps.toast.error(TOAST_UNAVAILABLE);
+      break;
+    case "clipboard-refused":
+      deps.toast.error(TOAST_CLIPBOARD_REFUSED);
       break;
     case "network":
       deps.toast.error(TOAST_NETWORK);

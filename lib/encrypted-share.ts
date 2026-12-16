@@ -38,6 +38,45 @@ const REASON_WORDS: Record<EncryptedShareErrorReason, string> = {
   "too-large": "This page is larger than 50 MiB and cannot be opened here.",
 };
 
+/** Why a content answer could not be used: the page is gone, the address is rate-limited, or the network failed. */
+export type ContentErrorKind = "unavailable" | "rate-limited" | "network";
+
+/**
+ * The status decision for the content request, as a pure function: 404 and 410
+ * mean the share is gone, 429 is the address's own rate limit, and every other
+ * refused status is a network failure. A measured 429 must not speak of a bad
+ * connection.
+ */
+export function contentErrorKind(status: number): ContentErrorKind {
+  if (status === 404 || status === 410) return "unavailable";
+  if (status === 429) return "rate-limited";
+  return "network";
+}
+
+/** Every error state the encrypted page's body can stand in, by its words. */
+export type EncryptedPageErrorKind = EncryptedShareErrorReason | ContentErrorKind;
+
+const PAGE_ERROR_WORDS: Record<EncryptedPageErrorKind, string> = {
+  changed: REASON_WORDS.changed,
+  "too-large": REASON_WORDS["too-large"],
+  unavailable: "This share is no longer available.",
+  "rate-limited": "This address opened this page too many times in a minute. Wait a minute, then try again.",
+  network: "Could not load the page. Check your connection and try again.",
+};
+
+const ONCE_SPENT_SENTENCE = " This link was set to open once, and that open is now used. Ask for a new link.";
+
+/**
+ * The words for the page's error state. On a page that deletes itself on its
+ * first read, a `changed` answer usually means the one open is already spent —
+ * often by the wrong key of an earlier visit — so the sentence says so and asks
+ * for a new link. Every other kind keeps its own sentence.
+ */
+export function encryptedErrorWords(kind: EncryptedPageErrorKind, selfDeleting: boolean): string {
+  if (kind === "changed" && selfDeleting) return PAGE_ERROR_WORDS.changed + ONCE_SPENT_SENTENCE;
+  return PAGE_ERROR_WORDS[kind];
+}
+
 /** The open step's own error: a stable reason, never key bytes in the message. */
 export class EncryptedShareError extends Error {
   readonly reason: EncryptedShareErrorReason;

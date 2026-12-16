@@ -8,6 +8,8 @@ import { parseKeyFragment, wipe } from "@/lib/crypto";
 import { FALLBACK_NAME, displayName } from "@/lib/item-display";
 import {
   EncryptedShareError,
+  contentErrorKind,
+  encryptedErrorWords,
   encryptedShareState,
   openEncryptedShare,
 } from "@/lib/encrypted-share";
@@ -34,7 +36,7 @@ type Phase =
   | { step: "gate" }
   | { step: "reveal" }
   | { step: "busy" }
-  | { step: "error"; kind: "changed" | "too-large" | "unavailable" | "network" }
+  | { step: "error"; kind: "changed" | "too-large" | "unavailable" | "rate-limited" | "network" }
   | { step: "open"; opened: OpenedEncryptedShare };
 
 /**
@@ -92,12 +94,9 @@ export function EncryptedShareBody({ slug, facts }: EncryptedShareBodyProps) {
     setPhase({ step: "busy" });
     try {
       const res = await authFetch(`/api/shares/${encodeURIComponent(slug)}/content`);
-      if (res.status === 404 || res.status === 410) {
-        setPhase({ step: "error", kind: "unavailable" });
-        return;
-      }
       if (!res.ok) {
-        setPhase({ step: "error", kind: "network" });
+        // One decision for every refused status: gone, rate-limited, or the network.
+        setPhase({ step: "error", kind: contentErrorKind(res.status) });
         return;
       }
       const body = (await res.json()) as ShareFilePayload;
@@ -163,13 +162,8 @@ export function EncryptedShareBody({ slug, facts }: EncryptedShareBodyProps) {
       )}
       {phase.step === "error" && (
         <div className="card card-pad grid max-w-[34em] justify-items-start gap-3" data-testid="encrypted-error">
-          <p role="alert">
-            {phase.kind === "changed" && "Wrong key or the content was changed."}
-            {phase.kind === "too-large" && "This page is larger than 50 MiB and cannot be opened here."}
-            {phase.kind === "unavailable" && "This share is no longer available."}
-            {phase.kind === "network" && "Could not load the page. Check your connection and try again."}
-          </p>
-          {phase.kind === "network" && (
+          <p role="alert">{encryptedErrorWords(phase.kind, facts.burn_after_reading || facts.one_time_download)}</p>
+          {(phase.kind === "network" || phase.kind === "rate-limited") && (
             <button type="button" onClick={() => void beginFetch()} className="btn btn-dark">
               Retry
             </button>

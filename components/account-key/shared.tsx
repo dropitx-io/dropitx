@@ -64,11 +64,15 @@ export function accountKeyErrorWords(error: unknown): string {
       case "POLICY":
         return policyAssessmentWords(error.policy);
       case "INVALID_STATE":
-        return "The key locked during the operation. Nothing was changed.";
+        return error.userChanged
+          ? "The signed-in account changed during the operation, so this page keeps nothing from the other account. If the step had already been saved, it was saved for that account — sign back in as that account to continue."
+          : "The key locked during the operation. Nothing was changed.";
       case "EXISTS":
         return "An account key already exists. Unlock it instead.";
       case "NETWORK":
-        return MAY_HAVE_LANDED_WORDS;
+        return error.mayHaveLanded
+          ? MAY_HAVE_LANDED_WORDS
+          : "Could not reach the server. Nothing was changed.";
       default:
         return "Could not reach the server. Nothing was changed.";
     }
