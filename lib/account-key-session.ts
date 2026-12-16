@@ -154,6 +154,11 @@ let lockGeneration = 0;
 // started from locked or none captures it and stops when the page hid mid-flight.
 let pageGeneration = 0;
 
+// The last uid the module was told about. Null when none was told yet, or since
+// the last sign-out: a different uid arriving with no sign-out in between must
+// stop every flow exactly as a sign-out does.
+let lastSeenUid: string | null = null;
+
 // The stored record's public fields, kept while the record exists (locked or unlocked).
 let recordSalt: Uint8Array | null = null;
 let recordMkWrappedPass: Uint8Array | null = null;
@@ -388,14 +393,38 @@ export function notifyAccountKeyPageHidden(): void {
 }
 
 /**
- * Called when the signed-in user changes. With no user — a sign-out in this or
- * another tab, a revoked session — the key locks at once; the record fields stay,
- * so a later sign-in refreshes into them. With a user it changes nothing and
- * sends nothing.
+ * Called when the signed-in user changes, and stops every flow at once:
+ *
+ * With no user — a sign-out in this or another tab, a revoked session — the
+ * page-hidden generation rises *before* lock(), so a flow that started from
+ * locked stops mid-flight exactly as on a page hide: unlock, setup and recover
+ * answer INVALID_STATE with the status as it was and no keys; a flow whose PUT
+ * already landed resolves with the tab locked and the record adopted. The
+ * record fields stay, so a later sign-in refreshes into them.
+ *
+ * A user is remembered by uid. A different uid arriving with no sign-out in
+ * between (a second user signs in in this tab with no page load) does the same
+ * as a sign-out: the generation rises and the key locks — the first user's keys
+ * must never serve the second. The same uid again changes nothing and sends
+ * nothing; the first call of a tab only remembers the uid.
  */
 export function notifyAccountKeyUserChanged(user: { uid?: string } | null | undefined): void {
-  if (user) return;
+  const uid = typeof user?.uid === "string" ? user.uid : null;
+  if (user && uid === null) return; // a user without a usable uid changes nothing, as before
+  if (uid !== null) {
+    if (lastSeenUid !== null && lastSeenUid !== uid) {
+      // A second, different user: stop every flow exactly as a sign-out does.
+      pageGeneration += 1;
+      lock();
+    }
+    lastSeenUid = uid;
+    return;
+  }
+  // No user. The generation rises before lock() so a flow started from locked
+  // notices even though lock() below does nothing while the tab is locked.
+  pageGeneration += 1;
   lock();
+  lastSeenUid = null;
 }
 
 /** Installed once by the provider; arms the idle timer if the session is already unlocked. */
@@ -488,17 +517,21 @@ async function sendPut(body: Record<string, unknown>): Promise<AccountKeyRecordD
 }
 
 /**
- * A PUT whose response may have been lost in transport, and a 5xx answer that may
+ * A PUT whose response may have been lost in transport, a 5xx answer that may
  * have followed a landed write (the API swaps the record and then reads it back,
- * so a failed read or a proxy can answer 5xx after the swap). One GET decides for
- * both: a stored record equal to what was sent means the write landed and the flow
- * finishes as a success. For a lost answer, a stored record the tab does not hold
- * means another device wrote: a refresh() locks the tab now, not at its next
- * write, before the original network error rethrows — a stored record the tab
- * already holds changes nothing. For a 5xx whose read-back shows another record
- * or fails, the error carries mayHaveLanded, so the words say the change may or
- * may not have gone through — never that nothing was changed. A 4xx is not
- * confirmed and keeps its own words.
+ * so a failed read or a proxy can answer 5xx after the swap), and a 2xx whose
+ * body is not a record (a truncated answer on a dropped connection). One GET
+ * decides for all three: a stored record equal to what was sent means the write
+ * landed and the flow finishes as a success. Otherwise the tab is brought up to
+ * date before the error surfaces: a refresh() runs whenever the read-back did
+ * not confirm the tab's own record — it failed, was not ok, or it shows a
+ * record the tab does not hold — in the lost-answer branch and the 5xx branch
+ * alike, so a landed write locks the tab on its new fields now, not at its next
+ * write. A refresh that fails changes nothing: the original error is what
+ * surfaces; a read-back that shows the record the tab already holds runs no
+ * refresh. The surfaced error then carries mayHaveLanded, so the words say the
+ * change may or may not have gone through — never that nothing was changed.
+ * A 4xx is not confirmed and keeps its own words.
  */
 async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Promise<AccountKeyRecordDto> {
   const sent = {
@@ -516,7 +549,12 @@ async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Prom
     const lost = error instanceof AccountKeyError && error.code === "NETWORK";
     const refusedAfter5xx =
       error instanceof AccountKeyError && error.code === "SERVER_REJECTED" && (error.status ?? 0) >= 500;
-    if (!lost && !refusedAfter5xx) throw error;
+    const refusedAfter2xx =
+      error instanceof AccountKeyError &&
+      error.code === "SERVER_REJECTED" &&
+      (error.status ?? 0) >= 200 &&
+      (error.status ?? 0) < 300;
+    if (!lost && !refusedAfter5xx && !refusedAfter2xx) throw error;
     let stored: AccountKeyRecordDto | null = null;
     try {
       const res = await doFetch("/api/account/key", { method: "GET" });
@@ -527,17 +565,28 @@ async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Prom
     if (stored !== null && readBackShowsSentRecord(stored)) {
       return stored; // the write landed
     }
-    if (lost) {
-      if (stored !== null && !holdsSameRecord(stored)) {
-        // The stored record is another device's: the tab locks now, not at its
-        // next write.
-        await refresh();
+    if (lost || refusedAfter5xx) {
+      if (stored === null || !holdsSameRecord(stored)) {
+        // The read-back did not confirm the tab's own record — it failed, or it
+        // shows a record the tab does not hold: the tab adopts the server's
+        // record now (and locks on it), not at its next write.
+        try {
+          await refresh();
+        } catch {
+          // a refresh that fails changes nothing: the original error surfaces
+        }
       }
-      throw error;
+      if (lost) throw error;
+      throw new AccountKeyError("SERVER_REJECTED", {
+        status: error.status,
+        serverCode: error.serverCode,
+        mayHaveLanded: true,
+      });
     }
+    // A 2xx whose body was not a record: the confirm GET did not show what was
+    // sent, so the words are the may-or-may-not sentence.
     throw new AccountKeyError("SERVER_REJECTED", {
       status: error.status,
-      serverCode: error.serverCode,
       mayHaveLanded: true,
     });
   }
@@ -612,6 +661,15 @@ export async function setup(passphrase: string, rng?: Rng): Promise<string> {
       throw new AccountKeyError("CONFLICT");
     }
     throw error;
+  }
+  if (recordSalt !== null && !holdsSameRecord(record)) {
+    // A refresh adopted another device's record while the PUT was in flight:
+    // the tab keeps that record — the server's — and ends locked, as after a
+    // lock. Nothing this flow drew enters memory, and the code is still
+    // returned exactly once.
+    for (const bytes of drawn) wipe(bytes);
+    setStatus("locked");
+    return (material as Awaited<ReturnType<typeof createAccount>>).recoveryCode;
   }
   adoptRecord(record);
   if (pageMovedDuring(page)) {
@@ -724,6 +782,14 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
     }
     throw error;
   }
+  if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
+    // A refresh adopted another device's record while the PUT was in flight:
+    // the tab keeps that record — the server's — and ends locked, as after a
+    // lock. Nothing this flow drew enters memory.
+    for (const bytes of drawn) wipe(bytes);
+    setStatus("locked");
+    return;
+  }
   adoptRecord(record);
   if (stoppedAfterPut()) {
     // The tab locked, or the page hid, while the write was in flight. The change
@@ -791,6 +857,14 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
       throw error;
     }
     throw error;
+  }
+  if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
+    // A refresh adopted another device's record while the PUT was in flight:
+    // the tab keeps that record — the server's — and ends locked, as after a
+    // lock. Nothing this flow drew enters memory.
+    for (const bytes of drawn) wipe(bytes);
+    setStatus("locked");
+    return;
   }
   adoptRecord(record);
   if (stoppedAfterPut()) {

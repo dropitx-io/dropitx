@@ -19,6 +19,7 @@
  */
 
 import { normalizePassphrase } from "./crypto/account.ts";
+import { wipe } from "./crypto/bytes.ts";
 
 export const PASSPHRASE_MIN_CODE_POINTS = 15;
 export const PASSPHRASE_MAX_CODE_POINTS = 128;
@@ -26,7 +27,16 @@ export const PASSPHRASE_MAX_CODE_POINTS = 128;
 /** One line, always the same, shown whenever a passphrase is refused. */
 export const PASSPHRASE_HINT = "Try 4 or 5 unrelated words.";
 
-export type PassphrasePolicyReason = "too_short" | "too_long" | "lone_surrogate" | "common";
+/**
+ * The one sentence for a passphrase that could not be checked (the common list
+ * failed to load). The passphrase is still refused — fail closed — and this is
+ * what every caller shows: in the browser the failed import is not retried for
+ * the life of the document, so a reload heals it.
+ */
+export const PASSPHRASE_UNCHECKED_HINT =
+  "We could not check the passphrase. Check your connection and reload the page.";
+
+export type PassphrasePolicyReason = "too_short" | "too_long" | "lone_surrogate" | "common" | "unchecked";
 
 export interface PassphraseAssessment {
   ok: boolean;
@@ -71,10 +81,18 @@ function loadCommonDigests(): Promise<string[]> {
 /** SHA-256 over the NFC-normalized lowercased text; the first 16 digest bytes as hex. */
 async function digestOf(normalizedLowercased: string): Promise<string> {
   const bytes = new TextEncoder().encode(normalizedLowercased);
-  const full = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
-  let hex = "";
-  for (let i = 0; i < DIGEST_LEN; i++) hex += full[i].toString(16).padStart(2, "0");
-  return hex;
+  let full: Uint8Array | null = null;
+  try {
+    full = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
+    let hex = "";
+    for (let i = 0; i < DIGEST_LEN; i++) hex += full[i].toString(16).padStart(2, "0");
+    return hex;
+  } finally {
+    // The passphrase's UTF-8 bytes and the full digest are wiped, not left to
+    // the collector; only the 16-byte hex prefix leaves the call.
+    wipe(bytes);
+    if (full !== null) wipe(full);
+  }
 }
 
 function binarySearch(sorted: string[], value: string): boolean {
@@ -120,7 +138,15 @@ export async function assessPassphrase(input: string): Promise<PassphraseAssessm
       return { ok: false, reason: "lone_surrogate", hint: PASSPHRASE_HINT };
     }
   }
-  if (await isCommonPassphrase(normalized)) return { ok: false, reason: "common", hint: PASSPHRASE_HINT };
+  let common: boolean;
+  try {
+    common = await isCommonPassphrase(normalized);
+  } catch {
+    // The common list failed to load: refuse the passphrase (fail closed) and
+    // say why, instead of an unhandled rejection with no words.
+    return { ok: false, reason: "unchecked", hint: PASSPHRASE_UNCHECKED_HINT };
+  }
+  if (common) return { ok: false, reason: "common", hint: PASSPHRASE_HINT };
   const length = [...normalized].length;
   if (length < PASSPHRASE_MIN_CODE_POINTS) return { ok: false, reason: "too_short", hint: PASSPHRASE_HINT };
   if (length > PASSPHRASE_MAX_CODE_POINTS) return { ok: false, reason: "too_long", hint: PASSPHRASE_HINT };

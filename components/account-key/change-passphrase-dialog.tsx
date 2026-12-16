@@ -38,15 +38,17 @@ export function ChangePassphraseDialog({ open, onOpenChange }: ChangePassphraseD
       setError("The new passphrases do not match.");
       return;
     }
-    const { assessPassphrase } = await import("@/lib/passphrase-policy");
-    const verdict = await assessPassphrase(next);
-    if (!verdict.ok) {
-      setError(policyAssessmentWords(verdict));
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
+      // The policy import and its check sit inside the try: a failed blocklist
+      // load shows the one sentence instead of an unhandled rejection.
+      const { assessPassphrase } = await import("@/lib/passphrase-policy");
+      const verdict = await assessPassphrase(next);
+      if (!verdict.ok) {
+        setError(policyAssessmentWords(verdict));
+        return;
+      }
       await changePassphrase(current, next);
       change(false);
     } catch (err) {
