@@ -185,7 +185,7 @@
 
 ### Next.js 16 (RC/Cutting Edge)
 
-**Using Next.js 16.2.4:**
+**Using Next.js 16.5.2:**
 - Issue: Next.js 16 is very new and may have breaking changes in minor releases. The codebase already had TypeScript build errors requiring `ignoreBuildErrors: true`.
 - Files: `package.json`
 - Impact: Upgrading Next.js could introduce breaking changes to App Router behavior, middleware, or SSR rendering. The disabled type checking means compatibility issues will surface as runtime errors.
