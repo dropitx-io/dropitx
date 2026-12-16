@@ -6,13 +6,12 @@
  * while the tab holds the keys (unlocked).
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAccountKey } from "@/components/account-key-provider";
 import { useAuth } from "@/components/auth-provider";
 import { refresh } from "@/lib/account-key-session";
-import { userChanged } from "@/lib/editor-encrypt";
 import { SetupDialog } from "./setup-dialog";
 import { UnlockDialog } from "./unlock-dialog";
 import { RecoverDialog } from "./recover-dialog";
@@ -31,30 +30,26 @@ const STATUS_WORDS: Record<string, string> = {
 export function AccountKeyManager() {
   const { status, lock } = useAccountKey();
   const { user } = useAuth();
+  const uid = user?.uid ?? null;
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [retrying, setRetrying] = useState(false);
   const close = () => setDialog(null);
 
-  // A different signed-in account closes both code dialogs from outside:
-  // nothing of another account's recovery code stays on screen. The tab's own
-  // lock closes them inside the dialogs, which hold a flow in flight open
-  // until its answer is on screen. Unlock stays open while locked (it is the
-  // way back in); Recover and Change passphrase keep their behavior.
-  const closeCodeDialogs = useCallback(() => {
-    setDialog((current) => (current === "setup" || current === "new-code" ? null : current));
-  }, []);
-
-  // A different signed-in account closes both code dialogs. The last non-null
-  // uid is kept across sign-outs: a sign-out alone, and the same uid after a
-  // sign-out, change nothing — as the editor shell does.
-  const lastNonNullUid = useRef<string | null>(null);
-  useEffect(() => {
-    const uid = user?.uid ?? null;
-    const changed = userChanged(lastNonNullUid.current, uid);
-    if (uid !== null) lastNonNullUid.current = uid;
-    if (!changed) return;
-    closeCodeDialogs();
-  }, [user, closeCodeDialogs]);
+  // Every change of the signed-in account closes every dialog from outside, a
+  // sign-out included: nothing of one account's recovery code or typed
+  // passphrase stays on screen under the next account. The layout effect
+  // closes before the browser paints, and each dialog is keyed on the uid, so
+  // React drops the dialog's own state in the same commit as the change. The
+  // tab's own lock closes the code dialogs inside the dialogs, which hold a
+  // flow in flight open until its answer is on screen; Unlock stays open
+  // while locked (it is the way back in). The editor shell keeps its own,
+  // different rule for its own state.
+  const lastUid = useRef(uid);
+  useLayoutEffect(() => {
+    if (lastUid.current === uid) return;
+    lastUid.current = uid;
+    setDialog(null);
+  }, [uid]);
 
   async function retry() {
     setRetrying(true);
@@ -122,18 +117,21 @@ export function AccountKeyManager() {
         </div>
       )}
 
-      <SetupDialog open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
+      <SetupDialog key={uid ?? "signed-out"} open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
       <UnlockDialog
+        key={uid ?? "signed-out"}
         open={dialog === "unlock"}
         onOpenChange={(next) => (next ? setDialog("unlock") : close())}
         onRecover={() => setDialog("recover")}
       />
-      <RecoverDialog open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
+      <RecoverDialog key={uid ?? "signed-out"} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
       <ChangePassphraseDialog
+        key={uid ?? "signed-out"}
         open={dialog === "change"}
         onOpenChange={(next) => (next ? setDialog("change") : close())}
       />
       <NewRecoveryCodeDialog
+        key={uid ?? "signed-out"}
         open={dialog === "new-code"}
         onOpenChange={(next) => (next ? setDialog("new-code") : close())}
       />

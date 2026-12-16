@@ -3,8 +3,9 @@
 // "I have saved it" button must not share the Dialog's close path, a dialog
 // must not close while its write is in flight (Escape, Cancel, or the lock),
 // an answer must enter only the dialog instance that asked for it, and the
-// manager must close both code dialogs on a different account — the lock rule
-// lives in the dialogs, not here any more.
+// manager and the Copy link button must close their dialogs whenever the
+// signed-in uid changes, a sign-out included — the lock rule lives in the
+// dialogs, not here any more.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,6 +14,7 @@ import { fileURLToPath } from "node:url";
 const setupPath = fileURLToPath(new URL("./setup-dialog.tsx", import.meta.url));
 const newCodePath = fileURLToPath(new URL("./new-recovery-code-dialog.tsx", import.meta.url));
 const managerPath = fileURLToPath(new URL("./manager.tsx", import.meta.url));
+const copyLinkPath = fileURLToPath(new URL("../links/copy-link-button.tsx", import.meta.url));
 
 /** The body of a function or effect declared at `start`, to its closing brace line. */
 function block(text, start) {
@@ -157,15 +159,10 @@ for (const [name, path] of [
   });
 }
 
-test("manager imports userChanged from lib/editor-encrypt", () => {
-  const text = readFileSync(managerPath, "utf8");
-  assert.match(text, /import \{ userChanged \} from "@\/lib\/editor-encrypt"/);
-});
-
 test("manager does not close code dialogs on locked: the lock rule lives in the dialogs alone", () => {
   const text = readFileSync(managerPath, "utf8");
   const starts = [];
-  for (let i = text.indexOf("useEffect(() => {"); i >= 0; i = text.indexOf("useEffect(() => {", i + 1)) {
+  for (let i = text.indexOf("Effect(() => {"); i >= 0; i = text.indexOf("Effect(() => {", i + 1)) {
     starts.push(i);
   }
   assert.ok(starts.length > 0, "the manager has effects");
@@ -177,22 +174,73 @@ test("manager does not close code dialogs on locked: the lock rule lives in the 
   assert.ok(!text.includes('status !== "locked"'), "the manager no longer compares the status to locked");
 });
 
-test("manager closes both code dialogs when a different account signs in", () => {
+test("(a) the manager closes every dialog when the signed-in uid changes, a sign-out included", () => {
   const text = readFileSync(managerPath, "utf8");
-  const start = text.indexOf("userChanged(lastNonNullUid.current, uid)");
-  assert.ok(start >= 0, "the account-change check exists");
+  assert.match(text, /const \{ user \} = useAuth\(\);/, "the account comes from useAuth()");
+  assert.match(text, /const uid = user\?\.uid \?\? null;/, "the uid is read as user?.uid ?? null");
+  const refIdx = text.indexOf("= useRef(uid);");
+  assert.ok(refIdx >= 0, "the previous uid is held in a ref, seeded with the uid");
+  const start = text.indexOf("Effect(() => {", refIdx);
+  assert.ok(start >= 0, "a uid effect follows the ref");
   const body = block(text, start);
-  assert.match(body, /if \(!changed\) return;/, "a sign-out alone changes nothing");
-  assert.match(body, /closeCodeDialogs\(\)/, "a changed account closes the code dialogs");
+  assert.match(body, /if \(lastUid\.current === uid\) return;/, "the same uid closes nothing");
+  assert.match(body, /lastUid\.current = uid;/, "the previous uid is recorded");
+  assert.match(body, /setDialog\(null\);/, "a change of the uid closes the dialog");
+  const depMatch = text.slice(start).match(/\}, \[([a-zA-Z, ]+)\]\);/);
+  assert.ok(depMatch, "the uid effect has a dependency list");
+  assert.equal(depMatch[1], "uid", "the effect depends on the uid alone");
+  assert.doesNotMatch(text, /userChanged/, "userChanged has left the file");
+  assert.doesNotMatch(text, /lastNonNullUid/, "the last-non-null ref has left the file");
 });
 
-test("manager's closeCodeDialogs touches only setup and new-code", () => {
+test("(b) each dialog of the manager is keyed on the signed-in uid", () => {
   const text = readFileSync(managerPath, "utf8");
-  const start = text.indexOf("const closeCodeDialogs = useCallback(");
-  assert.ok(start >= 0, "closeCodeDialogs exists");
+  for (const name of ["SetupDialog", "UnlockDialog", "RecoverDialog", "ChangePassphraseDialog", "NewRecoveryCodeDialog"]) {
+    const start = text.indexOf(`<${name}`);
+    assert.ok(start >= 0, `${name} is rendered`);
+    const end = text.indexOf("/>", start);
+    assert.ok(end > start, `${name}'s JSX is bounded`);
+    assert.match(text.slice(start, end), /key=\{uid \?\? "signed-out"\}/, `${name} carries key={uid ?? "signed-out"}`);
+  }
+});
+
+test("(c) the Copy link button closes its dialogs when the signed-in uid changes, a sign-out included", () => {
+  const text = readFileSync(copyLinkPath, "utf8");
+  assert.match(text, /const \{ user \} = useAuth\(\);/, "the account comes from useAuth()");
+  assert.match(text, /const uid = user\?\.uid \?\? null;/, "the uid is read as user?.uid ?? null");
+  const refIdx = text.indexOf("= useRef(uid);");
+  assert.ok(refIdx >= 0, "the previous uid is held in a ref, seeded with the uid");
+  const start = text.indexOf("Effect(() => {", refIdx);
+  assert.ok(start >= 0, "a uid effect follows the ref");
   const body = block(text, start);
-  assert.match(body, /current === "setup" \|\| current === "new-code" \? null : current/);
-  assert.doesNotMatch(body, /"unlock"/);
-  assert.doesNotMatch(body, /"recover"/);
-  assert.doesNotMatch(body, /"change"/);
+  assert.match(body, /if \(lastUid\.current === uid\) return;/, "the same uid closes nothing");
+  assert.match(body, /lastUid\.current = uid;/, "the previous uid is recorded");
+  assert.match(body, /setDialog\(null\);/, "a change of the uid closes the dialog");
+  const depMatch = text.slice(start).match(/\}, \[([a-zA-Z, ]+)\]\);/);
+  assert.ok(depMatch, "the uid effect has a dependency list");
+  assert.equal(depMatch[1], "uid", "the effect depends on the uid alone");
+  assert.doesNotMatch(text, /userChanged/, "userChanged has left the file");
+  assert.doesNotMatch(text, /lastNonNullUid/, "the last-non-null ref has left the file");
+});
+
+test("(d) each dialog of the Copy link button is keyed on the signed-in uid", () => {
+  const text = readFileSync(copyLinkPath, "utf8");
+  for (const name of ["UnlockDialog", "RecoverDialog"]) {
+    const start = text.indexOf(`<${name}`);
+    assert.ok(start >= 0, `${name} is rendered`);
+    const end = text.indexOf("/>", start);
+    assert.ok(end > start, `${name}'s JSX is bounded`);
+    assert.match(text.slice(start, end), /key=\{uid \?\? "signed-out"\}/, `${name} carries key={uid ?? "signed-out"}`);
+  }
+});
+
+test("(e) no frame shows a dialog of the first account under the new account: the uid close runs before paint (useLayoutEffect, never useEffect) in the manager and the Copy link button", () => {
+  for (const [name, path] of [
+    ["manager", managerPath],
+    ["Copy link button", copyLinkPath],
+  ]) {
+    const text = readFileSync(path, "utf8");
+    assert.match(text, /useLayoutEffect\(\(\) => \{/, `${name} closes the dialog in a layout effect, before the browser paints`);
+    assert.doesNotMatch(text, /useEffect\(/, `${name} has no effect that closes only after paint`);
+  }
 });
