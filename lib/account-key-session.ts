@@ -154,10 +154,11 @@ let lockGeneration = 0;
 // started from locked or none captures it and stops when the page hid mid-flight.
 let pageGeneration = 0;
 
-// The last uid the module was told about. Null when none was told yet, or since
-// the last sign-out: a different uid arriving with no sign-out in between must
-// stop every flow exactly as a sign-out does.
-let lastSeenUid: string | null = null;
+// The last non-null uid ever told, never reset by a sign-out. A sign-out keeps
+// the record fields (the same user signing back in refreshes into them, as PR 42
+// decided), but the account that follows a sign-out may be a different person;
+// this is what the user-change reset is measured against.
+let lastKnownAccountUid: string | null = null;
 
 // The stored record's public fields, kept while the record exists (locked or unlocked).
 let recordSalt: Uint8Array | null = null;
@@ -400,31 +401,44 @@ export function notifyAccountKeyPageHidden(): void {
  * locked stops mid-flight exactly as on a page hide: unlock, setup and recover
  * answer INVALID_STATE with the status as it was and no keys; a flow whose PUT
  * already landed resolves with the tab locked and the record adopted. The
- * record fields stay, so a later sign-in refreshes into them.
+ * record fields stay, so a later sign-in refreshes into them — true for the
+ * same user only.
  *
- * A user is remembered by uid. A different uid arriving with no sign-out in
- * between (a second user signs in in this tab with no page load) does the same
- * as a sign-out: the generation rises and the key locks — the first user's keys
- * must never serve the second. The same uid again changes nothing and sends
- * nothing; the first call of a tab only remembers the uid.
+ * A user is remembered by uid, and the last non-null uid is remembered across
+ * sign-outs. A uid that differs from that remembered one — a second user signs
+ * in with no page load, or after a sign-out — drops everything of the first:
+ * the generation rises, the key locks, the record fields are cleared, the
+ * status goes to "unknown", and one refresh re-reads the record for the new
+ * user. The first user's keys and record must never serve the second. The same
+ * uid again changes nothing and sends nothing; a sign-out alone behaves as it
+ * always did, so the same user signing back in still finds the record. The
+ * first call of a tab only remembers the uid.
  */
 export function notifyAccountKeyUserChanged(user: { uid?: string } | null | undefined): void {
   const uid = typeof user?.uid === "string" ? user.uid : null;
   if (user && uid === null) return; // a user without a usable uid changes nothing, as before
   if (uid !== null) {
-    if (lastSeenUid !== null && lastSeenUid !== uid) {
-      // A second, different user: stop every flow exactly as a sign-out does.
+    if (lastKnownAccountUid !== null && lastKnownAccountUid !== uid) {
+      // A second, different user — with or without a sign-out in between: drop
+      // everything of the first, then re-read the record for this one.
       pageGeneration += 1;
       lock();
+      clearRecord();
+      setStatus("unknown");
+      void refresh().catch(() => {
+        // The status stays "unknown"; the next user change refreshes again.
+      });
+      lastKnownAccountUid = uid;
+      return;
     }
-    lastSeenUid = uid;
+    lastKnownAccountUid = uid;
     return;
   }
   // No user. The generation rises before lock() so a flow started from locked
-  // notices even though lock() below does nothing while the tab is locked.
+  // notices even though lock() below does nothing while the tab is locked. The
+  // record fields stay, so the same user signing back in refreshes into them.
   pageGeneration += 1;
   lock();
-  lastSeenUid = null;
 }
 
 /** Installed once by the provider; arms the idle timer if the session is already unlocked. */
@@ -584,7 +598,17 @@ async function sendPutWithLostResponseCheck(body: Record<string, unknown>): Prom
       });
     }
     // A 2xx whose body was not a record: the confirm GET did not show what was
-    // sent, so the words are the may-or-may-not sentence.
+    // sent, so the words are the may-or-may-not sentence. The read-back that did
+    // not confirm the tab's own record refreshes the tab too, exactly as the
+    // lost and 5xx branches do: a write that landed under another device's
+    // record must not leave an unlocked tab on its stale fields.
+    if (stored === null || !holdsSameRecord(stored)) {
+      try {
+        await refresh();
+      } catch {
+        // a refresh that fails changes nothing: the original error surfaces
+      }
+    }
     throw new AccountKeyError("SERVER_REJECTED", {
       status: error.status,
       mayHaveLanded: true,
@@ -898,6 +922,15 @@ export async function newRecoveryCode(rng?: Rng): Promise<string> {
       throw error;
     }
     throw error;
+  }
+  if (!recordStillCaptured(captured) && !holdsSameRecord(record)) {
+    // Another device's record replaced this write's: adopting it would leave the
+    // tab locked on its own superseded record and hand back a code for a wrap
+    // the account no longer holds. The refresh that ran during the PUT already
+    // adopted the server's record and locked the tab — no second refresh; the
+    // drawn wrap and the code are thrown away.
+    wipe(fresh.mkWrappedRecovery);
+    throw new AccountKeyError("CONFLICT");
   }
   adoptRecord(record);
   wipe(fresh.mkWrappedRecovery);

@@ -55,13 +55,19 @@ export function EncryptedShareBody({ slug, facts }: EncryptedShareBodyProps) {
   const plaintextRef = useRef<Uint8Array | null>(null);
 
   useEffect(() => {
-    const onHide = () => {
+    // A page the browser keeps in its back-forward cache fires pagehide with
+    // persisted: it will come back and its Download must still work, so only a
+    // real unload wipes here. The unmount cleanup wipes unconditionally.
+    const wipePlaintext = () => {
       if (plaintextRef.current) wipe(plaintextRef.current);
     };
-    window.addEventListener("pagehide", onHide);
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) wipePlaintext();
+    };
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.removeEventListener("pagehide", onHide);
-      onHide();
+      window.removeEventListener("pagehide", onPageHide);
+      wipePlaintext();
       if (keyRef.current) wipe(keyRef.current);
     };
   }, []);
@@ -104,7 +110,12 @@ export function EncryptedShareBody({ slug, facts }: EncryptedShareBodyProps) {
   // The fragment read: once, on the client, before anything else happens. The
   // state lands after the first paint: the fragment exists only in the browser,
   // and no request may leave before the key check.
+  // Once per mount: React StrictMode in development runs every effect twice,
+  // and a second boot would send a second content request.
+  const bootRef = useRef(false);
   useEffect(() => {
+    if (bootRef.current) return;
+    bootRef.current = true;
     const boot = async () => {
       await Promise.resolve();
       const key = parseKeyFragment(window.location.hash);
