@@ -152,6 +152,8 @@ export function VersionHistory({ slug, encrypted = false, onRestored }: VersionH
       // Refresh version list
       await fetchVersions();
     } catch (err) {
+      // The failure is announced only to the account that started the restore.
+      if (!stillSameAccount(() => assertAccountKeyGuard(restoreGuard))) return;
       toast.error(err instanceof Error ? err.message : "Restore failed");
     } finally {
       setRestoring(null);

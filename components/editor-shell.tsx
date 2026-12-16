@@ -289,9 +289,11 @@ export function EditorShell() {
       if (loadStartedFor.current === editSlug) return;
       loadStartedFor.current = editSlug;
       const path = `/api/shares/${encodeURIComponent(editSlug)}`;
+      // The load is held to the account that started it: captured before any
+      // wait, here and not inside the flow, so the .then that sets the gate
+      // holds the same guard.
+      const loadGuard = captureAccountKeyGuard();
       (async (): Promise<EditorGate | null> => {
-        // The load is held to the account that started it: captured before any wait.
-        const loadGuard = captureAccountKeyGuard();
         const metaRes = await authFetch(path);
         if (!metaRes.ok) {
           const detail = await apiErrorDetail(metaRes, LOAD_FAILED);
@@ -344,7 +346,7 @@ export function EditorShell() {
       })()
         .catch(() => blocked(TriangleAlert, "This document could not be opened.", LOAD_FAILED))
         .then((gate) => {
-          if (gate) setGate(gate);
+          if (gate && stillSameAccount(() => assertAccountKeyGuard(loadGuard))) setGate(gate);
         });
       return;
     }
