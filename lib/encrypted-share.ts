@@ -60,7 +60,7 @@ const PAGE_ERROR_WORDS: Record<EncryptedPageErrorKind, string> = {
   changed: REASON_WORDS.changed,
   "too-large": REASON_WORDS["too-large"],
   unavailable: "This share is no longer available.",
-  "rate-limited": "This address opened this page too many times in a minute. Wait a minute, then try again.",
+  "rate-limited": "This address opened pages on this site too many times in a minute. Wait a minute, then try again.",
   network: "Could not load the page. Check your connection and try again.",
 };
 

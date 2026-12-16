@@ -9,6 +9,8 @@ import { useAccountKey } from "@/components/account-key-provider";
 import { authFetch } from "@/lib/api-client";
 import {
   AccountKeyError,
+  assertAccountKeyGuard,
+  captureAccountKeyGuard,
   getAccountKeyStatus,
   unwrapItemDataKey,
 } from "@/lib/account-key-session";
@@ -54,6 +56,8 @@ function encryptedCopyDeps(): CopyEncryptedLinkDeps {
         if (getAccountKeyStatus() !== "unlocked") throw new AccountKeyError("INVALID_STATE");
       },
       unwrapItemDataKey,
+      captureAccountKeyGuard,
+      assertAccountKeyGuard,
     },
   };
 }

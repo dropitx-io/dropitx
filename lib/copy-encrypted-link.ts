@@ -16,7 +16,7 @@
  * view — a known limitation until the API has an owner read without side
  * effects.
  */
-import { AccountKeyError } from "./account-key-session.ts";
+import { AccountKeyError, type AccountKeyGuard } from "./account-key-session.ts";
 import { b64urlDecode, wipe, withKeyFragment } from "./crypto/index.ts";
 import { decodeStrictBase64 } from "./encrypted-share.ts";
 
@@ -29,6 +29,10 @@ export interface CopyEncryptedLinkDeps {
   session: {
     requireUnlocked(): void;
     unwrapItemDataKey(container: Uint8Array, dekWrapped: Uint8Array): Promise<Uint8Array>;
+    /** Reads the account the copy started under, once, before the first await. */
+    captureAccountKeyGuard(): AccountKeyGuard;
+    /** Throws when the signed-in account moved since the guard was captured. */
+    assertAccountKeyGuard(guard: AccountKeyGuard): void;
   };
 }
 
@@ -68,7 +72,9 @@ export async function copyEncryptedShareLink(
   slug: string,
   item: EncryptedCopyItem,
 ): Promise<EncryptedCopyOutcome> {
+  const guard = deps.session.captureAccountKeyGuard();
   try {
+    deps.session.assertAccountKeyGuard(guard);
     deps.session.requireUnlocked();
   } catch (error) {
     return finished(deps, mapFlowError(error));
@@ -90,9 +96,11 @@ export async function copyEncryptedShareLink(
   const dekWrapped = typeof metaBody?.dek_wrapped_owner === "string" ? tryB64urlDecode(metaBody.dek_wrapped_owner) : null;
   if (dekWrapped === null) return finished(deps, { kind: "unrecoverable" });
   // The state can move while the meta was on the wire — a lock, a page hide, a
-  // second user — so the lock is checked again before anything more is fetched:
-  // a content read counts a view and consumes self-deleting shares.
+  // second user — so the lock and the copy's own account guard are checked
+  // again before anything more is fetched: a content read counts a view and
+  // consumes self-deleting shares.
   try {
+    deps.session.assertAccountKeyGuard(guard);
     deps.session.requireUnlocked();
   } catch (error) {
     return finished(deps, mapFlowError(error));
@@ -122,6 +130,12 @@ export async function copyEncryptedShareLink(
   try {
     dataKey = await deps.session.unwrapItemDataKey(container, dekWrapped);
     const url = withKeyFragment(deps.shareUrl(slug), dataKey);
+    // The copy's last check, with no await between it and the write: an account
+    // that moved inside the final await is caught here, so the clipboard never
+    // carries another account's key. A hit lands in the catch below — the data
+    // key is wiped in the finally, and the outcome and the toast are the
+    // second user's.
+    deps.session.assertAccountKeyGuard(guard);
     try {
       await deps.clipboard.writeText(url);
     } catch {
