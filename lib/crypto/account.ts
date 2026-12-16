@@ -113,10 +113,12 @@ export async function wrapKey(
 ): Promise<Uint8Array> {
   const iv = draw(rng, IV_LEN);
   const key = await importAesKey(kek);
-  const ciphertext = await globalThis.crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(context), tagLength: 128 },
-    key,
-    toBuffer(keyToWrap),
+  const ciphertext = await withWipedBuffer(keyToWrap, (keyBuffer) =>
+    globalThis.crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: toBuffer(iv), additionalData: toBuffer(context), tagLength: 128 },
+      key,
+      keyBuffer,
+    ),
   );
   return concatBytes(iv, new Uint8Array(ciphertext));
 }
@@ -304,6 +306,22 @@ function toBuffer(bytes: Uint8Array): ArrayBuffer {
   return out;
 }
 
+/**
+ * Copies `bytes` into a fresh ArrayBuffer, hands it to the Web Crypto call, and
+ * zeroes the copy as soon as that call has returned — on success and on every
+ * throw. A key object keeps its own copy of its material (the vectors prove it);
+ * only the buffer SubtleCrypto was handed is wiped, so no secret copy outlives
+ * the call.
+ */
+async function withWipedBuffer<T>(bytes: Uint8Array, call: (buffer: ArrayBuffer) => Promise<T>): Promise<T> {
+  const buffer = toBuffer(bytes);
+  try {
+    return await call(buffer);
+  } finally {
+    wipe(new Uint8Array(buffer));
+  }
+}
+
 function draw(rng: Rng | undefined, n: number): Uint8Array {
   const bytes = rng ? rng(n) : globalThis.crypto.getRandomValues(new Uint8Array(n));
   if (bytes.length !== n) throw new CryptoError("BAD_FORMAT");
@@ -327,9 +345,9 @@ async function pbkdf2(password: ArrayBuffer, salt: Uint8Array, iterations: numbe
 }
 
 async function hkdf32(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Promise<Uint8Array> {
-  const material = await globalThis.crypto.subtle.importKey("raw", toBuffer(ikm), "HKDF", false, [
-    "deriveBits",
-  ]);
+  const material = await withWipedBuffer(ikm, (ikmBuffer) =>
+    globalThis.crypto.subtle.importKey("raw", ikmBuffer, "HKDF", false, ["deriveBits"]),
+  );
   const bits = await globalThis.crypto.subtle.deriveBits(
     { name: "HKDF", hash: "SHA-256", salt: toBuffer(salt), info: toBuffer(info) },
     material,
@@ -339,12 +357,17 @@ async function hkdf32(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array): Prom
 }
 
 async function importAesKey(raw: Uint8Array): Promise<CryptoKey> {
-  return globalThis.crypto.subtle.importKey("raw", toBuffer(raw), { name: "AES-GCM" }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
+  return withWipedBuffer(raw, (rawBuffer) =>
+    globalThis.crypto.subtle.importKey("raw", rawBuffer, { name: "AES-GCM" }, false, [
+      "encrypt",
+      "decrypt",
+    ]),
+  );
 }
 
 async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", toBuffer(bytes)));
+  const digest = await withWipedBuffer(bytes, (bytesBuffer) =>
+    globalThis.crypto.subtle.digest("SHA-256", bytesBuffer),
+  );
+  return new Uint8Array(digest);
 }

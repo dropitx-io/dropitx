@@ -39,15 +39,17 @@ export function RecoverDialog({ open, onOpenChange }: RecoverDialogProps) {
       setError("The passphrases do not match.");
       return;
     }
-    const { assessPassphrase } = await import("@/lib/passphrase-policy");
-    const verdict = await assessPassphrase(passphrase);
-    if (!verdict.ok) {
-      setError(policyAssessmentWords(verdict));
-      return;
-    }
     setBusy(true);
     setError(null);
     try {
+      // The policy import and its check sit inside the try: a failed blocklist
+      // load shows the one sentence instead of an unhandled rejection.
+      const { assessPassphrase } = await import("@/lib/passphrase-policy");
+      const verdict = await assessPassphrase(passphrase);
+      if (!verdict.ok) {
+        setError(policyAssessmentWords(verdict));
+        return;
+      }
       await recover(code, passphrase);
       change(false);
     } catch (err) {

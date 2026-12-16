@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { CryptoError } from "@/lib/crypto";
 import { AccountKeyError } from "@/lib/account-key-session";
-import { PASSPHRASE_MIN_CODE_POINTS } from "@/lib/passphrase-policy";
+import { PASSPHRASE_MIN_CODE_POINTS, PASSPHRASE_UNCHECKED_HINT } from "@/lib/passphrase-policy";
 import type { PassphraseAssessment } from "@/lib/passphrase-policy";
 import { Field, INPUT } from "@/components/team/settings-row";
 
@@ -28,6 +28,9 @@ export function policyAssessmentWords(policy?: PassphraseAssessment): string {
       return `That passphrase holds a character this browser cannot encode safely. ${hint}`;
     case "common":
       return `That passphrase is on the list of common passwords. ${hint}`;
+    case "unchecked":
+      // The list could not be loaded: the one sentence, alone.
+      return policy?.hint ?? PASSPHRASE_UNCHECKED_HINT;
     default:
       return `That passphrase does not meet the policy. ${hint}`;
   }
