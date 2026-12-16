@@ -660,6 +660,30 @@ export function assertAccountKeyGuard(guard: AccountKeyGuard): void {
   }
 }
 
+/**
+ * The CONFLICT branch's own refresh, held to the account that started the
+ * flow. That refresh is a wait of its own, so the account is read again after
+ * it, whether it answered or failed: a move during it ends the flow with the
+ * account's sentence and nothing held, like every other late exit of a flow.
+ * Without a move nothing changes: the refresh's own failure is rethrown, and
+ * its sentence is true (the PUT was refused, nothing changed).
+ */
+async function refreshAfterConflict(user: number, startedUid: string | null): Promise<void> {
+  let failure: { reason: unknown } | null = null;
+  try {
+    await refresh();
+  } catch (reason) {
+    failure = { reason };
+  }
+  if (accountMovedDuring(user, startedUid)) {
+    // The shared reset runs only when the callback has not risen yet — if it
+    // has, its own reset and its refresh have already spoken.
+    if (!userMovedDuring(user)) resetForAccountChange();
+    throw new AccountKeyError("INVALID_STATE", { userChanged: true });
+  }
+  if (failure !== null) throw failure.reason;
+}
+
 async function policyCheck(passphrase: string): Promise<PassphraseAssessment> {
   const verdict = await assessPassphrase(passphrase);
   if (!verdict.ok) {
@@ -859,7 +883,7 @@ export async function setup(passphrase: string, rng?: Rng): Promise<string> {
     }
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
       // Lost a create race: another device created the record first.
-      await refresh();
+      await refreshAfterConflict(user, startedUid);
       throw new AccountKeyError("CONFLICT");
     }
     throw error;
@@ -1039,7 +1063,7 @@ export async function recover(recoveryCode: string, newPassphrase: string, rng?:
       throw new AccountKeyError("INVALID_STATE", { userChanged: true });
     }
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
-      await refresh();
+      await refreshAfterConflict(user, startedUid);
       throw error;
     }
     throw error;
@@ -1149,7 +1173,7 @@ export async function changePassphrase(current: string, next: string, rng?: Rng)
       throw new AccountKeyError("INVALID_STATE", { userChanged: true });
     }
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
-      await refresh();
+      await refreshAfterConflict(user, startedUid);
       throw error;
     }
     throw error;
@@ -1224,7 +1248,7 @@ export async function newRecoveryCode(rng?: Rng): Promise<string> {
       throw new AccountKeyError("INVALID_STATE", { userChanged: true });
     }
     if (error instanceof AccountKeyError && error.code === "CONFLICT") {
-      await refresh();
+      await refreshAfterConflict(user, startedUid);
       throw error;
     }
     throw error;
