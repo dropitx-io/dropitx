@@ -34,6 +34,7 @@ import {
   draftsAllowed,
   initialEncryptSwitch,
   isEmbeddableImage,
+  loadedDisplayName,
   shouldHideWhileLocked,
   userChanged,
 } from "@/lib/editor-encrypt";
@@ -116,6 +117,10 @@ export function EditorShell() {
   const [loadedIsPrivate, setLoadedIsPrivate] = useState(false);
   // The loaded page is a DXE1 row; the Encrypt switch starts on for it.
   const [loadedEncrypted, setLoadedEncrypted] = useState(false);
+  // The page is an encrypted page — loaded as a DXE1 row, or published or
+  // updated with encryption in this editor. The locked pane is for that page
+  // only; a plain page keeps its editor when the tab locks.
+  const [pageIsEncrypted, setPageIsEncrypted] = useState(false);
   const [encryptOn, setEncryptOn] = useState(() => initialEncryptSwitch(false));
   // Reading content counts a view, so a re-run of the load effect must not read it twice. Set only once the
   // session has been restored: before that the requests carry no credentials and would be refused or misread.
@@ -173,6 +178,7 @@ export function EditorShell() {
     setPublishedContent(null);
     setLoadedIsPrivate(false);
     setLoadedEncrypted(false);
+    setPageIsEncrypted(false);
     setEncryptOn(false);
     setTab("write");
     setShowVersionHistory(false);
@@ -222,8 +228,12 @@ export function EditorShell() {
         }
         setLoadedIsPrivate(meta.is_private);
         setLoadedEncrypted(true);
+        setPageIsEncrypted(true);
         setEncryptOn(initialEncryptSwitch(true));
         const pageTitle = decoded.meta.name === UNTITLED_NAME ? "" : decoded.meta.name;
+        // The edit title is the opened page's own name, never the row's
+        // `<slug>.dxe` filename (undefined for "Untitled document").
+        setEditTitle(decoded.meta.name === UNTITLED_NAME ? undefined : decoded.meta.name);
         setTitle(pageTitle);
         setInitialTitle(pageTitle);
         setContent(decoded.plaintext);
@@ -233,6 +243,17 @@ export function EditorShell() {
         return { status: "ready" };
       } catch (error) {
         if (error instanceof AccountKeyError && error.code === "INVALID_STATE") {
+          if (error.userChanged) {
+            // The signed-in account changed while the page was opening: the
+            // session wiped what it drew, so no plaintext is here or reached
+            // the editor. The words speak of the changed account, not of a
+            // lock (no Unlock could work for the new account's record).
+            return blocked(
+              Lock,
+              "The signed-in account changed.",
+              "The page was opening for the other account, so nothing of it is shown. Reload to continue as the signed-in account.",
+            );
+          }
           // The tab locked while the page was being opened.
           return { status: "locked-encrypted" };
         }
@@ -255,7 +276,7 @@ export function EditorShell() {
         const metaRes = await authFetch(path);
         if (!metaRes.ok) return blocked(TriangleAlert, "This document could not be opened.", await apiErrorDetail(metaRes, LOAD_FAILED));
         const meta = (await metaRes.json()) as ShareMeta;
-        const name = meta.title || meta.filename || undefined;
+        const name = loadedDisplayName(meta);
         setEditTitle(name);
         if (!meta.is_owner) {
           return blocked(Ban, "You can only edit your own shares.", "Sign in with the account that published this document to edit it.");
@@ -461,7 +482,7 @@ export function EditorShell() {
 
   // The panes, toolbar, preview and publish bar step aside while ciphertext is
   // in play and the tab is not unlocked; the text stays in memory only.
-  const lockedHidden = shouldHideWhileLocked(encryptOn, loadedEncrypted) && keyStatus !== "unlocked";
+  const lockedHidden = shouldHideWhileLocked(pageIsEncrypted) && keyStatus !== "unlocked";
 
   const unlockDialog = (
     <UnlockDialog
@@ -498,19 +519,25 @@ export function EditorShell() {
   }
 
   if (lockedHidden) {
+    // The pane is for an encrypted page only, and its action follows the
+    // status: locked shows Unlock; any other status shows the words and no
+    // button — there is no record this Unlock could open.
+    const keyUnreadable = keyStatus !== "locked";
     return (
       <>
         <EditorBlocked
           icon={Lock}
           title="Locked."
-          message="Unlock to continue editing."
+          message={keyUnreadable ? "The account key of this account could not be read." : "Unlock to continue editing."}
           action={
-            <Button type="button" size="sm" onClick={() => setLockDialogOpen(true)}>
-              Unlock
-            </Button>
+            keyUnreadable ? undefined : (
+              <Button type="button" size="sm" onClick={() => setLockDialogOpen(true)}>
+                Unlock
+              </Button>
+            )
           }
         />
-        {unlockDialog}
+        {!keyUnreadable && unlockDialog}
       </>
     );
   }
@@ -635,7 +662,12 @@ export function EditorShell() {
         encryptOn={encryptOn}
         onEncryptChange={handleEncryptChange}
         onContentReplace={setContent}
-        onPublished={(_slug, _url, saved) => setPublishedContent(saved)}
+        onPublished={(_slug, _url, saved) => {
+          setPublishedContent(saved);
+          // The page is what this save made it: encrypted when the switch was
+          // on at that moment, plain after a turn-off.
+          setPageIsEncrypted(encryptOn);
+        }}
         onClearDraft={() => {
           if (encryptOn) {
             deleteEditorDrafts(editSlug);

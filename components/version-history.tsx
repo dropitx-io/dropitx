@@ -130,7 +130,7 @@ export function VersionHistory({ slug, encrypted = false, onRestored }: VersionH
       if (encrypted) {
         // The restored page carries a fresh key: the editor reloads it in place,
         // which also rebuilds this list from the new row.
-        toast.success("Restored. This page has a new key: copy its link again from the dashboard.");
+        toast.success("Restored. An encrypted page has a new key after a restore: copy its link again from the dashboard.");
         onRestored?.();
         return;
       }

@@ -9,6 +9,8 @@ import { useOptionalAccountKey } from "@/components/account-key-provider";
 import { apiDetailWords, apiErrorDetail, authFetch } from "@/lib/api-client";
 import {
   AccountKeyError,
+  assertAccountKeyGuard,
+  captureAccountKeyGuard,
   refresh,
   sealItem,
   isAccountPassphrase,
@@ -33,6 +35,8 @@ import {
   encryptedApiErrorWords,
   findUploadedImages,
   inlineImages,
+  sendEncryptedSave,
+  updateTitleToSend,
   type ImageRead,
 } from "@/lib/editor-encrypt";
 import { CopyLinkButton } from "@/components/links/copy-link-button";
@@ -165,6 +169,10 @@ export function EditorPublishBar({
 
     setPublishing(true);
     try {
+      // The save is held to the account that started it: captured before the
+      // flow's first await, asserted right before the request and again after
+      // the answer (inside sendEncryptedSave).
+      const saveGuard = captureAccountKeyGuard();
       let savedContent = content;
       if (encryptOn) {
         // The page password may not be the account passphrase: refused before anything runs.
@@ -186,7 +194,6 @@ export function EditorPublishBar({
           const form = buildEncryptedPublishForm({
             container: sealed.container,
             dekWrappedOwner: sealed.dekWrapped,
-            fileName: meta.name,
             isPrivate,
             expiresIn,
             burnAfterReading,
@@ -194,7 +201,20 @@ export function EditorPublishBar({
             maxDownloads: maxDownloads ? parseInt(maxDownloads, 10) : undefined,
             password: passwordOn ? password : undefined,
           });
-          const res = await authFetch("/api/encrypted", { method: "POST", body: form });
+          const sent = await sendEncryptedSave({
+            assertMoved: () => assertAccountKeyGuard(saveGuard),
+            send: () => authFetch("/api/encrypted", { method: "POST", body: form }),
+            wipe: () => {
+              if (sealed) {
+                wipe(sealed.dataKey);
+                sealed = null;
+              }
+            },
+          });
+          // A hit (before the request or after the answer) ends the flow with
+          // nothing shown and nothing adopted; the drawn key was wiped.
+          if (!sent.sent) return;
+          const res = sent.response;
           if (!res.ok) throw await encryptedResponseError(res, "Publishing failed", "Nothing was published. ");
           const data = (await res.json()) as { slug: string; url: string };
           const link = encryptLink(data.url, sealed.dataKey);
@@ -232,7 +252,13 @@ export function EditorPublishBar({
       if (passwordOn) body.password = password;
       if (maxDownloads) body.max_downloads = parseInt(maxDownloads, 10);
 
-      const res = await authFetch("/api/publish", { method: "POST", body: JSON.stringify(body) });
+      const sent = await sendEncryptedSave({
+        assertMoved: () => assertAccountKeyGuard(saveGuard),
+        send: () => authFetch("/api/publish", { method: "POST", body: JSON.stringify(body) }),
+        wipe: () => {},
+      });
+      if (!sent.sent) return;
+      const res = sent.response;
       if (!res.ok) throw new Error(await apiErrorDetail(res, "Publishing failed"));
       const data = (await res.json()) as { slug: string; url: string };
 
@@ -261,6 +287,8 @@ export function EditorPublishBar({
 
     setPublishing(true);
     try {
+      // The save is held to the account that started it, as in handlePublish.
+      const saveGuard = captureAccountKeyGuard();
       if (encryptOn) {
         const inlined = await inlineUploadedImages(content);
         if (inlined === null) return;
@@ -273,15 +301,28 @@ export function EditorPublishBar({
           const form = buildEncryptedPublishForm({
             container: sealed.container,
             dekWrappedOwner: sealed.dekWrapped,
-            fileName: meta.name,
             isPrivate,
             expiresIn: expiresIn || undefined,
             maxDownloads: maxDownloads ? parseInt(maxDownloads, 10) : undefined,
           });
-          const res = await authFetch(`/api/encrypted/${encodeURIComponent(editSlug)}`, {
-            method: "PUT",
-            body: form,
+          const sent = await sendEncryptedSave({
+            assertMoved: () => assertAccountKeyGuard(saveGuard),
+            send: () =>
+              authFetch(`/api/encrypted/${encodeURIComponent(editSlug)}`, {
+                method: "PUT",
+                body: form,
+              }),
+            wipe: () => {
+              if (sealed) {
+                wipe(sealed.dataKey);
+                sealed = null;
+              }
+            },
           });
+          // A hit (before the request or after the answer) ends the flow with
+          // nothing shown and nothing adopted; the drawn key was wiped.
+          if (!sent.sent) return;
+          const res = sent.response;
           if (!res.ok) throw await encryptedResponseError(res, "Update failed", "Nothing was changed. ");
           const data = (await res.json()) as { slug: string; url: string };
           const link = encryptLink(data.url, sealed.dataKey);
@@ -301,14 +342,22 @@ export function EditorPublishBar({
       // A plain update; for a page that was encrypted this is the turn-off.
       const turningOff = loadedEncrypted;
       const body: UpdateBody = { content, is_private: isPrivate, encrypted: false };
-      if (title.trim() && title.trim() !== initialTitle) body.title = title.trim();
+      const titleToSend = updateTitleToSend(title, initialTitle, turningOff);
+      if (titleToSend) body.title = titleToSend;
       if (expiresIn) body.expires_in = expiresIn;
       if (maxDownloads) body.max_downloads = parseInt(maxDownloads, 10);
 
-      const res = await authFetch(`/api/publish/${encodeURIComponent(editSlug)}`, {
-        method: "PUT",
-        body: JSON.stringify(body),
+      const sent = await sendEncryptedSave({
+        assertMoved: () => assertAccountKeyGuard(saveGuard),
+        send: () =>
+          authFetch(`/api/publish/${encodeURIComponent(editSlug)}`, {
+            method: "PUT",
+            body: JSON.stringify(body),
+          }),
+        wipe: () => {},
       });
+      if (!sent.sent) return;
+      const res = sent.response;
       if (!res.ok) throw new Error(await apiErrorDetail(res, "Update failed"));
 
       const data = await res.json();

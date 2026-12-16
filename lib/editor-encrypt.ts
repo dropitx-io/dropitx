@@ -161,23 +161,33 @@ export async function inlineImages(
   }
   if (failed.length > 0) return { content, failed };
   // Longest URL first, so one URL that prefixes another cannot eat its
-  // replacement.
+  // replacement. The swap happens inside Markdown image marks only: a link
+  // with the same URL, or the URL in plain text, stays as it is.
   replacements.sort((a, b) => b[0].length - a[0].length);
+  /** The mark with its URL capture swapped; the first `](` ends the alt text. */
+  const swapMark = (mark: string, url: string, dataUrl: string): string => {
+    const start = mark.indexOf("](") + 2;
+    if (mark.slice(start, start + url.length) !== url) return mark;
+    return mark.slice(0, start) + dataUrl + mark.slice(start + url.length);
+  };
   let inlined = content;
   for (const [url, dataUrl] of replacements) {
-    inlined = inlined.split(url).join(dataUrl);
+    inlined = inlined.replace(IMAGE_MARK, (mark, markUrl: string) =>
+      markUrl === url ? swapMark(mark, url, dataUrl) : mark,
+    );
   }
   return { content: inlined, failed: [] };
 }
 
 // --- the publish form ---
 
+/** The multipart file part's constant name: the title never travels outside the container. */
+export const PUBLISH_FILE_NAME = "page.dxe";
+
 export interface EncryptedPublishFormInput {
   container: Uint8Array;
   /** The owner wrap from `sealItem`, 60 bytes; encoded base64url on the wire. */
   dekWrappedOwner: Uint8Array;
-  /** The container meta's name: the file part is named `<name>.dxe`. */
-  fileName: string;
   isPrivate?: boolean;
   expiresIn?: string;
   burnAfterReading?: boolean;
@@ -202,7 +212,7 @@ export function buildEncryptedPublishForm(input: EncryptedPublishFormInput): For
   form.append(
     "file",
     new Blob([containerBytes], { type: "application/octet-stream" }),
-    `${input.fileName}.dxe`,
+    PUBLISH_FILE_NAME,
   );
   form.append("dek_wrapped_owner", b64urlEncode(input.dekWrappedOwner));
   if (input.isPrivate !== undefined) form.append("is_private", String(input.isPrivate));
@@ -217,12 +227,14 @@ export function buildEncryptedPublishForm(input: EncryptedPublishFormInput): For
 // --- the editor's two switches ---
 
 /**
- * True while the page holds or will hold ciphertext: the panes, the preview and
- * the publish bar step aside while the tab is not unlocked. False only when the
- * page is plain and the switch is off.
+ * True only while the page itself is an encrypted page — one loaded as a DXE1
+ * row, or one this editor published or updated with encryption: then the
+ * panes, the preview and the publish bar step aside while the tab is not
+ * unlocked. A plain page keeps its editor even with the switch on; the bar's
+ * Publish stays disabled with its reason instead.
  */
-export function shouldHideWhileLocked(encryptOn: boolean, loadedEncrypted: boolean): boolean {
-  return encryptOn || loadedEncrypted;
+export function shouldHideWhileLocked(pageIsEncrypted: boolean): boolean {
+  return pageIsEncrypted;
 }
 
 /** True only when the page is plain and the switch is off: drafts stay local then. */
@@ -285,6 +297,76 @@ export async function decodeEncryptedBody(
  */
 export function userChanged(before: string | null, after: string | null): boolean {
   return before !== null && after !== null && before !== after;
+}
+
+// --- the title an update sends, the name a loaded row shows ---
+
+/**
+ * The title an update sends: on a turn-off, the trimmed title whenever it is
+ * non-empty — an encrypted row has no title on the server (it lives inside
+ * the container), so `initialTitle` says nothing about it and an unchanged
+ * title must still be sent. Otherwise today's rule: sent only when the user
+ * changed it. `null` sends nothing.
+ */
+export function updateTitleToSend(title: string, initialTitle: string, turningEncryptionOff: boolean): string | null {
+  const trimmed = title.trim();
+  if (turningEncryptionOff) return trimmed || null;
+  return trimmed && trimmed !== initialTitle ? trimmed : null;
+}
+
+/**
+ * The name a loaded row shows in the title field: the title, else the
+ * filename of a plain row only — a DXE1 row's filename is `<slug>.dxe`,
+ * never a name to show — else `undefined`.
+ */
+export function loadedDisplayName(meta: {
+  title?: string | null;
+  filename?: string | null;
+  encrypted?: boolean;
+}): string | undefined {
+  if (meta.title) return meta.title;
+  if (!meta.encrypted && meta.filename) return meta.filename;
+  return undefined;
+}
+
+// --- a save that never leaves as another account ---
+
+/** What a save needs around its request: the account's guard and the drawn bytes. */
+export interface SendEncryptedSaveDeps {
+  /** Throws when the signed-in account moved since the save started. */
+  assertMoved: () => void;
+  /** The request, invoked only after `assertMoved` came back, with no await between. */
+  send: () => Promise<Response>;
+  /** Wipes what the save drew (the sealed item's data key). */
+  wipe: () => void;
+}
+
+export type SendEncryptedSaveResult = { sent: true; response: Response } | { sent: false };
+
+/**
+ * One save, held to the account that started it: the assert runs with no
+ * await between it and `send` — a hit wipes what was drawn and sends
+ * nothing. After an answer the assert runs again: on a hit `{ sent: false }`
+ * and the caller stores no result row and shows no toast, so nothing of the
+ * answer enters the page.
+ */
+export async function sendEncryptedSave(deps: SendEncryptedSaveDeps): Promise<SendEncryptedSaveResult> {
+  const hit = (): { sent: false } => {
+    deps.wipe();
+    return { sent: false };
+  };
+  try {
+    deps.assertMoved();
+  } catch {
+    return hit();
+  }
+  const response = await deps.send();
+  try {
+    deps.assertMoved();
+  } catch {
+    return hit();
+  }
+  return { sent: true, response };
 }
 
 // --- the words a failed encrypted publish or update shows ---
