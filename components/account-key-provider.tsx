@@ -95,3 +95,13 @@ export function useAccountKey(): AccountKeyApi {
   if (!api) throw new Error("useAccountKey must be used inside AccountKeyProvider");
   return api;
 }
+
+/**
+ * The account-key state outside a provider: null where no provider is mounted
+ * (a signed-out visitor's editor, or any page that never frames one). The
+ * editor's publish bar and shell read it, so plain editing keeps working with
+ * no provider at all.
+ */
+export function useOptionalAccountKey(): AccountKeyApi | null {
+  return useContext(AccountKeyContext);
+}

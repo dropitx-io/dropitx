@@ -50,8 +50,8 @@ export function EditorSkeleton({ label }: { label: string }) {
   );
 }
 
-/** A document the editor will not open, said inside the editor's own frame. */
-export function EditorBlocked({ icon: Icon, title, message }: { icon: LucideIcon; title: string; message: string }) {
+/** A document the editor will not open, said inside the editor's own frame. An `action` replaces the new-document link (a locked pane's Unlock). */
+export function EditorBlocked({ icon: Icon, title, message, action }: { icon: LucideIcon; title: string; message: string; action?: React.ReactNode }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <h1 className="text-2xl font-semibold tracking-[-0.01em] text-card-foreground max-sm:text-[22px]">Editor</h1>
@@ -59,9 +59,11 @@ export function EditorBlocked({ icon: Icon, title, message }: { icon: LucideIcon
       <div role="alert" className="flex flex-wrap items-center gap-2.5 rounded-lg border border-border px-3.5 py-3 text-sm">
         <Icon className="size-4 shrink-0 text-destructive" strokeWidth={1.5} aria-hidden />
         <span className="min-w-0 flex-1">{message}</span>
-        <a href="/editor" className="inline-flex h-8 items-center rounded-md border border-input px-3 font-medium hover:bg-active">
-          Start a new document
-        </a>
+        {action ?? (
+          <a href="/editor" className="inline-flex h-8 items-center rounded-md border border-input px-3 font-medium hover:bg-active">
+            Start a new document
+          </a>
+        )}
       </div>
     </div>
   );

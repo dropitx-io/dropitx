@@ -1437,6 +1437,25 @@ export async function unwrapItemDataKey(
   return dataKey;
 }
 
+/**
+ * True only while the tab is unlocked and `candidate` is exactly the account
+ * passphrase: the digest of the normalized candidate equals the held digest
+ * (`equalBytes`). False while locked — there is no digest to compare against.
+ * The computed digest is wiped before this returns; the candidate is never
+ * stored. A lock during the digest wipes the held digest in place, so the
+ * comparison answers false.
+ */
+export async function isAccountPassphrase(candidate: string): Promise<boolean> {
+  const held = passphraseDigest;
+  if (snapshot.status !== "unlocked" || !held) return false;
+  const digest = await passphraseDigestOf(candidate);
+  try {
+    return equalBytes(digest, held);
+  } finally {
+    wipe(digest);
+  }
+}
+
 // --- test observation only: the live byte arrays, so tests can assert the wipe ---
 
 /** Returns the session's live key arrays while unlocked, or null. Never logs, never serializes. */
