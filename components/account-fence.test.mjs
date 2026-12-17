@@ -3,7 +3,8 @@
 // components/auth-provider.test.mjs. Scans (a) to (h) are
 // the builder's; (i) is the review's; (j) to (l) are round 4's (the shell's own parts on /editor,
 // and the invite page's card); (l) covers both cards of the invite page since round 5, and (m)
-// is round 5's (the share page's owner page).
+// is round 5's (the share page's owner page), widened in round 6 to a private share granted
+// to the viewer.
 // Run from dropitx-fe/: node --test components/account-fence.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -265,30 +266,34 @@ test("(l) the invite page's two cards that are the signed-in visitor's stand ins
   assert.equal(count(inviteText.slice(notLoggedInAt, notLoggedInAt + 400), "<AccountFence"), 0, "that card is not fenced");
 });
 
-test("(m) the share page's owner page stands inside the fence, and only that page", () => {
+test("(m) the share page's private page and the owner's own page stand inside the fence, and only those", () => {
   assert.ok(shareText.includes('import { AccountFence } from "@/components/account-fence";'), "the share page imports the fence");
   const pageAt = shareText.indexOf("export default async function SharePage(");
   assert.notEqual(pageAt, -1, "the page is there");
   const page = shareText.slice(pageAt);
+  const flat = page.replace(/\s+/g, " ");
   const metaAt = page.indexOf("const share = await getShareMeta(slug);");
   const sessionAt = page.indexOf("const sessionUser = await getSessionUser(await cookies());");
-  const helperAt = page.indexOf("const forTheOwner = (page: React.ReactNode) =>");
+  const helperAt = page.indexOf("const forTheSession = (page: React.ReactNode) =>");
   assert.notEqual(metaAt, -1, "the page reads the share's metadata");
   assert.notEqual(sessionAt, -1, "the page reads the session");
-  assert.notEqual(helperAt, -1, "the page has forTheOwner");
+  assert.notEqual(helperAt, -1, "the page has forTheSession");
   assert.ok(metaAt < sessionAt && sessionAt < helperAt, "the session is read, then the helper is defined, after the metadata");
   assert.equal(count(shareText, "await getSessionUser(await cookies())"), 1, "the session is read once");
   assert.equal(count(page, "const page = ("), 3, "each of the page's three branches builds its page first");
-  assert.equal(count(page, "return forTheOwner(page);"), 3, "and hands it to forTheOwner");
+  assert.equal(count(page, "return forTheSession(page);"), 3, "and hands it to forTheSession");
   assert.equal(count(page, "return ("), 0, "no branch returns its page outside the helper");
   assert.equal(count(page, "<AccountFence"), 1, "the fence is rendered by the helper only");
+  assert.equal(count(page, "forTheOwner"), 0, "the helper no longer speaks of the owner alone");
   assert.ok(
-    page.includes(
-      "share.is_owner && sessionUser ? <AccountFence account={sessionUser.uid}>{page}</AccountFence> : page;",
+    flat.includes(
+      "const forTheSession = (page: React.ReactNode) => (share.is_owner || share.is_private) && sessionUser ? ( <AccountFence account={sessionUser.uid}>{page}</AccountFence> ) : ( page );",
     ),
-    "fenced only for the owner's page, rendered for a session, on that session's account; any other page stands as it is",
+    "fenced for a private share (the owner's own, or one granted to the viewer) and for the owner's own page, rendered for a session, on that session's account; any other page stands as it is",
   );
-  for (const branchEnd of [");\n    return forTheOwner(page);\n  }", ");\n  return forTheOwner(page);\n}"]) {
-    assert.ok(page.includes(branchEnd), `a branch ends with return forTheOwner(page): ${JSON.stringify(branchEnd)}`);
+  const helper = flat.slice(helperAt, flat.indexOf("if (share.enc_version === 1)"));
+  assert.equal(helper.includes("has_password"), false, "a password-protected share of someone else is not fenced by the helper");
+  for (const branchEnd of [");\n    return forTheSession(page);\n  }", ");\n  return forTheSession(page);\n}"]) {
+    assert.ok(page.includes(branchEnd), `a branch ends with return forTheSession(page): ${JSON.stringify(branchEnd)}`);
   }
 });

@@ -117,13 +117,18 @@ export default async function SharePage({ params }: SharePageProps) {
   const share = await getShareMeta(slug);
   if (!share) notFound();
 
-  // The owner's own page is rendered for the cookie's account: a private share, and an
-  // owner's own password-protected share, open only for the owner. That page stands inside
+  // A page that is not the same for everyone is rendered for the cookie's account: a private
+  // share (the owner's own, or one the owner granted to the viewer, which the API answers to
+  // that viewer as well) and an owner's own password-protected share. That page stands inside
   // the account fence and is shown only while the browser is signed in as that account.
   // Every other share is the same page for everyone and stands as it is.
   const sessionUser = await getSessionUser(await cookies());
-  const forTheOwner = (page: React.ReactNode) =>
-    share.is_owner && sessionUser ? <AccountFence account={sessionUser.uid}>{page}</AccountFence> : page;
+  const forTheSession = (page: React.ReactNode) =>
+    (share.is_owner || share.is_private) && sessionUser ? (
+      <AccountFence account={sessionUser.uid}>{page}</AccountFence>
+    ) : (
+      page
+    );
 
   // A DXE1 item never reaches the plain path below: every content read counts a
   // view and can consume the share, so nothing here reads content on the server.
@@ -176,14 +181,15 @@ export default async function SharePage({ params }: SharePageProps) {
         </footer>
       </div>
     );
-    return forTheOwner(page);
+    return forTheSession(page);
   }
 
   // --- ACCESS GATE ---
   // A session only decides which affordances the page offers (guest comment form,
-  // sign-in prompts), and whose page it is when the viewer owns the share (forTheOwner).
-  // It never holds back a share that is not the viewer's own.
-  // Private shares never reach here: the API answers 404 for everyone but the owner.
+  // sign-in prompts), and whose page it is when the share is the viewer's own or was granted
+  // to the viewer (forTheSession). It never holds back a share that is neither.
+  // Private shares never reach here: the API answers 404 to everyone but the owner and the
+  // users it was granted to.
   // A password-protected share shows its header and a password gate, for anonymous and
   // signed-in non-owners alike; its content is fetched by the gate after an unlock.
   // Every other share is public and renders for any visitor, signed in or not.
@@ -215,7 +221,7 @@ export default async function SharePage({ params }: SharePageProps) {
         />
       </Suspense>
     );
-    return forTheOwner(page);
+    return forTheSession(page);
   }
 
   const typeLabel = getShortFileTypeLabel(share.filename, share.mime_type);
@@ -283,5 +289,5 @@ export default async function SharePage({ params }: SharePageProps) {
       </footer>
     </div>
   );
-  return forTheOwner(page);
+  return forTheSession(page);
 }
