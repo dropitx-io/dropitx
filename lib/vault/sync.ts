@@ -270,7 +270,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     try {
       count = await countOfContainer(check, blob, dekWrapped);
       check();
-    } catch {
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
       // keep the fallback
     }
     return {
@@ -303,8 +304,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (current === null) continue;
       try {
         const opened = await openContainer(crypto.open, current.blob, current.dekWrapped);
+        activeCheck();
         out.push(opened.meta.name);
-      } catch {
+      } catch (error) {
+        activeCheck(); // a lock is never "no path"
+        if (error instanceof Stop || error instanceof AccountMoved) throw error;
         // a live note whose container does not open contributes no path
       }
     }
@@ -441,7 +445,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
       return null;
-    } catch {
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
       const entry: TrashEntry = {
         entryId: newId(),
         vaultId,
@@ -814,7 +819,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     try {
       opened = await openContainer(crypto.open, remoteBlob, remoteDek);
       check();
-    } catch {
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
       return refuseRemote(check, record, remote, digest);
     }
     if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") {
@@ -904,7 +910,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const baseOpen = await openContainer(crypto.open, record.base.blob, record.base.dekWrapped);
         check();
         baseText = decodeUtf8(baseOpen.plaintext);
-      } catch {
+      } catch (error) {
+        if (error instanceof Stop || error instanceof AccountMoved) throw error;
         baseText = null; // U1: a base that does not open counts as no base version to merge with
       }
       if (baseText === null) {
@@ -1069,7 +1076,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     try {
       await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
-    } catch {
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
       const entry: TrashEntry = {
         entryId: newId(),
         vaultId,
@@ -1489,7 +1497,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const opened = await openContainer(crypto.open, current.blob, current.dekWrapped);
           check();
           ownPath = opened.meta.name;
-        } catch {
+        } catch (error) {
+          if (error instanceof Stop || error instanceof AccountMoved) throw error;
           ownPath = null;
         }
       }
