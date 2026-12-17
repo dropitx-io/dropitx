@@ -14,6 +14,7 @@ import {
   refresh,
   sealItem,
   isAccountPassphrase,
+  type AccountKeyGuard,
   type SealedItem,
 } from "@/lib/account-key-session";
 import { CryptoError, utf8Encode, wipe } from "@/lib/crypto";
@@ -138,8 +139,8 @@ export function EditorPublishBar({
 
   const create = mode === "create";
 
-  /** Inlines every uploaded image; null means the words are on screen and nothing may be sent. */
-  const inlineUploadedImages = useCallback(async (source: string): Promise<string | null> => {
+  /** Inlines every uploaded image; null means nothing may be sent: the words are on screen, or the account that started the save is gone. */
+  const inlineUploadedImages = useCallback(async (source: string, saveGuard: AccountKeyGuard): Promise<string | null> => {
     const urls = findUploadedImages(source);
     if (urls.length === 0) return source;
     const read = async (url: string): Promise<ImageRead> => {
@@ -151,6 +152,10 @@ export function EditorPublishBar({
     };
     const { content: inlined, failed } = await inlineImages(source, urls, read);
     if (failed.length > 0) {
+      // The reads waited on the network, and the sentence carries this page's
+      // image count: it is shown only while the account that started the save
+      // is still the one here.
+      if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return null;
       toast.error(`This page has ${urls.length} ${IMAGES_WORDS}`);
       return null;
     }
@@ -169,20 +174,23 @@ export function EditorPublishBar({
     }
 
     setPublishing(true);
+    // The save is held to the account that started it: captured before the
+    // flow's first await, asserted right before the request and again after
+    // the answer (inside sendEncryptedSave). It is captured outside the try,
+    // so the catch can hold its failure words to the same account.
+    const saveGuard = captureAccountKeyGuard();
     try {
-      // The save is held to the account that started it: captured before the
-      // flow's first await, asserted right before the request and again after
-      // the answer (inside sendEncryptedSave).
-      const saveGuard = captureAccountKeyGuard();
       // The page password may not be the account passphrase: refused before
       // anything runs, on the encrypted publish and on the plain one alike.
       if (passwordOn && (await isAccountPassphrase(password))) {
+        // The check waited: the refusal is shown only to the account that started the save.
+        if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
         toast.error(PASSPHRASE_PASSWORD_WORDS);
         return;
       }
       let savedContent = content;
       if (encryptOn) {
-        const inlined = await inlineUploadedImages(content);
+        const inlined = await inlineUploadedImages(content, saveGuard);
         if (inlined === null) return;
         savedContent = inlined;
         // The inlining waited on the network: the text goes back into the
@@ -286,6 +294,9 @@ export function EditorPublishBar({
       onPublished?.(data.slug, data.url, savedContent);
       onClearDraft?.();
     } catch (err) {
+      // The flow waited before it failed, and a server's detail can carry the page's own words:
+      // the failure is announced only to the account that started the save.
+      if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
       toast.error(encryptOn ? encryptedFailureWords(err, "Encrypting failed. Nothing was published.") : err instanceof Error ? err.message : "Publishing failed");
     } finally {
       setPublishing(false);
@@ -296,11 +307,13 @@ export function EditorPublishBar({
     if (!editSlug || !content.trim()) return;
 
     setPublishing(true);
+    // The save is held to the account that started it, as in handlePublish:
+    // captured before the flow's first await, and outside the try so the
+    // catch can hold its failure words to the same account.
+    const saveGuard = captureAccountKeyGuard();
     try {
-      // The save is held to the account that started it, as in handlePublish.
-      const saveGuard = captureAccountKeyGuard();
       if (encryptOn) {
-        const inlined = await inlineUploadedImages(content);
+        const inlined = await inlineUploadedImages(content, saveGuard);
         if (inlined === null) return;
         const savedContent = inlined;
         // The inlining waited on the network: the text goes back into the
@@ -381,6 +394,9 @@ export function EditorPublishBar({
       setExpiresIn("");
       onPublished?.(editSlug, data.url, content);
     } catch (err) {
+      // The flow waited before it failed: the failure is announced only to the
+      // account that started the save.
+      if (!stillSameAccount(() => assertAccountKeyGuard(saveGuard))) return;
       toast.error(encryptOn ? encryptedFailureWords(err, "Encrypting failed. Nothing was changed.") : err instanceof Error ? err.message : "Update failed");
     } finally {
       setPublishing(false);
@@ -406,12 +422,17 @@ export function EditorPublishBar({
 
   const copyEncryptedLink = useCallback(async () => {
     if (!published?.link) return;
+    // The link is this account's result row, and the write waits on the
+    // browser: the words that follow are shown only to the account that asked.
+    const copyGuard = captureAccountKeyGuard();
     try {
       await navigator.clipboard.writeText(published.link);
+      if (!stillSameAccount(() => assertAccountKeyGuard(copyGuard))) return;
       toast.success("Link copied with its key. Anyone who has it can read it.");
       setCopiedKey(true);
       setTimeout(() => setCopiedKey(false), 1400);
     } catch {
+      if (!stillSameAccount(() => assertAccountKeyGuard(copyGuard))) return;
       toast.error("Failed to copy link");
     }
   }, [published]);
