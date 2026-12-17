@@ -186,6 +186,16 @@ test("(a) the manager closes every dialog when the signed-in uid changes, a sign
   assert.match(body, /if \(lastUid\.current === uid\) return;/, "the same uid closes nothing");
   assert.match(body, /lastUid\.current = uid;/, "the previous uid is recorded");
   assert.match(body, /setDialog\(null\);/, "a change of the uid closes the dialog");
+  const pinned = body
+    .slice(body.indexOf("{") + 1) // drop the `Effect(() => {` header the block helper keeps
+    .replace(/\/\*[\s\S]*?\*\//g, "") // no comment may stand in for a statement
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/\s/g, "");
+  assert.equal(
+    pinned,
+    "if(lastUid.current===uid)return;lastUid.current=uid;setDialog(null);",
+    "the effect body is exactly those three statements and nothing else: nothing else guards the close, so a sign-out (uid null) closes too",
+  );
   const depMatch = text.slice(start).match(/\}, \[([a-zA-Z, ]+)\]\);/);
   assert.ok(depMatch, "the uid effect has a dependency list");
   assert.equal(depMatch[1], "uid", "the effect depends on the uid alone");
@@ -216,6 +226,16 @@ test("(c) the Copy link button closes its dialogs when the signed-in uid changes
   assert.match(body, /if \(lastUid\.current === uid\) return;/, "the same uid closes nothing");
   assert.match(body, /lastUid\.current = uid;/, "the previous uid is recorded");
   assert.match(body, /setDialog\(null\);/, "a change of the uid closes the dialog");
+  const pinned = body
+    .slice(body.indexOf("{") + 1) // drop the `Effect(() => {` header the block helper keeps
+    .replace(/\/\*[\s\S]*?\*\//g, "") // no comment may stand in for a statement
+    .replace(/\/\/[^\n]*/g, "")
+    .replace(/\s/g, "");
+  assert.equal(
+    pinned,
+    "if(lastUid.current===uid)return;lastUid.current=uid;setDialog(null);",
+    "the effect body is exactly those three statements and nothing else: nothing else guards the close, so a sign-out (uid null) closes too",
+  );
   const depMatch = text.slice(start).match(/\}, \[([a-zA-Z, ]+)\]\);/);
   assert.ok(depMatch, "the uid effect has a dependency list");
   assert.equal(depMatch[1], "uid", "the effect depends on the uid alone");
