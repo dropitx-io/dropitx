@@ -22,7 +22,7 @@
 ## Frameworks
 
 **Core:**
-- Next.js 16.2.4 — React metaframework with App Router
+- Next.js 16.5.2 — React metaframework with App Router
 - React 19.2.4 — UI rendering library
 - React DOM 19.2.4 — DOM rendering
 
@@ -45,7 +45,7 @@
 
 **Build/Dev:**
 - TypeScript 5.x — Type checking (`next build` runs `tsc`)
-- ESLint 9.x — Linting (eslint-config-next 16.2.4, core-web-vitals + TypeScript presets)
+- ESLint 9.x — Linting (eslint-config-next 16.5.2, core-web-vitals + TypeScript presets)
 - PostCSS — CSS processing (via `@tailwindcss/postcss`)
 
 ## Key Dependencies
