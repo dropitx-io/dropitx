@@ -107,17 +107,27 @@ export function samePath(a: string, b: string): boolean {
 }
 
 /**
+ * The folded live paths, prepared once for many rule 7 checks: an import
+ * checks 10,000 paths against 50,000 live notes, so one check is O(1)
+ * against the index instead of a scan of the array.
+ */
+export function prepareRule7Index(livePaths: readonly string[]): ReadonlySet<string> {
+  return new Set(livePaths.map((livePath) => foldCase(livePath.normalize("NFC"))));
+}
+
+/**
  * Rule 7 of section 5: the path is no live note's path, and no segment of it
  * folds equal to a live note's path — a note is never a file and a folder at
  * once, and never the same path as a live note (section 5, "Case and
- * normalization").
+ * normalization"). `livePaths` may be a prepared index from
+ * prepareRule7Index.
  */
-export function pathMeetsRule7(path: string, livePaths: readonly string[]): boolean {
-  const foldWhole = foldCase(path.normalize("NFC"));
-  const segments = splitPath(path).map((segment) => foldCase(segment.normalize("NFC")));
-  const live = livePaths.map((livePath) => foldCase(livePath.normalize("NFC")));
-  if (live.includes(foldWhole)) return false;
-  return !segments.some((segment) => live.includes(segment));
+export function pathMeetsRule7(path: string, livePaths: readonly string[] | ReadonlySet<string>): boolean {
+  const index: ReadonlySet<string> = Array.isArray(livePaths)
+    ? prepareRule7Index(livePaths)
+    : (livePaths as ReadonlySet<string>);
+  if (index.has(foldCase(path.normalize("NFC")))) return false;
+  return !splitPath(path).some((segment) => index.has(foldCase(segment.normalize("NFC"))));
 }
 
 function withStemSuffix(path: string, suffix: string): string {

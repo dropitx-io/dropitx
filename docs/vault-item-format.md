@@ -72,12 +72,12 @@ Status: #project/alpha #wip
 ```
 
 - **Encoding.** UTF-8 without a BOM, line ends LF. A client decodes a file as UTF-8 with errors turned on: it never puts a replacement character in place of a bad byte. A file that starts with U+FEFF has that mark removed before the block is looked for at byte 0. When a DropItX editor saves, it turns CRLF and a lone CR into LF. It changes nothing else in the text, and it never normalizes the Unicode form of the body.
-- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, a key that appears twice, or an anchor or an alias (`&`, `*`) makes the front matter invalid (section 8). DropItX never writes an anchor.
+- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, a `%YAML` or `%TAG` directive, a key that appears twice or is not a string, or an anchor or an alias (`&`, `*`) makes the front matter invalid (section 8). DropItX never writes an anchor.
 - **Reading the block safely.** A client finds the end of the block within its first 65,536 bytes before it calls a YAML parser, and hands the parser no more than that. It refuses an anchor or an alias when it meets the `&` or `*` token, before any value is built (the limit of a library counts only when it refuses every alias), and it refuses a value nested deeper than 32 levels. Any error a parser throws makes the block one that could not be read (section 8). One bad note never stops a pull or an import.
 - **Size.** The front matter block is at most 65,536 bytes.
 - **Reserved keys.** DropItX writes and reads three keys: `path`, `title` and `tags` (section 5 and section 6). Keys that start with `dx-` belong to this format. Version 1 keeps every `dx-` key it finds and writes two of them: `dx-save-count` and `dx-conflict-copy-of` (section 9). Other `dx-` keys are free for later versions. An import drops every `dx-` key it does not write itself (section 10).
 - **User properties.** Every other key is a property the user set (section 6).
-- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the `dx-` keys the note has, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML reads it back as that same string, and double-quoted otherwise.
+- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the `dx-` keys the note has, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML 1.2 and YAML 1.1 both read it back as that same string, and double-quoted otherwise. So `2026-12-17`, `yes` and `0x10` are written as strings in double quotes.
 - **A new note** is never an empty container. A DropItX editor creates it with its front matter: the path and `dx-save-count: 1`, and nothing more until the user writes.
 - **Invisible characters.** When a client shows a character of the Unicode category `Cc` or `Cf` inside a title, a property, a link label or the body, it shows it as a visible escape.
 
@@ -97,7 +97,7 @@ A path is valid when all of these hold:
 
 **Folders** exist only because notes are in them. Version 1 has no folder item. A folder with no note is not part of the vault and is not exported.
 
-**Case and normalization.** Two paths are the same path when they are equal after NFC and after full case folding (Unicode `CaseFolding.txt`, statuses C and F; Python's `str.casefold()`). So `straße.md` and `strasse.md` are one path, and so are `fi.md` and `ﬁ.md`. A client that knows a live note never creates another note with the same path. Before an export writes a file, a client checks that two live notes do not fold to the same file name. When they do (a vault made before this rule, or by another client), the later one gets ` 2` (section 8). So an export is safe on macOS and on Windows, which do not tell such names apart.
+**Case and normalization.** Two paths are the same path when they are equal after NFC and after full case folding (Unicode `CaseFolding.txt`, statuses C and F; Python's `str.casefold()`). The table `lib/vault/fold-table.generated.ts` in the web repository, made from Unicode 16.0, is the reference for both code bases. So `straße.md` and `strasse.md` are one path, and so are `fi.md` and `ﬁ.md`. A client that knows a live note never creates another note with the same path. Before an export writes a file, a client checks that two live notes do not fold to the same file name. When they do (a vault made before this rule, or by another client), the later one gets ` 2` (section 8). So an export is safe on macOS and on Windows, which do not tell such names apart.
 
 | Path | Valid | Why |
 |---|---|---|
@@ -184,7 +184,7 @@ A note with bad metadata is still the user's text. A DropItX client opens it, sh
 | `title` is missing or is not valid | The title is the last segment without `.md`. |
 | A tag is not valid | That tag is left out of the index. The text is not changed. |
 
-"The front matter cannot be read" means: it is not a YAML mapping, the block is over 65,536 bytes or has no end, it has a tag outside the core schema, a key twice, an anchor or an alias, a value more than 32 levels deep, or the parser throws an error (section 4). When the block has no end, the whole text is the body.
+"The front matter cannot be read" means: it is not a YAML mapping, the block is over 65,536 bytes or has no end, it has a tag outside the core schema, a directive, a key twice or not a string, an anchor or an alias, a value more than 32 levels deep, or the parser throws an error (section 4). When the block has no end, the whole text is the body.
 
 An edit saves only what the editor shows the user. A first save after a row above changes only what that row says.
 

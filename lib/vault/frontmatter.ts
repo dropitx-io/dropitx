@@ -6,15 +6,19 @@
  * Reading uses YAML 1.2 with the core schema only (the `yaml` package's
  * default), through parseDocument so an anchor or an alias is rejected at the
  * AST, before any value is built. A block is unreadable when it is not a
- * mapping, has a tag outside the core schema, a key twice, an anchor or an
- * alias, a value more than 32 levels deep, or the parser throws.
+ * mapping, has a tag outside the core schema, a `%YAML` or `%TAG` directive,
+ * a key twice or one that is not a string, an anchor or an alias, a value
+ * more than 32 levels deep, or the parser throws.
  *
  * The model's entry order is canonical: `path`, `title`, `tags`, the `dx-`
- * keys, then the user properties in their stored order — so writing what was
- * read and reading it again gives the same model.
+ * keys, then the user properties in their stored order — and writing applies
+ * the same order itself, so writing what was read and reading it again gives
+ * the same model.
  */
 
 import { parseDocument, isMap, isSeq, isScalar, isAlias } from "yaml";
+
+const YAML_1_1 = { version: "1.1" as const, schema: "yaml-1.1" as const };
 
 export type FrontMatterValue =
   | { kind: "string"; value: string }
@@ -36,6 +40,7 @@ export interface FrontMatterModel {
 export type FrontMatterProblem =
   | "not-mapping"
   | "tag"
+  | "directive"
   | "duplicate-key"
   | "anchor"
   | "alias"
@@ -73,12 +78,14 @@ function positionOf(error: { linePos?: { line: number; col: number }[] }): { lin
 
 /** Read a front matter block (the text between the two `---` lines). */
 export function readFrontMatter(block: string): FrontMatterRead {
+  if (hasDirective(block)) return { ok: false, code: "directive" };
   let doc: ReturnType<typeof parseDocument>;
   try {
     doc = parseDocument(block);
   } catch {
     return { ok: false, code: "parser" };
   }
+  if (hasDirectiveHandle(doc)) return { ok: false, code: "directive" };
   if (doc.errors.length > 0) {
     const first = doc.errors[0] as { code?: string; linePos?: { line: number; col: number }[] };
     const code: FrontMatterProblem = first.code === "DUPLICATE_KEY" ? "duplicate-key" : "parser";
@@ -92,6 +99,29 @@ export function readFrontMatter(block: string): FrontMatterRead {
 
   const model = buildModel(contents);
   return { ok: true, model, rawScalars: collectRawScalars(contents) };
+}
+
+const DIRECTIVE_LINE = /^%(?:YAML|TAG)(?:[ \t]|$)/;
+
+/**
+ * A `%YAML` or `%TAG` directive makes the block unreadable (section 4 and 8).
+ * Directives may only stand at the top, so the first content line decides;
+ * the parsed document is checked beside it for anything the line scan
+ * cannot see.
+ */
+function hasDirective(block: string): boolean {
+  for (const line of block.split("\n")) {
+    if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+    return DIRECTIVE_LINE.test(line);
+  }
+  return false;
+}
+
+function hasDirectiveHandle(doc: ReturnType<typeof parseDocument>): boolean {
+  const yaml = (doc.directives as { yaml?: { explicit?: boolean } } | undefined)?.yaml;
+  if (yaml?.explicit === true) return true;
+  const tags = (doc.directives as { tags?: Record<string, string> } | undefined)?.tags;
+  return tags !== undefined && Object.keys(tags).some((handle) => handle !== "!!");
 }
 
 /** One walk that rejects an alias at the token, then an anchor, then a tag outside the core schema. */
@@ -157,19 +187,7 @@ function buildModel(root: AstNode): FrontMatterModel {
     key: keyName(pair.key as AstNode),
     value: valueOf(pair.value as AstNode),
   }));
-  const weight = (key: string): number => {
-    if (key === "path") return 0;
-    if (key === "title") return 1;
-    if (key === "tags") return 2;
-    if (key.startsWith("dx-")) return 3;
-    return 4;
-  };
-  const withIndex = entries.map((entry, index) => ({ entry, index }));
-  withIndex.sort((a, b) => {
-    const byWeight = weight(a.entry.key) - weight(b.entry.key);
-    return byWeight !== 0 ? byWeight : a.index - b.index;
-  });
-  return { entries: withIndex.map((item) => item.entry) };
+  return { entries: canonicalOrder(entries) };
 }
 
 function valueOf(node: AstNode): FrontMatterValue {
@@ -212,19 +230,24 @@ function numberText(value: number): string {
   return String(value);
 }
 
-/** Strings a date reader would take for another type are always quoted (section 4). */
-const DATE_LIKE = /^\d{4}-\d{2}-\d{2}([Tt ]\d{1,2}:\d{2}(:\d{2}(\.\d+)?)?([Zz]|[+-]\d{2}:?\d{2})?)?$/;
-
-/** A string is written plain only when YAML reads it back as that same string; double quotes otherwise. */
+/**
+ * A string is written plain only when YAML 1.2 and YAML 1.1 both read it back
+ * as that same string, and double-quoted otherwise (section 4). So `3`,
+ * `true`, `yes`, `2026-12-17`, `12:30`, `0x10`, `1_000`, `.inf`, `.nan` and
+ * `null` are written in double quotes.
+ */
 export function scalarText(value: string): string {
   if (value.length === 0 || value.includes("\n") || value.includes("\r")) return JSON.stringify(value);
-  if (DATE_LIKE.test(value)) return JSON.stringify(value);
   if (!readsBackAsSameString(value)) return JSON.stringify(value);
   return value;
 }
 
 function readsBackAsSameString(value: string): boolean {
-  const probe = parseDocument(`k: ${value}`);
+  return readsBackAsSameStringWith(value, {}) && readsBackAsSameStringWith(value, YAML_1_1);
+}
+
+function readsBackAsSameStringWith(value: string, options: Record<string, unknown>): boolean {
+  const probe = parseDocument(`k: ${value}`, options);
   if (probe.errors.length > 0) return false;
   const contents = probe.contents;
   if (!isMap(contents)) return false;
@@ -236,13 +259,33 @@ function readsBackAsSameString(value: string): boolean {
 
 /**
  * Write a front matter block, delimiters included: block mapping, one key per
- * line, `tags` in flow style, never an anchor. The caller prepends the body.
+ * line, `tags` in flow style, never an anchor, in the canonical order of
+ * section 4 whatever order the model's entries came in. The caller prepends
+ * the body.
  */
 export function writeFrontMatter(model: FrontMatterModel): string {
-  const lines = model.entries.map((entry) => {
+  const lines = canonicalOrder(model.entries).map((entry) => {
     const value = entry.value;
     const text = value.kind === "list" ? `[${value.items.map(inlineValue).join(", ")}]` : inlineValue(value);
     return `${scalarText(entry.key)}: ${text}`;
   });
   return `---\n${lines.join("\n")}\n---\n`;
+}
+
+function keyWeight(key: string): number {
+  if (key === "path") return 0;
+  if (key === "title") return 1;
+  if (key === "tags") return 2;
+  if (key.startsWith("dx-")) return 3;
+  return 4;
+}
+
+/** path, title, tags, the dx- keys, then the properties in their stored order. */
+function canonicalOrder(entries: readonly FrontMatterEntry[]): FrontMatterEntry[] {
+  const withIndex = entries.map((entry, index) => ({ entry, index }));
+  withIndex.sort((a, b) => {
+    const byWeight = keyWeight(a.entry.key) - keyWeight(b.entry.key);
+    return byWeight !== 0 ? byWeight : a.index - b.index;
+  });
+  return withIndex.map((item) => item.entry);
 }

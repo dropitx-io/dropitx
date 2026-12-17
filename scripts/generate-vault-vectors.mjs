@@ -82,6 +82,11 @@ groups.V3 = [
   { name: "a tag outside the core schema", block: "a: !foo x\n", expect: { ok: false, code: "tag" } },
   { name: "a tag inside the core schema", block: "a: !!str 3\n", expect: { ok: true, entries: [{ key: "a", value: { kind: "string", value: "3" } }] } },
   { name: "a sequence instead of a mapping", block: "- 1\n- 2\n", expect: { ok: false, code: "not-mapping" } },
+  { name: "a %YAML 1.1 directive", block: "%YAML 1.1\n---\na: 1\n", expect: { ok: false, code: "directive" } },
+  { name: "a %YAML 1.2 directive", block: "%YAML 1.2\n---\na: 1\n", expect: { ok: false, code: "directive" } },
+  { name: "a %TAG directive", block: "%TAG !x! tag:example.com,2000:\n---\na: 1\n", expect: { ok: false, code: "directive" } },
+  { name: "a directive after a comment", block: "# note\n\n%YAML 1.1\n---\na: 1\n", expect: { ok: false, code: "directive" } },
+  { name: "a percent inside a value is no directive", block: "a: 50%\n", expect: { ok: true, entries: [{ key: "a", value: { kind: "string", value: "50%" } }] } },
   { name: "a parser error", block: "a: [unclosed\n", expect: { ok: false, code: "parser" } },
   { name: "an empty block", block: "", expect: { ok: false, code: "not-mapping" } },
   {
@@ -143,6 +148,41 @@ groups.V4 = [
       { key: "dx-save-count", value: { kind: "number", value: 1 } },
     ] },
     expect: "---\npath: a.md\ndx-save-count: 1\n---\n",
+  },
+  {
+    name: "strings YAML 1.1 would read as another type are quoted",
+    model: { entries: [
+      { key: "k1", value: { kind: "string", value: "yes" } },
+      { key: "k2", value: { kind: "string", value: "no" } },
+      { key: "k3", value: { kind: "string", value: "on" } },
+      { key: "k4", value: { kind: "string", value: "off" } },
+      { key: "k5", value: { kind: "string", value: "true" } },
+      { key: "k6", value: { kind: "string", value: "false" } },
+      { key: "k7", value: { kind: "string", value: "null" } },
+      { key: "k8", value: { kind: "string", value: "~" } },
+      { key: "k9", value: { kind: "string", value: "2026-12-17" } },
+      { key: "k10", value: { kind: "string", value: "12:30" } },
+      { key: "k11", value: { kind: "string", value: "0x10" } },
+      { key: "k12", value: { kind: "string", value: "0o17" } },
+      { key: "k13", value: { kind: "string", value: "007" } },
+      { key: "k14", value: { kind: "string", value: "1_000" } },
+      { key: "k15", value: { kind: "string", value: ".inf" } },
+      { key: "k16", value: { kind: "string", value: ".nan" } },
+      { key: "k17", value: { kind: "string", value: "1:30" } },
+    ] },
+    expect: '---\nk1: "yes"\nk2: "no"\nk3: "on"\nk4: "off"\nk5: "true"\nk6: "false"\nk7: "null"\nk8: "~"\nk9: "2026-12-17"\nk10: "12:30"\nk11: "0x10"\nk12: "0o17"\nk13: "007"\nk14: "1_000"\nk15: ".inf"\nk16: ".nan"\nk17: "1:30"\n---\n',
+  },
+  {
+    name: "an out-of-order model is written in the canonical order",
+    model: { entries: [
+      { key: "zprop", value: { kind: "number", value: 9 } },
+      { key: "tags", value: { kind: "list", items: [{ kind: "string", value: "work" }] } },
+      { key: "dx-extra", value: { kind: "number", value: 2 } },
+      { key: "title", value: { kind: "string", value: "T" } },
+      { key: "owner", value: { kind: "string", value: "Dana" } },
+      { key: "path", value: { kind: "string", value: "a.md" } },
+    ] },
+    expect: "---\npath: a.md\ntitle: T\ntags: [work]\ndx-extra: 2\nzprop: 9\nowner: Dana\n---\n",
   },
 ];
 
@@ -299,6 +339,7 @@ groups.V9 = [
   { name: "a name one note holds, folded", target: "standup", livePaths: live9, expect: { ok: true, path: "Standup.md" } },
   { name: "a path fragment", target: "alpha/plan", livePaths: live9, expect: { ok: false, reason: "missing" } },
   { name: "no such note", target: "nope", livePaths: live9, expect: { ok: false, reason: "missing" } },
+  { name: "a target with spaces and .md takes the exact stem step", target: " plan.md ", livePaths: ["plan.md", "PLAN.md"], expect: { ok: true, path: "plan.md" } },
 ];
 
 // V10 — the save count.
@@ -398,11 +439,35 @@ const links64k = "[[".repeat(32768);
 assertBytes(links64k, 65536, "64 KiB of [[");
 const longTarget = "[[" + "a".repeat(1048576) + "]]";
 
+// R1 round 2: the linear pass, proven with a time bound on 1 MiB inputs.
+const MIB = 1048576;
+const bracketsNoClose = "[[ ]".repeat(MIB / 4);
+assertBytes(bracketsNoClose, MIB, "1 MiB of [[ ]");
+const bracketX = "[[x]".repeat(MIB / 4);
+assertBytes(bracketX, MIB, "1 MiB of [[x]");
+const links1mib = "[[a]]".repeat(MIB / 5) + "[[a";
+assertBytes(links1mib, 209715 * 5 + 3, "1 MiB of [[a]]");
+const openBracketOnly = "[".repeat(MIB);
+assertBytes(openBracketOnly, MIB, "1 MiB of [");
+const backslashOnly = "\\".repeat(MIB);
+assertBytes(backslashOnly, MIB, "1 MiB of backslashes");
+const escapedTags = "\\#a ".repeat(MIB / 4);
+assertBytes(escapedTags, MIB, "1 MiB of \\#a ");
+const hashesOnly = "#".repeat(MIB);
+assertBytes(hashesOnly, MIB, "1 MiB of #");
+
 groups.V13 = [
   { name: "64 KiB of [[ gives at most 1,000 links", body: links64k, kind: "links", maxLinks: 1000, maxMs: 500 },
   { name: "a 9-level alias block is unreadable", note: aliasNote, kind: "note-unreadable", maxMs: 100 },
   { name: "a 65,536-byte flow block 40 levels deep is unreadable", note: deepNote, kind: "note-unreadable" },
   { name: "[[ plus 1 MiB and ]] is text", body: longTarget, kind: "links", maxLinks: 0, maxMs: 500 },
+  { name: "1 MiB of [[ ] with a ] every four characters and no ]] is text", body: bracketsNoClose, kind: "links", maxLinks: 0, maxMs: 500 },
+  { name: "1 MiB of [[x] with no ]] is text", body: bracketX, kind: "links", maxLinks: 0, maxMs: 500 },
+  { name: "1 MiB of [[a]] gives 1,000 links and nothing more", body: links1mib, kind: "links", linksCount: 1000, maxMs: 500 },
+  { name: "1 MiB of [ alone is text", body: openBracketOnly, kind: "links", maxLinks: 0, maxMs: 500 },
+  { name: "1 MiB of backslashes alone is text", body: backslashOnly, kind: "links", maxLinks: 0, maxMs: 500 },
+  { name: "1 MiB of \\#a escaped tags are no tags", body: escapedTags, kind: "body-tags", maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of # alone is no tag", body: hashesOnly, kind: "body-tags", maxTags: 0, maxMs: 500 },
 ];
 
 // V14 — one note per row of section 8.

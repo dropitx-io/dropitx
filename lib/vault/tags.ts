@@ -7,6 +7,7 @@
 
 import { foldCase } from "./fold.ts";
 import { parseMarkdownTree, textNodes } from "./markdown.ts";
+import { codeRanges, inlineHtmlEnd, inlineSpanEnd, treeFeasible } from "./text-scan.ts";
 import { isNfc, isTagChar, isWhitespaceChar } from "./unicode.ts";
 import type { FrontMatterValue } from "./frontmatter.ts";
 
@@ -60,9 +61,17 @@ export const MAX_BODY_TAGS = 1000;
 /**
  * The body tags of a note: `#tag` with the `#` at the start of a line or right
  * after whitespace, outside code blocks and code spans, with an odd number of
- * backslashes turning it off. At most 1,000; the rest stay text.
+ * backslashes turning it off. At most 1,000; the rest stay text. For a note
+ * the parser handles quickly the tags come from the same remark tree the app
+ * renders; for every other note (text-scan.treeFeasible) a linear scan of the
+ * raw text takes over, with code excluded by text-scan's linear code ranges
+ * and inline skips.
  */
 export function bodyTags(body: string): string[] {
+  return treeFeasible(body) ? bodyTagsFromTree(body) : bodyTagsByScan(body);
+}
+
+function bodyTagsFromTree(body: string): string[] {
   const tags: string[] = [];
   for (const slice of textNodes(parseMarkdownTree(body))) {
     const text = body.slice(slice.start, slice.end);
@@ -78,6 +87,53 @@ export function bodyTags(body: string): string[] {
       if (!isValidTag(candidate).valid) continue;
       tags.push(candidate);
     }
+  }
+  return tags;
+}
+
+/** The linear scan: one forward pass over the text outside code. */
+function bodyTagsByScan(body: string): string[] {
+  const tags: string[] = [];
+  const ranges = codeRanges(body);
+  const n = body.length;
+  let rangeIdx = 0;
+  let pos = 0;
+
+  const skipCode = (): void => {
+    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= pos) rangeIdx += 1;
+    if (rangeIdx < ranges.length && ranges[rangeIdx].start <= pos && pos < ranges[rangeIdx].end) {
+      pos = ranges[rangeIdx].end;
+    }
+  };
+
+  while (pos < n && tags.length < MAX_BODY_TAGS) {
+    skipCode();
+    if (pos >= n) break;
+    const ch = body[pos];
+    if (ch === "`") {
+      const spanEnd = inlineSpanEnd(body, pos, n);
+      pos = spanEnd === -1 ? pos + 1 : spanEnd;
+      continue;
+    }
+    if (ch === "<") {
+      const htmlEnd = inlineHtmlEnd(body, pos, n);
+      pos = htmlEnd === -1 ? pos + 1 : htmlEnd;
+      continue;
+    }
+    if (ch === "#") {
+      if (startsTag(body, pos)) {
+        const end = endOfTag(body, pos + 1);
+        const candidate = body.slice(pos + 1, end);
+        if (isValidTag(candidate).valid) {
+          tags.push(candidate);
+          pos = end;
+          continue;
+        }
+      }
+      pos += 1;
+      continue;
+    }
+    pos += 1;
   }
   return tags;
 }

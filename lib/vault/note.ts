@@ -10,7 +10,7 @@ import {
   readFrontMatter,
 } from "./frontmatter.ts";
 import type { FrontMatterModel, FrontMatterProblem, FrontMatterValue } from "./frontmatter.ts";
-import { isValidPath, pathMeetsRule7, samePath, stemName, unsortedPath } from "./path.ts";
+import { isValidPath, pathMeetsRule7, prepareRule7Index, samePath, stemName, unsortedPath } from "./path.ts";
 import { isValidTag } from "./tags.ts";
 import { parseSaveCount } from "./savecount.ts";
 import { hasForbiddenPathChar, hasWhitespaceEnds } from "./unicode.ts";
@@ -107,9 +107,12 @@ export function readNote(bytes: Uint8Array, id: string, options: NoteReadOptions
     const validity = isValidPath(fmPath);
     if (validity.valid) {
       shownPath = fmPath;
-      if (livePaths && !pathMeetsRule7(shownPath, livePaths)) problems.push("path-rule7");
-      if (livePaths && livePaths.filter((live) => samePath(live, shownPath)).length > 1) {
-        problems.push("duplicate-path");
+      if (livePaths) {
+        const rule7 = prepareRule7Index(livePaths);
+        if (!pathMeetsRule7(shownPath, rule7)) problems.push("path-rule7");
+        if (livePaths.filter((live) => samePath(live, shownPath)).length > 1) {
+          problems.push("duplicate-path");
+        }
       }
     } else {
       problems.push("path-invalid");
