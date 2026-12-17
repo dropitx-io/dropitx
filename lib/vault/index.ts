@@ -1,0 +1,16 @@
+/**
+ * The vault item format, version 1.
+ * Spec: docs/vault-item-format.md. Pure functions only: no DOM, no network,
+ * no storage, no crypto — those live in later modules. An error or a result
+ * carries a code and a position, never note text.
+ */
+
+export * from "./text.ts";
+export * from "./fold.ts";
+export * from "./path.ts";
+export * from "./frontmatter.ts";
+export * from "./note.ts";
+export * from "./tags.ts";
+export * from "./links.ts";
+export * from "./savecount.ts";
+export * from "./container.ts";
