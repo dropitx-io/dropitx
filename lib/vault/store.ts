@@ -1,0 +1,141 @@
+/**
+ * The local vault store (contract rules 15 and 16): every value at rest is a
+ * container, a wrapped key, an id, a revision, a cursor, a count, a SHA-256,
+ * a time or a mark. Never a path, a title, a tag, a property, a link, note
+ * text or anything built from decrypted notes.
+ */
+
+export interface StoredVault {
+  id: string;
+  /** The name container and its wrapped key. Both null when the vault has no name. */
+  name: { blob: Uint8Array; dekWrapped: string } | null;
+  /** The pull cursor. */
+  cursor: number;
+  /** True after the server answered vault_not_found for it. */
+  goneOnServer: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface StoredPending {
+  blob: Uint8Array;
+  dekWrapped: string;
+  count: number;
+  /** The revision sent as expected_revision with the next push. 0 makes the push a create. */
+  pushAtRevision: number;
+  createdAt: number;
+  /** The id this version was split from, when it is a conflict copy. */
+  copyOf: string | null;
+  /** True when this version must not be pushed again. */
+  neverPush: boolean;
+}
+
+export type SyncMark =
+  | "refused-version"          // a version from the server was refused; this device kept its own
+  | "refused-aside"            // a version from the server was refused and this device has no version of its own
+  | "edited-after-delete"      // edited here after it was deleted on another device
+  | "conflict-copy-not-pushed" // the create of a conflict copy got a 409; the copy stays on this device
+  | "vault-full"               // the server refused the create: the vault holds 50,000 rows
+  | "storage-limit"            // the server refused the push: the account has no storage left
+  | "not-synced";              // a replace was refused and the server reports no revision to push at
+
+export interface StoredItem {
+  vaultId: string;
+  id: string;
+  /** The last server state this device accepted for the id. Null before the first accepted push or pull. */
+  server: { revision: number; seq: number; deleted: boolean; updatedAt: string } | null;
+  /** The last version this device synced: the base of a merge. Null when the device holds none. */
+  base: { blob: Uint8Array; dekWrapped: string } | null;
+  /** The highest save count among the versions this device synced (contract section 9). */
+  highestCount: number | null;
+  /** SHA-256 (hex) of the container that has that count. */
+  highestCountDigest: string | null;
+  /** The version this device made and has not pushed. The current version of a note on this device is `pending`, else `base`. */
+  pending: StoredPending | null;
+  /** A delete this device made and has not pushed, with the revision it was made at. */
+  pendingDelete: { atRevision: number } | null;
+  /** A refused version kept aside because this device has no version of its own (contract section 9). */
+  aside: { blob: Uint8Array; dekWrapped: string | null; digest: string; revision: number; seq: number } | null;
+  marks: SyncMark[];
+  /** SHA-256 (hex) of the refused containers this device has answered, oldest first. At most 128: the oldest leave. */
+  answered: string[];
+  updatedAt: number;
+}
+
+export interface TrashEntry {
+  entryId: string;
+  vaultId: string;
+  itemId: string;
+  blob: Uint8Array;
+  dekWrapped: string;
+  /** The save count of that version. */
+  count: number;
+  /** ms. The copy is kept 30 days. */
+  deletedAt: number;
+  /** The revision of the tombstone, or null for a note that was never pushed. */
+  tombstoneRevision: number | null;
+}
+
+export interface SyncMeta {
+  /** ms. No push is sent before this time (the server's write limit). Null when none. */
+  pausedUntil: number | null;
+}
+
+export interface VaultCommit {
+  vaultId: string;
+  /** Upserts. */
+  items?: StoredItem[];
+  removedItems?: string[];        // ids
+  trash?: TrashEntry[];
+  removedTrash?: string[];        // entry ids
+  /** Sets the vault's cursor. */
+  cursor?: number;
+}
+
+export interface VaultStore {
+  listVaults(): Promise<StoredVault[]>;
+  /** Upserts. */
+  putVaults(vaults: StoredVault[]): Promise<void>;
+  /** Removes the vault, its items and its trash. */
+  removeVault(vaultId: string): Promise<void>;
+  listItems(vaultId: string): Promise<StoredItem[]>;
+  getItem(vaultId: string, itemId: string): Promise<StoredItem | null>;
+  /** One transaction: all of it is written or none. */
+  commit(change: VaultCommit): Promise<void>;
+  listTrash(vaultId: string): Promise<TrashEntry[]>;
+  removeTrash(entryIds: string[]): Promise<void>;
+  getSyncMeta(): Promise<SyncMeta | null>;
+  putSyncMeta(meta: SyncMeta | null): Promise<void>;
+}
+
+/**
+ * The validation a store runs before it writes, so a commit is all or
+ * nothing: the shapes of the ids and the presence of the byte fields. A
+ * value that fails throws before anything is written.
+ */
+export function validateCommit(change: VaultCommit): void {
+  if (typeof change.vaultId !== "string" || change.vaultId.length === 0) {
+    throw new Error("commit: vaultId must be a non-empty string");
+  }
+  if (change.cursor !== undefined && (!Number.isSafeInteger(change.cursor) || change.cursor < 0)) {
+    throw new Error("commit: cursor must be a safe integer of 0 or more");
+  }
+  for (const vault of change.items ?? []) {
+    if (typeof vault.vaultId !== "string" || vault.vaultId.length === 0) throw new Error("commit: item vaultId must be a non-empty string");
+    if (vault.vaultId !== change.vaultId) throw new Error("commit: item vaultId must match the commit's vaultId");
+    if (typeof vault.id !== "string" || vault.id.length === 0) throw new Error("commit: item id must be a non-empty string");
+    if (vault.pending !== null) {
+      if (!(vault.pending.blob instanceof Uint8Array)) throw new Error("commit: pending blob must be bytes");
+      if (typeof vault.pending.dekWrapped !== "string" || vault.pending.dekWrapped.length === 0) throw new Error("commit: pending dekWrapped must be a string");
+    }
+    if (vault.base !== null && !(vault.base.blob instanceof Uint8Array)) throw new Error("commit: base blob must be bytes");
+    if (vault.aside !== null && !(vault.aside.blob instanceof Uint8Array)) throw new Error("commit: aside blob must be bytes");
+  }
+  for (const entry of change.trash ?? []) {
+    if (typeof entry.entryId !== "string" || entry.entryId.length === 0) throw new Error("commit: trash entryId must be a non-empty string");
+    if (typeof entry.vaultId !== "string" || entry.vaultId.length === 0) throw new Error("commit: trash vaultId must be a non-empty string");
+    if (typeof entry.itemId !== "string" || entry.itemId.length === 0) throw new Error("commit: trash itemId must be a non-empty string");
+    if (!(entry.blob instanceof Uint8Array)) throw new Error("commit: trash blob must be bytes");
+    if (typeof entry.dekWrapped !== "string" || entry.dekWrapped.length === 0) throw new Error("commit: trash dekWrapped must be a string");
+  }
+}
