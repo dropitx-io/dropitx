@@ -182,26 +182,40 @@ export function createVaultTransport(options: VaultHttpOptions): VaultTransport 
     onSuccess: (res: Response, body: unknown) => Promise<TransportResult<T>> | TransportResult<T>,
   ): Promise<TransportResult<T>> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // The timer covers the body read too: a server that sends headers and
+    // then never finishes the body must not hang the call.
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     let res: Response;
     try {
       res = await options.fetchFn(path, { ...init, signal: controller.signal });
     } catch {
-      return { ok: false, refusal: { code: "network" } };
-    } finally {
       clearTimeout(timer);
+      return { ok: false, refusal: { code: "network" } };
     }
     if (!(res instanceof Response)) {
+      clearTimeout(timer);
       return { ok: false, refusal: badResponse(0, "response") };
     }
     if (!successStatuses.includes(res.status)) {
-      return { ok: false, refusal: await refusalFor(res) };
+      const refusal = await refusalFor(res);
+      clearTimeout(timer);
+      if (refusal.code === "bad_response" && timedOut) return { ok: false, refusal: { code: "network" } };
+      return { ok: false, refusal };
     }
     if (successStatuses.length === 1 && successStatuses[0] === 204) {
+      clearTimeout(timer);
       return onSuccess(res, null);
     }
     const body = await readJson(res);
-    if (!body.ok) return { ok: false, refusal: badResponse(res.status, "body") };
+    clearTimeout(timer);
+    if (!body.ok) {
+      if (timedOut) return { ok: false, refusal: { code: "network" } };
+      return { ok: false, refusal: badResponse(res.status, "body") };
+    }
     return onSuccess(res, body.value);
   }
 

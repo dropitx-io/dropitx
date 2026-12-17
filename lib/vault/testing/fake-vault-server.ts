@@ -27,7 +27,9 @@ export type FakeFault =
   /** From now on every 409 body carries only the metadata of the current item. Stays until the faults are cleared. */
   | { kind: "meta-only-conflict" }
   /** From now on, pull pages and 409 bodies show these bytes for the item, at its current revision and seq. Stays until the faults are cleared. */
-  | { kind: "swap-item"; itemId: string; blob: Uint8Array; dek_wrapped: string };
+  | { kind: "swap-item"; itemId: string; blob: Uint8Array; dek_wrapped: string }
+  /** Fires once at the next request: the server stores these bytes as the item's next change (revision + 1, next cursor), and the item is live afterwards. */
+  | { kind: "server-write"; itemId: string; blob: Uint8Array; dekWrapped: string };
 
 export interface FakeVaultCall {
   method: string;
@@ -112,6 +114,13 @@ interface InternalVault {
 interface FaultSlot {
   fault: FakeFault;
   used: boolean;
+}
+
+/** `method: "*"` matches every method; a `path` ending in `*` matches every path that starts with it. */
+function faultMatches(fault: { method: string; path: string }, method: string, rawPath: string): boolean {
+  if (fault.method !== "*" && fault.method.toUpperCase() !== method) return false;
+  if (fault.path.endsWith("*")) return rawPath.startsWith(fault.path.slice(0, -1));
+  return fault.path === rawPath;
 }
 
 export function createFakeVaultServer(options: FakeVaultOptions = {}): FakeVaultServer {
@@ -247,6 +256,30 @@ export function createFakeVaultServer(options: FakeVaultOptions = {}): FakeVault
     };
   }
 
+  /** The server-write fault: the bytes become the item's next change, live afterwards. False when no vault holds the id. */
+  function applyServerWrite(fault: Extract<FakeFault, { kind: "server-write" }>): boolean {
+    for (const vault of vaults.values()) {
+      const item = vault.items.get(fault.itemId);
+      if (item === undefined) continue;
+      vault.cursor += 1;
+      item.revision += 1;
+      item.seq = vault.cursor;
+      item.deleted = false;
+      item.updatedAt = now();
+      item.dek = fault.dekWrapped;
+      item.blob = fault.blob;
+      item.history.push({
+        revision: item.revision,
+        seq: item.seq,
+        deleted: false,
+        blob: new Uint8Array(fault.blob),
+        dek_wrapped: fault.dekWrapped,
+      });
+      return true;
+    }
+    return false;
+  }
+
   // --- write rate limit ----------------------------------------------------
 
   const writeTimes: number[] = [];
@@ -255,7 +288,7 @@ export function createFakeVaultServer(options: FakeVaultOptions = {}): FakeVault
     if (writesPerMinute === Infinity) return { ok: true };
     while (writeTimes.length > 0 && writeTimes[0] <= clock - WRITE_WINDOW_MS) writeTimes.shift();
     if (writeTimes.length >= writesPerMinute) {
-      const retryAfter = Math.max(1, Math.ceil(writeTimes[0] + WRITE_WINDOW_MS - clock));
+      const retryAfter = Math.max(1, Math.ceil((writeTimes[0] + WRITE_WINDOW_MS - clock) / 1000));
       return { ok: false, retryAfter };
     }
     return { ok: true };
@@ -592,16 +625,21 @@ export function createFakeVaultServer(options: FakeVaultOptions = {}): FakeVault
       const filePart = init.body instanceof FormData ? init.body.get("file") : null;
       const fileBytes = filePart !== null && typeof filePart !== "string" ? (await filePart.arrayBuffer()).byteLength : null;
       calls.push({ method, path, fileBytes });
-      const pathWithoutQuery = path.includes("?") ? path.slice(0, path.indexOf("?")) : path;
 
       for (const slot of faults) {
         const fault = slot.fault;
         if (slot.used) continue;
-        if (fault.kind === "answer" && fault.method.toUpperCase() === method && fault.path === pathWithoutQuery) {
+        if (fault.kind === "server-write") {
+          // A server that repeats an old version, invents one, or brings a
+          // deleted item back: the bytes land as the item's next change.
+          if (applyServerWrite(fault)) slot.used = true;
+          continue;
+        }
+        if (fault.kind === "answer" && faultMatches(fault, method, path)) {
           slot.used = true;
           return jsonResponse(fault.status, fault.body);
         }
-        if (fault.kind === "lost-answer" && fault.method.toUpperCase() === method && fault.path === pathWithoutQuery) {
+        if (fault.kind === "lost-answer" && faultMatches(fault, method, path)) {
           slot.used = true;
           await handle(method, path, init);
           throw new Error("fake vault server: the answer was lost");
