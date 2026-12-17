@@ -12,10 +12,10 @@
 import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
 import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, VaultCommit, VaultStore } from "./store.ts";
 import { mergeNoteText } from "./merge.ts";
-import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setSaveCountLine } from "./note-text.ts";
+import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setPathLine, setSaveCountLine } from "./note-text.ts";
 import { randomUuid } from "./uuid.ts";
 import { utf8Encode } from "../crypto/bytes.ts";
-import { isValidPath, pathMeetsRule7, prepareRule7Index, samePath } from "./path.ts";
+import { isValidPath, nextFreePath, pathMeetsRule7, prepareRule7Index, samePath } from "./path.ts";
 import { isNfc, hasWhitespaceEnds } from "./unicode.ts";
 import { readNote } from "./note.ts";
 import { modelValue } from "./frontmatter.ts";
@@ -38,7 +38,8 @@ export interface SyncSession {
 }
 
 /** The paths of the live notes of a vault as this device sees them. */
-export type LivePaths = (vaultId: string) => Promise<readonly string[]>;
+/** The live paths of a vault on this device. With `exceptId`, without that note. */
+export type LivePaths = (vaultId: string, exceptId?: string) => Promise<readonly string[]>;
 
 export interface SyncEngineOptions {
   store: VaultStore;
@@ -263,11 +264,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /** The paths of the live notes as this device sees them (the engine's default). */
-  async function defaultPaths(vaultId: string): Promise<string[]> {
+  async function defaultPaths(vaultId: string, exceptId?: string): Promise<string[]> {
     const items = await store.listItems(vaultId);
     const out: string[] = [];
     for (const item of items) {
       if (item.pendingDelete !== null) continue;
+      if (exceptId !== undefined && item.id === exceptId) continue;
       const current = currentContainer(item);
       if (current === null) continue;
       try {
@@ -281,6 +283,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   const pathsOf: LivePaths = options.paths ?? defaultPaths;
+
+  /**
+   * r6 1.7: the path of a restore, or of an edit made after a delete. Both
+   * write a version without a save, so they skip the save's path rules. Rule 6
+   * with the live paths of this device, without the note itself: a path another
+   * live note has gets the next free one. Null when the text has no valid path.
+   */
+  async function pathAwayFromOthers(vaultId: string, itemId: string, text: string): Promise<string | null> {
+    const read = readNote(utf8Encode(text), itemId, {});
+    if (!read.ok || read.frontMatter === null) return null;
+    const pathValue = modelValue(read.frontMatter, "path");
+    if (pathValue === undefined || pathValue.kind !== "string" || !isValidPath(pathValue.value).valid) return null;
+    const live = await pathsOf(vaultId, itemId);
+    if (!live.some((one) => samePath(one, pathValue.value))) return text;
+    return setPathLine(text, nextFreePath(pathValue.value, live));
+  }
 
   function isValidVaultName(name: string): boolean {
     if (!isNfc(name)) return false;
@@ -432,7 +450,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const count = Math.max(record.highestCount ?? 0, record.pending.count) + 1;
         const withCount = setSaveCountLine(text, count);
         if (withCount === null) throw new Stop("internal");
-        const sealed = await sealNoteText(withCount);
+        const withPath = await pathAwayFromOthers(vaultId, record.id, withCount);
+        if (withPath === null) throw new Stop("internal");
+        const sealed = await sealNoteText(withPath);
         record.pending = {
           blob: sealed.blob,
           dekWrapped: sealed.dekWrapped,
@@ -476,27 +496,76 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return decision;
   }
 
+  /** The record has a synced live version (a delete the user made here may still wait on it). */
+  function holdsBase(record: StoredItem): record is StoredItem & { server: { revision: number; seq: number; deleted: boolean; updatedAt: string } } {
+    return record.base !== null && record.server !== null && !record.server.deleted;
+  }
+
+  /** r6: a note the user deleted here (the delete is not pushed) is not held. */
+  function holdsLive(record: StoredItem): boolean {
+    return holdsBase(record) && record.pendingDelete === null;
+  }
+
+  /** The server's revision and seq move; `deleted` stays what it was. */
+  function moveServerMeta(record: StoredItem, remote: ItemDto): void {
+    if (record.server === null) {
+      record.server = remoteMeta(remote);
+      return;
+    }
+    record.server = { revision: remote.revision, seq: remote.seq, deleted: record.server.deleted, updatedAt: remote.updated_at };
+  }
+
+  /** A pending that stays aims at the revision the server reports. True when it moved. */
+  function aimPending(record: StoredItem, revision: number): boolean {
+    if (record.pending === null || record.pending.neverPush || revision < 1) return false;
+    if (record.pending.pushAtRevision === revision) return false;
+    record.pending = { ...record.pending, pushAtRevision: revision };
+    return true;
+  }
+
+  function rememberAnswered(record: StoredItem, digest: string): void {
+    if (record.answered.includes(digest)) return;
+    record.answered.push(digest);
+    while (record.answered.length > MAX_ANSWERED) record.answered.shift();
+  }
+
   /**
-   * C. A refused version. C0 ignores it on a deleted note; C1 answers it once
+   * C (r6). A version that is not valid, or a container this device already
+   * knows (a replay). C0 ignores it on a deleted note; C1 answers it once
    * with this device's version at the next count; C2 keeps it aside.
    */
   async function refuseRemote(record: StoredItem, remote: ItemDto, digest: string): Promise<Decision> {
     const decision = emptyDecision();
     decision.refused = 1;
+    if (record.pendingDelete !== null && !(record.server !== null && record.server.deleted)) {
+      // r6: the user deleted the note here and the delete is not pushed. A refused or replayed version
+      // is not a change: nothing is answered and no copy is made; the delete aims at the revision the server reports.
+      addMark(record, "refused-version");
+      moveServerMeta(record, remote);
+      record.pendingDelete = { atRevision: remote.revision };
+      decision.records.push(record);
+      decision.changed = true;
+      return decision;
+    }
     if (record.server !== null && record.server.deleted) {
       // C0: the version is ignored; the trash copy stays in the trash.
       addMark(record, "refused-version");
+      moveServerMeta(record, remote);
+      aimPending(record, remote.revision);
       decision.records.push(record);
       decision.changed = true;
       return decision;
     }
     if (record.pending !== null || record.base !== null) {
-      // C1
       if (record.answered.includes(digest)) {
-        return decision; // nothing new: the mark stays
+        // Nothing new: the mark stays. The bookkeeping follows the server.
+        if (record.pending !== null) aimPending(record, remote.revision);
+        else moveServerMeta(record, remote);
+        decision.records.push(record);
+        decision.changed = true;
+        return decision;
       }
-      record.answered.push(digest);
-      while (record.answered.length > MAX_ANSWERED) record.answered.shift();
+      rememberAnswered(record, digest);
       addMark(record, "refused-version");
       if (remote.revision >= 1) {
         const source = record.pending ?? record.base!;
@@ -536,9 +605,92 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * r6 "keep own": a valid version that loses by count, in a container this
+   * device never saw, on an item this device holds live. It was written by a
+   * device that had not seen the same versions, so it is a concurrent edit,
+   * not a replay. This device's version stays the note (saved once more, the
+   * answer of C1) and the other text becomes a conflict copy.
+   */
+  async function keepOwn(vaultId: string, record: StoredItem, remote: ItemDto, digest: string, remoteText: string, report: Report): Promise<Decision> {
+    const decision = await refuseRemote(record, remote, digest);
+    if (decision.records[0] === undefined || record.aside !== null) return decision; // already answered or kept aside
+    const livePaths = await pathsOf(vaultId);
+    const copy = makeConflictCopyText(remoteText, record.id, now(), livePaths);
+    if (copy === null) {
+      // No copy can be named: the other text is kept aside, marked.
+      record.aside = {
+        blob: copyBytes(remote.blob ?? new Uint8Array()),
+        dekWrapped: remote.dek_wrapped ?? "",
+        digest,
+        revision: remote.revision,
+        seq: remote.seq,
+      };
+      addMark(record, "refused-aside");
+      return decision;
+    }
+    const sealedCopy = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const copyRecord = freshRecord(vaultId, newId());
+    copyRecord.pending = {
+      blob: sealedCopy.blob,
+      dekWrapped: sealedCopy.dekWrapped,
+      count: 1,
+      pushAtRevision: 0,
+      createdAt: now(),
+      copyOf: record.id,
+      neverPush: false,
+    };
+    decision.records.push(copyRecord);
+    decision.copyId = copyRecord.id;
+    report.conflictCopies += 1;
+    return decision;
+  }
+
+  /**
+   * r6 "rebirth": a valid version in an unknown container that loses by
+   * count, on an item whose last synced state here is a tombstone (or that
+   * this device does not hold). A device that missed versions before the
+   * delete answered the delete or restored the note with a count of its own.
+   * The note is back: this version is the note, the count starts again from
+   * its count, the container the device had before the delete is never taken
+   * back, the trash copy stays, and a pending here becomes a conflict copy.
+   */
+  async function rebirth(vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, pendingText: string | null, report: Report): Promise<Decision> {
+    const decision = emptyDecision();
+    decision.records.push(record);
+    decision.changed = true;
+    if (record.pendingDelete !== null) record.pendingDelete = null;
+    if (record.highestCountDigest !== null) rememberAnswered(record, record.highestCountDigest);
+    addMark(record, "back-after-delete");
+    const remoteBlob = remote.blob ?? new Uint8Array();
+    const remoteDek = remote.dek_wrapped ?? "";
+    if (record.base !== null) {
+      decision.trash.push(await trashEntryOf(vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
+      record.base = null;
+    }
+    const take = () => {
+      record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
+      record.server = remoteMeta(remote);
+      record.aside = null;
+      record.highestCount = count;
+      record.highestCountDigest = digest;
+    };
+    if (record.pending !== null && pendingText !== null) {
+      const made = await makeConflictCopy(vaultId, record, pendingText, take);
+      if (made.copyRecord !== null) decision.records.push(made.copyRecord);
+      decision.copyId = made.copyId;
+      if (made.copyId !== null) report.conflictCopies += 1;
+      return decision;
+    }
+    take();
+    return decision;
+  }
+
+  /**
    * B. R is a live item. B0 skips a revision this device has already synced;
-   * B1 checks the version; B3 adopts it; B4 merges against a pending; B5
-   * drops this device's delete.
+   * B1 checks the version; then r6 separates a replay (a container this
+   * device knows) from a concurrent version (unknown container, lower
+   * count); B3 adopts it; B4 merges against a pending; B5 drops this
+   * device's delete.
    */
   async function applyLive(vaultId: string, record: StoredItem, remote: ItemDto, report: Report): Promise<Decision> {
     const decision = emptyDecision();
@@ -547,7 +699,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const digest = await sha256hex(remoteBlob);
 
     // B0: not a change.
-    if (record.base !== null && record.server !== null && !record.server.deleted && remote.revision <= record.server.revision) {
+    if (holdsBase(record) && remote.revision <= record.server.revision) {
+      if (aimPending(record, remote.revision)) {
+        decision.records.push(record);
+        decision.changed = true;
+      }
       return decision;
     }
 
@@ -572,14 +728,32 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return refuseRemote(record, remote, digest);
     }
     const count = read.saveCount.value;
-    if (record.highestCount !== null) {
-      if (count < record.highestCount) return refuseRemote(record, remote, digest);
-      if (count === record.highestCount && digest !== record.highestCountDigest) return refuseRemote(record, remote, digest);
+    const known = digest === record.highestCountDigest || record.answered.includes(digest);
+    const same = record.highestCount !== null && count === record.highestCount && digest === record.highestCountDigest;
+    const older = record.highestCount !== null && (count < record.highestCount || (count === record.highestCount && !same));
+    const live = holdsLive(record);
+
+    if (same && live) {
+      // The same version, handed back: only the server state moves.
+      decision.records.push(record);
+      decision.changed = true;
+      record.server = remoteMeta(remote);
+      return decision;
     }
-    const holdsLive = record.base !== null && record.server !== null && !record.server.deleted;
-    if (record.highestCount !== null && !holdsLive && count <= record.highestCount) {
-      // A replay for an item this device does not hold: a real restore brings the next count.
-      return refuseRemote(record, remote, digest);
+    if (older || known) {
+      if (!live) {
+        if (older && !known) {
+          let pendingText: string | null = null;
+          if (record.pending !== null) {
+            const pendingOpen = await crypto.open(record.pending.blob, record.pending.dekWrapped);
+            pendingText = decodeUtf8(pendingOpen.plaintext);
+          }
+          return rebirth(vaultId, record, remote, digest, count, pendingText, report);
+        }
+        return refuseRemote(record, remote, digest); // the container of before the delete, handed back, or one already answered
+      }
+      if (!older || known) return refuseRemote(record, remote, digest); // a replay
+      return keepOwn(vaultId, record, remote, digest, text, report); // a concurrent version from a device that saw less
     }
 
     decision.records.push(record);
@@ -601,8 +775,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         return decision;
       }
       const pendingText = decodeUtf8(pendingOpen.plaintext);
-      if (record.base === null) {
+      if (record.base === null || record.server?.deleted) {
         // No base version to merge with: the server's version keeps the item.
+        if (record.base !== null) {
+          decision.trash.push(await trashEntryOf(vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
+          record.base = null;
+        }
         const made = await makeConflictCopy(vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
         if (made.copyRecord !== null) decision.records.push(made.copyRecord);
         decision.copyId = made.copyId;
@@ -658,8 +836,23 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /** One decision for a version that comes from the server (a pull item, or the current of a 409). */
   async function applyRemote(vaultId: string, stored: StoredItem | null, remote: ItemDto, report: Report): Promise<Decision> {
     const record = stored === null ? freshRecord(vaultId, remote.id) : stored;
-    if (remote.deleted) return applyTombstone(vaultId, record, remote);
-    return applyLive(vaultId, record, remote, report);
+    const decision = remote.deleted ? await applyTombstone(vaultId, record, remote) : await applyLive(vaultId, record, remote, report);
+    return decision;
+  }
+
+  /** r6: is this remote version valid (opens, meta of section 3, text and count line)? No count comparison. */
+  async function validVersion(record: StoredItem, remote: ItemDto): Promise<{ ok: true } | { ok: false }> {
+    void record;
+    try {
+      const opened = await crypto.open(remote.blob ?? new Uint8Array(), remote.dek_wrapped ?? "");
+      if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") return { ok: false };
+      decodeUtf8(opened.plaintext);
+      const read = readNote(opened.plaintext, remote.id);
+      if (!read.ok || read.saveCount === null || !read.saveCount.ok) return { ok: false };
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
   }
 
   // --- 4.1: the pull half ----------------------------------------------------
@@ -843,6 +1036,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           continue;
         }
         if (pending.pushAtRevision === 0) {
+          if (pending.copyOf === null) {
+            // r6: a current that section 9 refuses is answered once, as a replace (C1); it is never taken as the note.
+            const verdict = await validVersion(record, current.item);
+            if (!verdict.ok) {
+              const decision = await applyRemote(vaultId, record, current.item, report);
+              report.refused += decision.refused;
+              await writeDecision(vaultId, decision);
+              if (record.pending !== null && !record.pending.neverPush) continue; // the answer is pushed as a replace
+              return copyIds;
+            }
+          }
           const made = await createConflict409(vaultId, record, current, report);
           copyIds.push(...made.copyIds);
           return copyIds;
@@ -851,14 +1055,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const decision = await applyRemote(vaultId, record, current.item, report);
         report.refused += decision.refused;
         await writeDecision(vaultId, decision);
-        if (decision.copyId !== null) {
-          copyIds.push(decision.copyId);
-          return copyIds; // the copy is made and this item is done
+        if (decision.copyId !== null) copyIds.push(decision.copyId);
+        if (record.pending !== null && !record.pending.neverPush) {
+          // r6: a pending that stays is pushed at the revision the server reports.
+          if (record.pending.pushAtRevision !== current.item.revision) {
+            record.pending = { ...record.pending, pushAtRevision: current.item.revision };
+            await store.commit({ vaultId, items: [record] });
+          }
+          continue; // ours, merged, an answer or a kept-own: the push is tried again
         }
-        if (decision.records[0] !== undefined && decision.records[0].pending !== null) {
-          continue; // ours, merged or a re-saved answer: the push is tried again
-        }
-        return copyIds; // adopted: done
+        return copyIds; // adopted, copied or stopped: done
       }
       if (refusal.code === "item_limit_reached") {
         addMark(record, "vault-full");
@@ -1284,23 +1490,50 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       const text = decodeUtf8(opened.plaintext);
       const existing = await store.getItem(vaultId, entry.itemId);
-      const count = Math.max(entry.count, existing?.highestCount ?? 0) + 1;
-      const withCount = setSaveCountLine(text, count);
-      if (withCount === null) throw new Stop("internal");
-      const sealed = await sealNoteText(withCount);
+      // r6 1.6: the note is back on this device when the record has a version of it (a base, or an unpushed edit).
+      const live = existing !== null && currentContainer(existing) !== null;
+      if (!live) {
+        // r6 original path: the note is deleted here; the restore is its next version.
+        const count = Math.max(entry.count, existing?.highestCount ?? 0) + 1;
+        const withCount = setSaveCountLine(text, count);
+        if (withCount === null) throw new Stop("internal");
+        const withPath = await pathAwayFromOthers(vaultId, entry.itemId, withCount);
+        if (withPath === null) throw new Stop("invalid-text");
+        const sealed = await sealNoteText(withPath);
+        check();
+        const record: StoredItem = existing ?? freshRecord(vaultId, entry.itemId);
+        record.pending = {
+          blob: sealed.blob,
+          dekWrapped: sealed.dekWrapped,
+          count,
+          // r6 1.6: the revision the record knows (after a C0 it is newer than the entry's tombstone).
+          pushAtRevision: existing?.server?.revision ?? entry.tombstoneRevision ?? 0,
+          createdAt: now(),
+          copyOf: null,
+          neverPush: false,
+        };
+        record.pendingDelete = null;
+        record.updatedAt = now();
+        await store.commit({ vaultId, items: [record], removedTrash: [entryId] });
+        return null;
+      }
+      // r6: the note is back on this device (another device brought it back). The old version becomes a conflict copy; the note is not touched.
+      const livePaths = await pathsOf(vaultId);
+      const copy = makeConflictCopyText(setSaveCountLine(text, 1) ?? text, entry.itemId, now(), livePaths);
+      if (copy === null) throw new Stop("invalid-text");
+      const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
       check();
-      const record: StoredItem = existing ?? freshRecord(vaultId, entry.itemId);
-      record.pending = {
+      const copyRecord = freshRecord(vaultId, newId());
+      copyRecord.pending = {
         blob: sealed.blob,
         dekWrapped: sealed.dekWrapped,
-        count,
-        pushAtRevision: entry.tombstoneRevision ?? 0,
+        count: 1,
+        pushAtRevision: 0,
         createdAt: now(),
-        copyOf: null,
+        copyOf: entry.itemId,
         neverPush: false,
       };
-      record.updatedAt = now();
-      await store.commit({ vaultId, items: [record], removedTrash: [entryId] });
+      await store.commit({ vaultId, items: [copyRecord], removedTrash: [entryId] });
       return null;
     }),
   };

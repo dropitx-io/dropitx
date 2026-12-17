@@ -37,7 +37,9 @@ export type SyncMark =
   | "conflict-copy-not-pushed" // the create of a conflict copy got a 409; the copy stays on this device
   | "vault-full"               // the server refused the create: the vault holds 50,000 rows
   | "storage-limit"            // the server refused the push: the account has no storage left
-  | "not-synced";              // a replace was refused and the server reports no revision to push at
+  | "not-synced"               // a replace was refused and the server reports no revision to push at
+  | "back-after-delete"        // r6: the note was deleted here and another device brought it back with a version this device had not seen
+  | "unreadable";              // a container of this device does not open; its text is in the trash or the version was skipped
 
 export interface StoredItem {
   vaultId: string;
