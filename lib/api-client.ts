@@ -12,12 +12,12 @@ export function getApiUrl(path: string): string {
 }
 
 /**
- * The API's `detail` as one message: a string as is, a FastAPI validation list joined by its `msg` fields,
- * anything else the fallback.
+ * The API's `detail` value as one message: a string as is, a FastAPI validation
+ * list joined by its `msg` fields, anything else the fallback. The same rule
+ * `apiErrorDetail` applies, on a body a caller has already read — so one read
+ * of an error response can feed both this and the encrypted error words.
  */
-export async function apiErrorDetail(res: Response, fallback: string): Promise<string> {
-  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
-  const detail = body?.detail;
+export function apiDetailWords(detail: unknown, fallback: string): string {
   if (typeof detail === "string") return detail;
   if (Array.isArray(detail)) {
     const messages = detail.map((d) => (d && typeof (d as { msg?: unknown }).msg === "string" ? (d as { msg: string }).msg : null));
@@ -25,6 +25,11 @@ export async function apiErrorDetail(res: Response, fallback: string): Promise<s
     if (joined) return joined;
   }
   return fallback;
+}
+
+export async function apiErrorDetail(res: Response, fallback: string): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+  return apiDetailWords(body?.detail, fallback);
 }
 
 export async function getAuthHeaders(): Promise<Record<string, string>> {

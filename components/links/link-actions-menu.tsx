@@ -4,7 +4,13 @@ import { useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import { ChartLine, Copy, Ellipsis, ExternalLink, Trash2 } from "lucide-react";
 import { useDismiss } from "@/components/app-shell/use-dismiss";
-import { copyShareLink, shareUrl } from "@/components/links/copy-link-button";
+import {
+  copyShareLink,
+  isDxe1Item,
+  shareUrl,
+  useEncryptedCopy,
+  type EncryptedCopyItemInfo,
+} from "@/components/links/copy-link-button";
 import { cn } from "@/lib/utils";
 
 const itemClass =
@@ -14,16 +20,20 @@ interface LinkActionsMenuProps {
   slug: string;
   name: string;
   deleting: boolean;
+  /** The row's DXE1 facts; present only for the caller's own shares. */
+  item?: EncryptedCopyItemInfo;
   /** Present only for the caller's own shares, which alone have Analytics and Delete. */
   onDelete?: () => void;
 }
 
 /** The row's kebab: copy, open, analytics and delete. */
-export function LinkActionsMenu({ slug, name, deleting, onDelete }: LinkActionsMenuProps) {
+export function LinkActionsMenu({ slug, name, deleting, item, onDelete }: LinkActionsMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, rootRef, close);
+  const encrypted = isDxe1Item(item);
+  const encryptedCopy = useEncryptedCopy();
 
   const icon = "size-4 text-muted-foreground";
 
@@ -47,7 +57,8 @@ export function LinkActionsMenu({ slug, name, deleting, onDelete }: LinkActionsM
             className={itemClass}
             onClick={() => {
               close();
-              void copyShareLink(slug);
+              if (encrypted && item) void encryptedCopy.copy(slug, item);
+              else void copyShareLink(slug);
             }}
           >
             <Copy className={icon} strokeWidth={1.5} aria-hidden />
@@ -81,6 +92,7 @@ export function LinkActionsMenu({ slug, name, deleting, onDelete }: LinkActionsM
           )}
         </div>
       )}
+      {encrypted && encryptedCopy.dialogs}
     </div>
   );
 }

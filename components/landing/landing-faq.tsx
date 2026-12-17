@@ -10,7 +10,7 @@ const QUESTIONS: Array<{ q: string; a: React.ReactNode[] }> = [
     q: "What does encryption protect?",
     a: [
       "Your browser encrypts the file with AES-256-GCM before it uploads. The key travels in the link after the #, a part of the address browsers never send to a server, so we store only ciphertext.",
-      "Lose the link and the file cannot be recovered, by you or by us.",
+      "Lose the link and the file cannot be recovered, by you or by us; your account passphrase or recovery code opens your own encrypted pages in your own account, and the key in a link opens the page for anyone who has it.",
     ],
   },
   {

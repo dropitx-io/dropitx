@@ -4,6 +4,7 @@ import { useEffect, useState, createElement, isValidElement } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
+import { rasterDataUrlTransform } from "@/lib/markdown-url-transform";
 import { getHighlighter } from "@/lib/shiki-highlighter";
 import type { HeadingInfo } from "@/lib/use-scroll-sync";
 import "@/app/markdown-viewer.css";
@@ -199,7 +200,11 @@ export function MarkdownViewer({ content, headings }: MarkdownViewerProps) {
 
       {mode === "preview" ? (
         <div className="markdown-body">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={mdComponents}
+            urlTransform={rasterDataUrlTransform}
+          >
             {content}
           </ReactMarkdown>
         </div>

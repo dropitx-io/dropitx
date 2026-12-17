@@ -10,6 +10,7 @@
 
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { authFetch } from "@/lib/api-client";
+import { auth } from "@/lib/firebase/client";
 import {
   changePassphrase,
   configureAccountKeySession,
@@ -30,7 +31,13 @@ import {
 let configured = false;
 function ensureConfigured() {
   if (!configured) {
-    configureAccountKeySession({ fetch: authFetch });
+    configureAccountKeySession({
+      fetch: authFetch,
+      // The signed-in account read straight from the SDK: a flow's checks
+      // compare it with the account the flow started under, even when the
+      // user-change callback has not been delivered yet.
+      currentUserUid: () => auth.currentUser?.uid ?? null,
+    });
     configured = true;
   }
 }
@@ -87,4 +94,14 @@ export function useAccountKey(): AccountKeyApi {
   const api = useContext(AccountKeyContext);
   if (!api) throw new Error("useAccountKey must be used inside AccountKeyProvider");
   return api;
+}
+
+/**
+ * The account-key state outside a provider: null where no provider is mounted
+ * (a signed-out visitor's editor, or any page that never frames one). The
+ * editor's publish bar and shell read it, so plain editing keeps working with
+ * no provider at all.
+ */
+export function useOptionalAccountKey(): AccountKeyApi | null {
+  return useContext(AccountKeyContext);
 }

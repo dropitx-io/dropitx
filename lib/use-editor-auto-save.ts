@@ -12,24 +12,35 @@ interface AutoSaveResult {
   restoreDraft: () => string | null;
 }
 
-export function useEditorAutoSave(content: string): AutoSaveResult {
+interface EditorAutoSaveOptions {
+  /** False writes nothing and forgets any known draft (encryption is on). */
+  enabled?: boolean;
+}
+
+export function useEditorAutoSave(content: string, options: EditorAutoSaveOptions = {}): AutoSaveResult {
+  const { enabled = true } = options;
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [hasDraft, setHasDraft] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Check for existing draft on mount
   useEffect(() => {
+    if (!enabled) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- encryption turned on: a draft that exists must stop appearing restorable
+      setHasDraft(false);
+      return;
+    }
     try {
       const existing = localStorage.getItem(STORAGE_KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time initialization from localStorage; must run post-hydration or SSR markup would mismatch
       setHasDraft(existing !== null && existing.length > 0);
     } catch {
       // localStorage unavailable
     }
-  }, []);
+  }, [enabled]);
 
   // Debounced save
   useEffect(() => {
+    if (!enabled) return;
     if (timerRef.current) {
       clearTimeout(timerRef.current);
     }
@@ -53,7 +64,7 @@ export function useEditorAutoSave(content: string): AutoSaveResult {
         clearTimeout(timerRef.current);
       }
     };
-  }, [content]);
+  }, [content, enabled]);
 
   const clearDraft = useCallback(() => {
     try {

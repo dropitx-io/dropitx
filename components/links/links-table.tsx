@@ -106,12 +106,20 @@ export function LinksTable({ rows, onDelete, deletingId = null }: LinksTableProp
                 <div className="flex min-w-0 items-start gap-3">
                   <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />
                   <div className="min-w-0">
-                    <Link href={`/s/${row.slug}`} className="block truncate font-medium hover:underline hover:underline-offset-3">
-                      {name}
-                    </Link>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Link href={`/s/${row.slug}`} className="block min-w-0 truncate font-medium hover:underline hover:underline-offset-3">
+                        {name}
+                      </Link>
+                      {row.encrypted && row.enc_version === 1 && (
+                        <span className="inline-flex shrink-0 items-center" title="End-to-end encrypted">
+                          <Lock className="size-3.5 text-muted-foreground" strokeWidth={1.5} aria-hidden />
+                          <span className="sr-only">End-to-end encrypted</span>
+                        </span>
+                      )}
+                    </div>
                     <span className="mt-0.5 flex items-center gap-1.5 text-muted-foreground">
                       <span className="truncate font-mono text-xs">{shareLabel(row.slug)}</span>
-                      <CopyLinkButton slug={row.slug} label={`Copy link to ${name}`} />
+                      <CopyLinkButton slug={row.slug} label={`Copy link to ${name}`} item={row} />
                     </span>
                   </div>
                 </div>
@@ -137,6 +145,7 @@ export function LinksTable({ rows, onDelete, deletingId = null }: LinksTableProp
                 <LinkActionsMenu
                   slug={row.slug}
                   name={name}
+                  item={row}
                   deleting={deletingId === row.id}
                   onDelete={onDelete && (() => onDelete(row))}
                 />

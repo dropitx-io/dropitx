@@ -32,6 +32,12 @@ export default async function EmbedPage({ params }: EmbedPageProps) {
 
   if (!share) notFound();
 
+  // A DXE1 row's content is never read here — a read counts a view and can
+  // consume the share, and an embed built from the slug alone has no key.
+  if (share.enc_version === 1) {
+    return <OpenOnDropItX slug={slug} message="This page is encrypted. Open it at its own link." />;
+  }
+
   if (share.has_password) {
     return <OpenOnDropItX slug={slug} message="This share is password protected." />;
   }
