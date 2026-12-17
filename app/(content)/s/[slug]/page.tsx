@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { Suspense } from "react";
 import Link from "next/link";
 import { getSessionUser } from "@/lib/firebase/server";
+import { AccountFence } from "@/components/account-fence";
 import { Wordmark } from "@/components/brand-mark";
 import { BookmarkToggle } from "@/components/bookmark-toggle";
 import { QrCodeButton } from "@/components/qr-code-button";
@@ -116,12 +117,20 @@ export default async function SharePage({ params }: SharePageProps) {
   const share = await getShareMeta(slug);
   if (!share) notFound();
 
+  // The owner's own page is rendered for the cookie's account: a private share, and an
+  // owner's own password-protected share, open only for the owner. That page stands inside
+  // the account fence and is shown only while the browser is signed in as that account.
+  // Every other share is the same page for everyone and stands as it is.
+  const sessionUser = await getSessionUser(await cookies());
+  const forTheOwner = (page: React.ReactNode) =>
+    share.is_owner && sessionUser ? <AccountFence account={sessionUser.uid}>{page}</AccountFence> : page;
+
   // A DXE1 item never reaches the plain path below: every content read counts a
   // view and can consume the share, so nothing here reads content on the server.
   // The client body fetches and decrypts with the key from the link (or shows
   // why it cannot). The .dxe file name is never shown.
   if (share.enc_version === 1) {
-    return (
+    const page = (
       <div className="site">
         <header className="site-nav share-bar" data-testid="share-bar">
           <a className="skip" href="#doc">Skip to the document</a>
@@ -167,12 +176,13 @@ export default async function SharePage({ params }: SharePageProps) {
         </footer>
       </div>
     );
+    return forTheOwner(page);
   }
 
   // --- ACCESS GATE ---
   // A session only decides which affordances the page offers (guest comment form,
-  // sign-in prompts); it never gates viewing.
-  const sessionUser = await getSessionUser(await cookies());
+  // sign-in prompts), and whose page it is when the viewer owns the share (forTheOwner).
+  // It never holds back a share that is not the viewer's own.
   // Private shares never reach here: the API answers 404 for everyone but the owner.
   // A password-protected share shows its header and a password gate, for anonymous and
   // signed-in non-owners alike; its content is fetched by the gate after an unlock.
@@ -191,7 +201,7 @@ export default async function SharePage({ params }: SharePageProps) {
   const shareUrl = `${SITE_URL}/s/${share.slug}`;
 
   if (getShareViewerMode({ filename: share.filename, mimeType: share.mime_type, groupFileCount: share.group_files.length }) === "html-artifact") {
-    return (
+    const page = (
       <Suspense fallback={<HtmlArtifactSkeleton />}>
         <HtmlArtifactLoader
           share={share}
@@ -205,6 +215,7 @@ export default async function SharePage({ params }: SharePageProps) {
         />
       </Suspense>
     );
+    return forTheOwner(page);
   }
 
   const typeLabel = getShortFileTypeLabel(share.filename, share.mime_type);
@@ -215,7 +226,7 @@ export default async function SharePage({ params }: SharePageProps) {
     ...(expiresIn ? [expiresIn === "Expired" ? "Expired" : `Expires in ${expiresIn}`] : []),
   ];
 
-  return (
+  const page = (
     <div className="site">
       <header className="site-nav share-bar" data-testid="share-bar">
         <a className="skip" href="#doc">Skip to the document</a>
@@ -272,4 +283,5 @@ export default async function SharePage({ params }: SharePageProps) {
       </footer>
     </div>
   );
+  return forTheOwner(page);
 }

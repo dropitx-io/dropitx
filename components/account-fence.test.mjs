@@ -2,7 +2,8 @@
 // the sources are scanned in order, in the style of
 // components/auth-provider.test.mjs. Scans (a) to (h) are
 // the builder's; (i) is the review's; (j) to (l) are round 4's (the shell's own parts on /editor,
-// and the invite page's card).
+// and the invite page's card); (l) covers both cards of the invite page since round 5, and (m)
+// is round 5's (the share page's owner page).
 // Run from dropitx-fe/: node --test components/account-fence.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +28,10 @@ const editorText = readFileSync(
 );
 const inviteText = readFileSync(
   fileURLToPath(new URL("../app/(public)/invite/[token]/page.tsx", import.meta.url)),
+  "utf8",
+);
+const shareText = readFileSync(
+  fileURLToPath(new URL("../app/(content)/s/[slug]/page.tsx", import.meta.url)),
   "utf8",
 );
 
@@ -227,13 +232,63 @@ test("(k) with an account given, the shell's own parts stand inside the gate; th
   assert.equal(count(layoutText, "account={"), 1, "the dashboard layout gives the fence the session's uid, and does not fence its shell twice");
 });
 
-test("(l) the invite page's e-mail-mismatch card stands inside the fence", () => {
-  const start = inviteText.indexOf('variant="email_mismatch"');
-  assert.notEqual(start, -1, "the e-mail-mismatch card is there");
-  const openAt = inviteText.indexOf("<AccountFence account={user?.uid ?? null}>");
-  const closeAt = inviteText.indexOf("</AccountFence>", start);
-  assert.notEqual(openAt, -1, "the card is fenced on the cookie's account");
-  assert.notEqual(closeAt, -1, "the fence closes after the card");
-  assert.ok(openAt < start && start < closeAt, "the card stands inside the fence");
-  assert.equal(count(inviteText, "<AccountFence"), 1, "only that card is fenced");
+test("(l) the invite page's two cards that are the signed-in visitor's stand inside the fence", () => {
+  const sessionAt = inviteText.indexOf("const user = await getSessionUser(await cookies());");
+  const accountAt = inviteText.indexOf("const account = user?.uid ?? null;", sessionAt);
+  assert.notEqual(sessionAt, -1, "the invite page reads the session");
+  assert.equal(count(inviteText, "await getSessionUser(await cookies())"), 1, "the session is read once");
+  assert.notEqual(accountAt, -1, "the fence's account is the account of the cookie");
+  for (const [needle, name] of [
+    ['variant="email_mismatch"', "the e-mail-mismatch card"],
+    ['variant="invite_info"', "the card with the actions"],
+  ]) {
+    const cardAt = inviteText.indexOf(needle);
+    assert.notEqual(cardAt, -1, `${name} is there`);
+    assert.ok(accountAt < cardAt, `${name} stands after the session is read`);
+    const openAt = inviteText.lastIndexOf("<AccountFence account={account}>", cardAt);
+    const closeAt = inviteText.indexOf("</AccountFence>", cardAt);
+    assert.notEqual(openAt, -1, `${name} is fenced`);
+    assert.notEqual(closeAt, -1, "the fence closes after the card");
+    assert.ok(openAt < cardAt && cardAt < closeAt, `${name} stands inside the fence`);
+    assert.equal(count(inviteText.slice(openAt, closeAt), "<InviteStatusCard"), 1, `one card in that fence: ${name}`);
+  }
+  assert.equal(count(inviteText, "<AccountFence"), 2, "only those two cards are fenced");
+  assert.equal(count(inviteText, "<InviteActions teamSlug={teamSlug} />"), 1, "the actions are rendered once");
+  const actionsAt = inviteText.indexOf("<InviteActions teamSlug={teamSlug} />");
+  assert.ok(
+    inviteText.lastIndexOf("<AccountFence account={account}>", actionsAt) < actionsAt &&
+      actionsAt < inviteText.indexOf("</AccountFence>", actionsAt),
+    "the buttons stand inside the fence",
+  );
+  const notLoggedInAt = inviteText.indexOf('variant="not_logged_in"');
+  assert.notEqual(notLoggedInAt, -1, "the card for a visitor without a session is there");
+  assert.equal(count(inviteText.slice(notLoggedInAt, notLoggedInAt + 400), "<AccountFence"), 0, "that card is not fenced");
+});
+
+test("(m) the share page's owner page stands inside the fence, and only that page", () => {
+  assert.ok(shareText.includes('import { AccountFence } from "@/components/account-fence";'), "the share page imports the fence");
+  const pageAt = shareText.indexOf("export default async function SharePage(");
+  assert.notEqual(pageAt, -1, "the page is there");
+  const page = shareText.slice(pageAt);
+  const metaAt = page.indexOf("const share = await getShareMeta(slug);");
+  const sessionAt = page.indexOf("const sessionUser = await getSessionUser(await cookies());");
+  const helperAt = page.indexOf("const forTheOwner = (page: React.ReactNode) =>");
+  assert.notEqual(metaAt, -1, "the page reads the share's metadata");
+  assert.notEqual(sessionAt, -1, "the page reads the session");
+  assert.notEqual(helperAt, -1, "the page has forTheOwner");
+  assert.ok(metaAt < sessionAt && sessionAt < helperAt, "the session is read, then the helper is defined, after the metadata");
+  assert.equal(count(shareText, "await getSessionUser(await cookies())"), 1, "the session is read once");
+  assert.equal(count(page, "const page = ("), 3, "each of the page's three branches builds its page first");
+  assert.equal(count(page, "return forTheOwner(page);"), 3, "and hands it to forTheOwner");
+  assert.equal(count(page, "return ("), 0, "no branch returns its page outside the helper");
+  assert.equal(count(page, "<AccountFence"), 1, "the fence is rendered by the helper only");
+  assert.ok(
+    page.includes(
+      "share.is_owner && sessionUser ? <AccountFence account={sessionUser.uid}>{page}</AccountFence> : page;",
+    ),
+    "fenced only for the owner's page, rendered for a session, on that session's account; any other page stands as it is",
+  );
+  for (const branchEnd of [");\n    return forTheOwner(page);\n  }", ");\n  return forTheOwner(page);\n}"]) {
+    assert.ok(page.includes(branchEnd), `a branch ends with return forTheOwner(page): ${JSON.stringify(branchEnd)}`);
+  }
 });

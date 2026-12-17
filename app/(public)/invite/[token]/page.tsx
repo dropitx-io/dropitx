@@ -104,12 +104,14 @@ export default async function InvitePage({ params }: Props) {
     );
   }
 
+  // Both cards below are the signed-in visitor's: the address the server read from the
+  // cookie, and the buttons that answer as that visitor. They stand only while the browser
+  // is signed in as that same account.
+  const user = await getSessionUser(await cookies());
+  const account = user?.uid ?? null;
   if (!invite.email_matches) {
-    const user = await getSessionUser(await cookies());
-    // The card names the signed-in address, which the server read from the cookie: it stands
-    // only while the browser is signed in as that same account.
     return (
-      <AccountFence account={user?.uid ?? null}>
+      <AccountFence account={account}>
         <InviteStatusCard
           variant="email_mismatch"
           message="This invite was sent to a different email address, or your email address is not verified."
@@ -122,12 +124,14 @@ export default async function InvitePage({ params }: Props) {
   }
 
   return (
-    <InviteStatusCard
-      variant="invite_info"
-      message={message}
-      inviteEmail={invite.invitee_email ?? undefined}
-    >
-      <InviteActions teamSlug={teamSlug} />
-    </InviteStatusCard>
+    <AccountFence account={account}>
+      <InviteStatusCard
+        variant="invite_info"
+        message={message}
+        inviteEmail={invite.invitee_email ?? undefined}
+      >
+        <InviteActions teamSlug={teamSlug} />
+      </InviteStatusCard>
+    </AccountFence>
   );
 }
