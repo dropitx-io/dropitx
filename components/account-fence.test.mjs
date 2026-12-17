@@ -1,6 +1,7 @@
 // The account fence, read as text: node --test has no DOM or router here, so
 // the sources are scanned in order, in the style of
-// components/auth-provider.test.mjs. Scans (a) to (h).
+// components/auth-provider.test.mjs. Scans (a) to (h) are
+// the builder's; (i) is the review's.
 // Run from dropitx-fe/: node --test components/account-fence.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -155,4 +156,19 @@ test("(h) the fence file holds no storage, no cookie read and no console", () =>
   for (const needle of ["localStorage", "sessionStorage", "document.cookie", "console."]) {
     assert.equal(count(fenceText, needle), 0, `holds no ${needle}`);
   }
+});
+
+test("(i) Sign in again leaves with a full navigation to /auth/login, and the fence never pushes a route", () => {
+  const start = fenceText.indexOf("async function signInAgain()");
+  const end = fenceText.indexOf("return <NeutralFrame", start);
+  assert.notEqual(start, -1, "signInAgain is there");
+  assert.notEqual(end, -1, "the closed branch follows signInAgain");
+  const body = fenceText.slice(start, end);
+  const outAt = body.indexOf("await signOut();");
+  const goAt = body.indexOf('window.location.replace("/auth/login");');
+  assert.notEqual(outAt, -1, "signInAgain runs the tab's own sign-out");
+  assert.notEqual(goAt, -1, "signInAgain goes to the sign-in page with a full navigation");
+  assert.ok(outAt < goAt, "the sign-out is awaited before the page changes");
+  assert.equal(count(fenceText, "router.push("), 0, "the fence never pushes a route");
+  assert.equal(count(fenceText, 'role="alert"'), 1, "the words after the wait are announced");
 });

@@ -1,9 +1,9 @@
 // The auth provider's cross-tab account follow, read as text: node --test has
 // no DOM or router here, so the source is scanned in order, in the style of
-// lib/firebase/auth-init.test.mjs. Scans (e) to (i); (j) to (q) are round 3's
-// (the brief's (i) to (p), shifted past the existing (i)). Scan (g)'s mint
-// needle was adjusted in round 3: the follow's mint line now takes the timeout
-// and reads the response.
+// lib/firebase/auth-init.test.mjs. Scans (e) to (i). Round 3: (j) to (r), where (j) to (q)
+// are the builder's (the brief's (i) to (p), shifted past the existing (i)) and (r) is the
+// review's. Scan (g)'s mint needle was adjusted in round 3: the follow's mint line now takes
+// the timeout and reads the response.
 // Run from dropitx-fe/: node --test components/auth-provider.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -219,4 +219,33 @@ test("(q) ensureSession still mints with no signal", () => {
   const body = providerText.slice(start, end);
   assert.ok(body.includes("await postSessionLogin(idToken);"), "ensureSession keeps its line");
   assert.equal(body.includes("signal"), false, "no signal in ensureSession's mint");
+});
+
+test("(r) a failed profile request speaks only to the account that asked", () => {
+  const start = providerText.indexOf("const refreshProfile = useCallback(");
+  const end = providerText.indexOf("}, [profile]);", start);
+  assert.notEqual(start, -1, "refreshProfile is there");
+  assert.notEqual(end, -1, "refreshProfile ends with [profile]");
+  const body = providerText.slice(start, end);
+  // The failed-status branch: after its second await (the detail read), the check, then the toast.
+  const detailAt = body.indexOf("await res.text()");
+  const elseCheckAt = body.indexOf("auth.currentUser?.uid !== uid", detailAt);
+  const elseToastAt = body.indexOf("toast.error(", detailAt);
+  assert.notEqual(detailAt, -1, "the failed-status branch reads the detail");
+  assert.notEqual(elseCheckAt, -1, "a check follows the detail read");
+  assert.notEqual(elseToastAt, -1, "the failed-status toast is there");
+  assert.ok(elseCheckAt < elseToastAt, "the check stands between the detail read and the failed-status toast");
+  // The rejected-request branch: its first statement is the check, before the profile is cleared and the toast speaks.
+  const catchAt = body.indexOf("} catch (error) {");
+  const catchCheckAt = body.indexOf("auth.currentUser?.uid !== uid", catchAt);
+  const catchClearAt = body.indexOf("setProfile(null);", catchAt);
+  const catchToastAt = body.indexOf("toast.error(", catchAt);
+  assert.notEqual(catchAt, -1, "the rejected-request branch is there");
+  assert.notEqual(catchCheckAt, -1, "the rejected-request branch checks the account");
+  assert.notEqual(catchClearAt, -1, "the rejected-request branch clears the profile");
+  assert.notEqual(catchToastAt, -1, "the rejected-request toast is there");
+  assert.ok(
+    catchAt < catchCheckAt && catchCheckAt < catchClearAt && catchClearAt < catchToastAt,
+    "in the rejected-request branch: the check, then the cleared profile, then the toast",
+  );
 });

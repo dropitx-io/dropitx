@@ -105,10 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         setProfile(null);
         const detail = await res.text().catch(() => "");
+        if (auth.currentUser?.uid !== uid) return; // it moved while the detail was read
         console.error(`Account provisioning failed: GET /api/auth/session returned ${res.status}`, detail);
         toast.error("We could not finish setting up your account. Dashboard pages may not load. Try signing in again.", { id: "provisioning-failed" });
       }
     } catch (error) {
+      if (auth.currentUser?.uid !== uid) return; // the account moved while the request was out
       setProfile(null);
       console.error("Account provisioning failed: GET /api/auth/session did not complete", error);
       toast.error("We could not reach the server to finish setting up your account. Try again in a moment.", { id: "provisioning-failed" });

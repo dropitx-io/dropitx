@@ -37,7 +37,10 @@ export function AccountFence({ account, children }: { account: FenceAccount; chi
     try {
       await signOut();
     } finally {
-      window.location.href = "/auth/login";
+      // A full navigation, not router.push: the sign-out ends as the menu's does,
+      // with nothing of the page left in memory. replace() keeps this page out of
+      // the history behind the sign-in page.
+      window.location.replace("/auth/login");
     }
   }
 
@@ -71,7 +74,7 @@ function NeutralFrame({
       <div className="flex flex-col items-center gap-5 text-center">
         <Wordmark />
         {gaveUp ? (
-          <div className="flex flex-col items-center gap-1.5">
+          <div role="alert" className="flex flex-col items-center gap-1.5">
             <p className="text-sm font-medium text-foreground">This tab could not finish switching accounts.</p>
             <p className="text-sm text-muted-foreground">Nothing of either account is shown here.</p>
             <div className="mt-3 flex items-center gap-2">
