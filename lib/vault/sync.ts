@@ -1,0 +1,1319 @@
+/**
+ * The sync engine (contract section 9, line by line): pull, push, the 409
+ * paths, refused versions, tombstones, the trash, conflict copies, the
+ * offline queue, the write limit and the account guard.
+ *
+ * The engine holds no plaintext between two public calls: a text lives from
+ * its decrypt to its seal or its compare, inside one step. Every public call
+ * captures the account guard once, checks it after every await, and stops
+ * when the key locked. Answers carry codes, numbers and ids only.
+ */
+
+import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
+import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, VaultCommit, VaultStore } from "./store.ts";
+import { mergeNoteText } from "./merge.ts";
+import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setSaveCountLine } from "./note-text.ts";
+import { randomUuid } from "./uuid.ts";
+import { utf8Encode } from "../crypto/bytes.ts";
+import { isValidPath, pathMeetsRule7, prepareRule7Index, samePath } from "./path.ts";
+import { isNfc, hasWhitespaceEnds } from "./unicode.ts";
+import { readNote } from "./note.ts";
+import { modelValue } from "./frontmatter.ts";
+import { textFitsContainer } from "./container.ts";
+
+export interface VaultCrypto {
+  seal(plaintext: Uint8Array, meta: { v: 1; name: string; mime: "text/markdown" | "text/plain"; kind: "text" }): Promise<{ blob: Uint8Array; dekWrapped: string }>;
+  /** Throws when the version does not open. */
+  open(blob: Uint8Array, dekWrapped: string): Promise<{ meta: { v: number; name: string; mime: string; kind: string }; plaintext: Uint8Array }>;
+}
+
+export interface SyncSession {
+  /** Reads the signed-in account now. The engine holds the value for one public call. */
+  capture(): unknown;
+  /** Throws when the signed-in account moved since the capture. */
+  assert(guard: unknown): void;
+  /** False once the account key locked. */
+  isUnlocked(): boolean;
+}
+
+/** The paths of the live notes of a vault as this device sees them. */
+export type LivePaths = (vaultId: string) => Promise<readonly string[]>;
+
+export interface SyncEngineOptions {
+  store: VaultStore;
+  transport: VaultTransport;
+  crypto: VaultCrypto;
+  session: SyncSession;
+  now?: () => number;            // default Date.now
+  paths?: LivePaths;             // default: opens the current container of every live item and reads meta.name
+  randomUuid?: () => string;     // default randomUuid()
+}
+
+export type SyncCode =
+  | "ok"
+  | "locked"
+  | "account-changed"
+  | "network"
+  | "rate-limited"
+  | "unauthorized"
+  | "forbidden"
+  | "vault-gone"
+  | "bad-response"
+  | "server-error"
+  | "too-large"
+  | "invalid-text"
+  | "invalid-name"
+  | "path-taken"
+  | "path-rule7"
+  | "not-found"
+  | "vault-full"
+  | "storage-limit"
+  | "internal";
+
+export interface SyncReport {
+  code: SyncCode;
+  pausedUntil: number | null;
+  pulled: number;        // remote items that changed something
+  merged: number;
+  conflictCopies: number;
+  refused: number;
+  pushed: number;        // versions and deletes the server accepted
+}
+
+export type SyncOutcome<T> = { ok: true; value: T } | { ok: false; code: SyncCode; pausedUntil?: number };
+
+export interface SyncEngine {
+  syncVaultList(): Promise<SyncOutcome<{ added: number; gone: number }>>;
+  createVault(name: string | null): Promise<SyncOutcome<StoredVault>>;
+  renameVault(vaultId: string, name: string | null): Promise<SyncOutcome<StoredVault>>;
+  deleteVault(vaultId: string): Promise<SyncOutcome<null>>;
+  syncVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
+  pullVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
+  pushVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
+  createNote(vaultId: string, text: string): Promise<SyncOutcome<{ id: string }>>;
+  saveNote(vaultId: string, id: string, text: string): Promise<SyncOutcome<null>>;
+  deleteNote(vaultId: string, id: string): Promise<SyncOutcome<null>>;
+  restoreFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<null>>;
+}
+
+const TRASH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const PULL_PAGE = 200;
+const MAX_ANSWERED = 128;
+const MAX_PUSH_ATTEMPTS = 3;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A sync stop: the cycle ends, the call answers the code. */
+class Stop extends Error {
+  code: SyncCode;
+  pausedUntil: number | undefined;
+  constructor(code: SyncCode, pausedUntil?: number) {
+    super(`sync stopped: ${code}`);
+    this.code = code;
+    this.pausedUntil = pausedUntil;
+  }
+}
+
+class AccountMoved extends Error {}
+
+type Check = () => void;
+
+interface Report {
+  pulled: number;
+  merged: number;
+  conflictCopies: number;
+  refused: number;
+  pushed: number;
+}
+
+/** What one remote version decided: the records to upsert, the ids to remove, the trash to add. */
+interface Decision {
+  records: StoredItem[];
+  removedIds: string[];
+  trash: TrashEntry[];
+  changed: boolean;
+  /** The id of a conflict copy made by this decision, when one was made. */
+  copyId: string | null;
+  refused: number;
+}
+
+function emptyDecision(): Decision {
+  return { records: [], removedIds: [], trash: [], changed: false, copyId: null, refused: 0 };
+}
+
+function blankReport(): Report {
+  return { pulled: 0, merged: 0, conflictCopies: 0, refused: 0, pushed: 0 };
+}
+
+export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
+  const store = options.store;
+  const transport = options.transport;
+  const crypto = options.crypto;
+  const session = options.session;
+  const now = options.now ?? Date.now;
+  const newId = options.randomUuid ?? randomUuid;
+
+  // --- small helpers -------------------------------------------------------
+
+  function copyBytes(bytes: Uint8Array): Uint8Array {
+    return new Uint8Array(bytes);
+  }
+
+  function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  async function sha256hex(bytes: Uint8Array): Promise<string> {
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes as unknown as ArrayBuffer);
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function decodeUtf8(bytes: Uint8Array): string {
+    return utf8.decode(bytes);
+  }
+
+  type ServerState = NonNullable<StoredItem["server"]>;
+
+  function remoteMeta(remote: ItemDto): ServerState {
+    return { revision: remote.revision, seq: remote.seq, deleted: remote.deleted, updatedAt: remote.updated_at };
+  }
+
+  function metaOf(meta: ItemMetaDto): ServerState {
+    return { revision: meta.revision, seq: meta.seq, deleted: meta.deleted, updatedAt: meta.updated_at };
+  }
+
+  function freshRecord(vaultId: string, id: string): StoredItem {
+    return {
+      vaultId,
+      id,
+      server: null,
+      base: null,
+      highestCount: null,
+      highestCountDigest: null,
+      pending: null,
+      pendingDelete: null,
+      aside: null,
+      marks: [],
+      answered: [],
+      updatedAt: now(),
+    };
+  }
+
+  function addMark(record: StoredItem, mark: SyncMark): void {
+    if (!record.marks.includes(mark)) record.marks.push(mark);
+  }
+
+  function keyLineValue(raw: string): string {
+    const colon = raw.indexOf(":");
+    let value = raw.slice(colon + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+    return value;
+  }
+
+  /** The meta of the note text's own front matter path. */
+  function noteMeta(text: string): { v: 1; name: string; mime: "text/markdown"; kind: "text" } {
+    const line = findKeyLine(text, "path");
+    return { v: 1, name: line === null ? "" : keyLineValue(line.raw), mime: "text/markdown", kind: "text" };
+  }
+
+  async function sealNoteText(text: string): Promise<{ blob: Uint8Array; dekWrapped: string }> {
+    return crypto.seal(utf8Encode(text), noteMeta(text));
+  }
+
+  /** The count written in a container's text, 0 when it cannot be read. */
+  async function countOfContainer(blob: Uint8Array, dekWrapped: string): Promise<number> {
+    const opened = await crypto.open(blob, dekWrapped);
+    const text = decodeUtf8(opened.plaintext);
+    const line = findKeyLine(text, "dx-save-count");
+    if (line === null) return 0;
+    const raw = line.raw.slice(line.raw.indexOf(":") + 1).trim();
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  }
+
+  /** The trash entry for a container going to the trash, with its count. */
+  async function trashEntryOf(vaultId: string, id: string, blob: Uint8Array, dekWrapped: string, tombstoneRevision: number | null, fallbackCount: number): Promise<TrashEntry> {
+    let count = fallbackCount;
+    try {
+      count = await countOfContainer(blob, dekWrapped);
+    } catch {
+      // keep the fallback
+    }
+    return {
+      entryId: newId(),
+      vaultId,
+      itemId: id,
+      blob: copyBytes(blob),
+      dekWrapped,
+      count,
+      deletedAt: now(),
+      tombstoneRevision,
+    };
+  }
+
+  /** The current container of a record: the pending, else the base when the server state is live. */
+  function currentContainer(record: StoredItem): { blob: Uint8Array; dekWrapped: string } | null {
+    if (record.pending !== null) return record.pending;
+    if (record.base !== null && record.server !== null && !record.server.deleted) return record.base;
+    return null;
+  }
+
+  /** The paths of the live notes as this device sees them (the engine's default). */
+  async function defaultPaths(vaultId: string): Promise<string[]> {
+    const items = await store.listItems(vaultId);
+    const out: string[] = [];
+    for (const item of items) {
+      if (item.pendingDelete !== null) continue;
+      const current = currentContainer(item);
+      if (current === null) continue;
+      try {
+        const opened = await crypto.open(current.blob, current.dekWrapped);
+        out.push(opened.meta.name);
+      } catch {
+        // a live note whose container does not open contributes no path
+      }
+    }
+    return out;
+  }
+
+  const pathsOf: LivePaths = options.paths ?? defaultPaths;
+
+  function isValidVaultName(name: string): boolean {
+    if (!isNfc(name)) return false;
+    const codePoints = [...name].length;
+    if (codePoints < 1 || codePoints > 100) return false;
+    if (name.includes("\n") || name.includes("\r")) return false;
+    if (/[\p{Cc}\p{Cf}]/u.test(name)) return false;
+    if (hasWhitespaceEnds(name)) return false;
+    return true;
+  }
+
+  // --- call frame ----------------------------------------------------------
+
+  async function run<T>(fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
+    try {
+      const guard = session.capture();
+      const check: Check = () => {
+        try {
+          session.assert(guard);
+        } catch {
+          throw new AccountMoved();
+        }
+        if (!session.isUnlocked()) throw new Stop("locked");
+      };
+      check();
+      return { ok: true, value: await fn(check) };
+    } catch (error) {
+      if (error instanceof Stop) {
+        return error.pausedUntil !== undefined
+          ? { ok: false, code: error.code, pausedUntil: error.pausedUntil }
+          : { ok: false, code: error.code };
+      }
+      if (error instanceof AccountMoved) return { ok: false, code: "account-changed" };
+      return { ok: false, code: "internal" };
+    }
+  }
+
+  async function checkPaused(): Promise<void> {
+    const meta = await store.getSyncMeta();
+    if (meta !== null && meta.pausedUntil !== null && meta.pausedUntil > now()) {
+      throw new Stop("rate-limited", meta.pausedUntil);
+    }
+  }
+
+  async function stopRateLimited(refusal: Extract<Refusal, { code: "rate_limited" }>): Promise<never> {
+    const pausedUntil = now() + refusal.retry_after * 1000;
+    await store.putSyncMeta({ pausedUntil } satisfies SyncMeta);
+    throw new Stop("rate-limited", pausedUntil);
+  }
+
+  async function markVaultGone(vaultId: string): Promise<void> {
+    const vaults = await store.listVaults();
+    const known = vaults.find((one) => one.id === vaultId);
+    if (known !== undefined) await store.putVaults([{ ...known, goneOnServer: true }]);
+  }
+
+  /** The cycle-stopping refusals, mapped to codes. The refusals with their own handling never reach this. */
+  async function stopForRefusal(refusal: Refusal, vaultId?: string): Promise<never> {
+    switch (refusal.code) {
+      case "network": throw new Stop("network");
+      case "unauthorized": throw new Stop("unauthorized");
+      case "forbidden": throw new Stop("forbidden");
+      case "bad_response": throw new Stop("bad-response");
+      case "server_error": throw new Stop("server-error");
+      case "vault_not_found":
+        if (vaultId !== undefined) await markVaultGone(vaultId);
+        throw new Stop("vault-gone");
+      case "rate_limited":
+        await stopRateLimited(refusal);
+        throw new Stop("rate-limited"); // stopRateLimited always throws
+      default: throw new Stop("internal");
+    }
+  }
+
+  async function requireVault(vaultId: string): Promise<StoredVault> {
+    const vaults = await store.listVaults();
+    const vault = vaults.find((one) => one.id === vaultId);
+    if (vault === undefined) throw new Stop("not-found");
+    return vault;
+  }
+
+  async function writeDecision(vaultId: string, decision: Decision): Promise<void> {
+    const change: VaultCommit = { vaultId };
+    if (decision.records.length > 0) change.items = decision.records;
+    if (decision.removedIds.length > 0) change.removedItems = decision.removedIds;
+    if (decision.trash.length > 0) change.trash = decision.trash;
+    await store.commit(change);
+  }
+
+  /** Take the remote version as the base and the server state, with B3's count and digest. */
+  function takeRemote(record: StoredItem, remote: ItemDto, digest: string, count: number): void {
+    record.base = { blob: copyBytes(remote.blob ?? new Uint8Array()), dekWrapped: remote.dek_wrapped ?? "" };
+    record.server = remoteMeta(remote);
+    record.aside = null;
+    if (record.highestCount === null || count > record.highestCount) {
+      record.highestCount = count;
+      record.highestCountDigest = digest;
+    }
+  }
+
+  /**
+   * The conflict copy of B4 and of a create that got a 409: the server's
+   * version keeps the item, the local version becomes a copy with a new id.
+   * When no copy can be named, the pending stays with neverPush and the mark
+   * not-synced, and `take` still runs.
+   */
+  async function makeConflictCopy(vaultId: string, record: StoredItem, pendingText: string, take: () => void): Promise<{ copyId: string | null; copyRecord: StoredItem | null }> {
+    const livePaths = await pathsOf(vaultId);
+    const copy = makeConflictCopyText(pendingText, record.id, now(), livePaths);
+    if (copy === null) {
+      // The copy cannot be named; the text is not lost either.
+      if (record.pending !== null) record.pending = { ...record.pending, neverPush: true };
+      addMark(record, "not-synced");
+      take();
+      return { copyId: null, copyRecord: null };
+    }
+    record.pending = null;
+    take();
+    const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const copyRecord = freshRecord(vaultId, newId());
+    copyRecord.pending = {
+      blob: sealed.blob,
+      dekWrapped: sealed.dekWrapped,
+      count: 1,
+      pushAtRevision: 0,
+      createdAt: now(),
+      copyOf: record.id,
+      neverPush: false,
+    };
+    return { copyId: copyRecord.id, copyRecord };
+  }
+
+  /**
+   * A. R is a tombstone. A1 records it; A2 keeps a pending edit (it is never
+   * dropped); A3 completes this device's own delete; A4 trashes the held
+   * version and keeps the counts.
+   */
+  async function applyTombstone(vaultId: string, record: StoredItem, remote: ItemDto): Promise<Decision> {
+    const decision = emptyDecision();
+    const meta = remoteMeta(remote);
+    decision.records.push(record);
+    decision.changed = true;
+
+    if (record.pending !== null) {
+      // A2: the edit is never dropped.
+      if (remote.revision >= 1) {
+        const opened = await crypto.open(record.pending.blob, record.pending.dekWrapped);
+        const text = decodeUtf8(opened.plaintext);
+        const count = Math.max(record.highestCount ?? 0, record.pending.count) + 1;
+        const withCount = setSaveCountLine(text, count);
+        if (withCount === null) throw new Stop("internal");
+        const sealed = await sealNoteText(withCount);
+        record.pending = {
+          blob: sealed.blob,
+          dekWrapped: sealed.dekWrapped,
+          count,
+          pushAtRevision: remote.revision,
+          createdAt: now(),
+          copyOf: record.pending.copyOf,
+          neverPush: record.pending.neverPush,
+        };
+      } else {
+        record.pending = { ...record.pending, neverPush: true };
+      }
+      addMark(record, "edited-after-delete");
+      record.pendingDelete = null;
+      record.server = meta;
+      record.aside = null;
+      return decision;
+    }
+    if (record.pendingDelete !== null) {
+      // A3: the server did what this device asked.
+      if (record.base !== null) {
+        decision.trash.push(await trashEntryOf(vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
+        record.base = null;
+      }
+      record.pendingDelete = null;
+      record.server = meta;
+      record.aside = null;
+      return decision;
+    }
+    if (record.base === null || record.server === null || record.server.deleted) {
+      // A1: record the tombstone, nothing else.
+      record.server = meta;
+      record.aside = null;
+      return decision;
+    }
+    // A4: the base goes to the trash; the counts stay.
+    decision.trash.push(await trashEntryOf(vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
+    record.base = null;
+    record.aside = null;
+    record.server = meta;
+    return decision;
+  }
+
+  /**
+   * C. A refused version. C0 ignores it on a deleted note; C1 answers it once
+   * with this device's version at the next count; C2 keeps it aside.
+   */
+  async function refuseRemote(record: StoredItem, remote: ItemDto, digest: string): Promise<Decision> {
+    const decision = emptyDecision();
+    decision.refused = 1;
+    if (record.server !== null && record.server.deleted) {
+      // C0: the version is ignored; the trash copy stays in the trash.
+      addMark(record, "refused-version");
+      decision.records.push(record);
+      decision.changed = true;
+      return decision;
+    }
+    if (record.pending !== null || record.base !== null) {
+      // C1
+      if (record.answered.includes(digest)) {
+        return decision; // nothing new: the mark stays
+      }
+      record.answered.push(digest);
+      while (record.answered.length > MAX_ANSWERED) record.answered.shift();
+      addMark(record, "refused-version");
+      if (remote.revision >= 1) {
+        const source = record.pending ?? record.base!;
+        const opened = await crypto.open(source.blob, source.dekWrapped);
+        const text = decodeUtf8(opened.plaintext);
+        const count = Math.max(record.highestCount ?? 0, record.pending?.count ?? 0) + 1;
+        const withCount = setSaveCountLine(text, count);
+        if (withCount === null) throw new Stop("internal");
+        const sealed = await sealNoteText(withCount);
+        record.pending = {
+          blob: sealed.blob,
+          dekWrapped: sealed.dekWrapped,
+          count,
+          pushAtRevision: remote.revision,
+          createdAt: now(),
+          copyOf: record.pending?.copyOf ?? null,
+          neverPush: record.pending?.neverPush ?? false,
+        };
+      }
+      decision.records.push(record);
+      decision.changed = true;
+      return decision;
+    }
+    // C2: kept aside.
+    record.aside = {
+      blob: copyBytes(remote.blob ?? new Uint8Array()),
+      dekWrapped: remote.dek_wrapped ?? "",
+      digest,
+      revision: remote.revision,
+      seq: remote.seq,
+    };
+    record.server = remoteMeta(remote);
+    addMark(record, "refused-aside");
+    decision.records.push(record);
+    decision.changed = true;
+    return decision;
+  }
+
+  /**
+   * B. R is a live item. B0 skips a revision this device has already synced;
+   * B1 checks the version; B3 adopts it; B4 merges against a pending; B5
+   * drops this device's delete.
+   */
+  async function applyLive(vaultId: string, record: StoredItem, remote: ItemDto, report: Report): Promise<Decision> {
+    const decision = emptyDecision();
+    const remoteBlob = remote.blob ?? new Uint8Array();
+    const remoteDek = remote.dek_wrapped ?? "";
+    const digest = await sha256hex(remoteBlob);
+
+    // B0: not a change.
+    if (record.base !== null && record.server !== null && !record.server.deleted && remote.revision <= record.server.revision) {
+      return decision;
+    }
+
+    // B1: the checks, in order.
+    let opened: Awaited<ReturnType<VaultCrypto["open"]>>;
+    try {
+      opened = await crypto.open(remoteBlob, remoteDek);
+    } catch {
+      return refuseRemote(record, remote, digest);
+    }
+    if (opened.meta.v !== 1 || opened.meta.mime !== "text/markdown" || opened.meta.kind !== "text") {
+      return refuseRemote(record, remote, digest);
+    }
+    let text: string;
+    try {
+      text = decodeUtf8(opened.plaintext);
+    } catch {
+      return refuseRemote(record, remote, digest);
+    }
+    const read = readNote(opened.plaintext, remote.id);
+    if (!read.ok || read.saveCount === null || !read.saveCount.ok) {
+      return refuseRemote(record, remote, digest);
+    }
+    const count = read.saveCount.value;
+    if (record.highestCount !== null) {
+      if (count < record.highestCount) return refuseRemote(record, remote, digest);
+      if (count === record.highestCount && digest !== record.highestCountDigest) return refuseRemote(record, remote, digest);
+    }
+    const holdsLive = record.base !== null && record.server !== null && !record.server.deleted;
+    if (record.highestCount !== null && !holdsLive && count <= record.highestCount) {
+      // A replay for an item this device does not hold: a real restore brings the next count.
+      return refuseRemote(record, remote, digest);
+    }
+
+    decision.records.push(record);
+    decision.changed = true;
+
+    // B5: a delete that meets a changed version does not delete.
+    if (record.pendingDelete !== null) record.pendingDelete = null;
+
+    if (record.pending !== null) {
+      // B4
+      const pendingOpen = await crypto.open(record.pending.blob, record.pending.dekWrapped);
+      if (bytesEqual(pendingOpen.plaintext, opened.plaintext)) {
+        // B4.1: this version is already on the server (an answer was lost).
+        record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
+        record.server = remoteMeta(remote);
+        record.highestCount = record.pending.count;
+        record.highestCountDigest = digest;
+        record.pending = null;
+        return decision;
+      }
+      const pendingText = decodeUtf8(pendingOpen.plaintext);
+      if (record.base === null) {
+        // No base version to merge with: the server's version keeps the item.
+        const made = await makeConflictCopy(vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
+        if (made.copyRecord !== null) decision.records.push(made.copyRecord);
+        decision.copyId = made.copyId;
+        if (made.copyId !== null) report.conflictCopies += 1;
+        return decision;
+      }
+      const baseOpen = await crypto.open(record.base.blob, record.base.dekWrapped);
+      const baseText = decodeUtf8(baseOpen.plaintext);
+      const outcome = mergeNoteText(baseText, pendingText, text);
+      if (outcome.ok && outcome.kind === "theirs") {
+        takeRemote(record, remote, digest, count);
+        record.pending = null;
+        return decision;
+      }
+      if (outcome.ok && outcome.kind === "ours") {
+        takeRemote(record, remote, digest, count);
+        record.pending = { ...record.pending, pushAtRevision: remote.revision };
+        return decision;
+      }
+      if (outcome.ok && outcome.kind === "merged") {
+        const sealed = await sealNoteText(outcome.text);
+        record.pending = {
+          blob: sealed.blob,
+          dekWrapped: sealed.dekWrapped,
+          count: outcome.saveCount,
+          pushAtRevision: remote.revision,
+          createdAt: now(),
+          copyOf: record.pending.copyOf,
+          neverPush: record.pending.neverPush,
+        };
+        takeRemote(record, remote, digest, count);
+        report.merged += 1;
+        return decision;
+      }
+      // A conflict, too complex or internal: the server's version keeps the item.
+      const made = await makeConflictCopy(vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
+      if (made.copyRecord !== null) decision.records.push(made.copyRecord);
+      decision.copyId = made.copyId;
+      if (made.copyId !== null) report.conflictCopies += 1;
+      return decision;
+    }
+
+    // B3
+    if (record.highestCount !== null && count === record.highestCount && digest === record.highestCountDigest) {
+      // The same version, handed back: only the server state moves.
+      record.server = remoteMeta(remote);
+      return decision;
+    }
+    takeRemote(record, remote, digest, count);
+    return decision;
+  }
+
+  /** One decision for a version that comes from the server (a pull item, or the current of a 409). */
+  async function applyRemote(vaultId: string, stored: StoredItem | null, remote: ItemDto, report: Report): Promise<Decision> {
+    const record = stored === null ? freshRecord(vaultId, remote.id) : stored;
+    if (remote.deleted) return applyTombstone(vaultId, record, remote);
+    return applyLive(vaultId, record, remote, report);
+  }
+
+  // --- 4.1: the pull half ----------------------------------------------------
+
+  async function pullHalf(vaultId: string, check: Check, report: Report): Promise<void> {
+    const vault = await requireVault(vaultId);
+    let since = vault.cursor;
+    for (;;) {
+      check();
+      const page = await transport.pull(vaultId, since, PULL_PAGE);
+      if (!page.ok) {
+        await stopForRefusal(page.refusal, vaultId);
+        throw new Stop("internal"); // stopForRefusal never returns
+      }
+      check();
+      const records: StoredItem[] = [];
+      const removedIds: string[] = [];
+      const trash: TrashEntry[] = [];
+      for (const remote of page.value.items) {
+        const stored = await store.getItem(vaultId, remote.id);
+        const decision = await applyRemote(vaultId, stored, remote, report);
+        if (decision.changed) report.pulled += 1;
+        report.refused += decision.refused;
+        records.push(...decision.records);
+        removedIds.push(...decision.removedIds);
+        trash.push(...decision.trash);
+      }
+      const change: VaultCommit = { vaultId, cursor: page.value.cursor };
+      if (records.length > 0) change.items = records;
+      if (removedIds.length > 0) change.removedItems = removedIds;
+      if (trash.length > 0) change.trash = trash;
+      await store.commit(change);
+      check();
+      since = page.value.cursor;
+      if (!page.value.has_more) return;
+    }
+  }
+
+  // --- 4.4 and 4.5: the push half ---------------------------------------------
+
+  interface PushContext {
+    noMoreCreates: boolean;
+  }
+
+  /**
+   * 4.4's create-409: a copy of itself stops; an equal item is adopted;
+   * otherwise the local text becomes a conflict copy, made once.
+   */
+  async function createConflict409(
+    vaultId: string,
+    record: StoredItem,
+    current: { kind: "item"; item: ItemDto } | null,
+    report: Report,
+  ): Promise<{ copyIds: string[] }> {
+    const pending = record.pending;
+    if (pending === null) throw new Stop("internal");
+    if (pending.copyOf !== null) {
+      // The create of a conflict copy got a 409: the client stops.
+      record.pending = { ...pending, neverPush: true };
+      addMark(record, "conflict-copy-not-pushed");
+      await store.commit({ vaultId, items: [record] });
+      return { copyIds: [] };
+    }
+    let pendingText: string | null = null;
+    if (current !== null && !current.item.deleted && current.item.blob !== null && current.item.dek_wrapped !== null) {
+      const currentOpen = await crypto.open(current.item.blob, current.item.dek_wrapped);
+      const pendingOpen = await crypto.open(pending.blob, pending.dekWrapped);
+      pendingText = decodeUtf8(pendingOpen.plaintext);
+      if (bytesEqual(currentOpen.plaintext, pendingOpen.plaintext)) {
+        // The push went through and the answer was lost: adopt the item.
+        record.base = { blob: copyBytes(current.item.blob), dekWrapped: current.item.dek_wrapped };
+        record.server = remoteMeta(current.item);
+        record.highestCount = pending.count;
+        record.highestCountDigest = await sha256hex(current.item.blob);
+        record.pending = null;
+        await store.commit({ vaultId, items: [record] });
+        return { copyIds: [] };
+      }
+    }
+    if (pendingText === null) {
+      const pendingOpen = await crypto.open(pending.blob, pending.dekWrapped);
+      pendingText = decodeUtf8(pendingOpen.plaintext);
+    }
+    // The same local state was restored twice, or another device holds that id.
+    const currentLive = current !== null && !current.item.deleted && current.item.blob !== null && current.item.dek_wrapped !== null;
+    const currentCount = currentLive ? await countOfContainer(current.item.blob as Uint8Array, current.item.dek_wrapped as string) : 0;
+    const digest = current !== null && current.item.blob !== null ? await sha256hex(current.item.blob) : "";
+    let removed = false;
+    const take = () => {
+      if (current === null) {
+        removed = true; // the record's text lives on in the copy
+        return;
+      }
+      if (current.item.deleted) {
+        record.server = remoteMeta(current.item);
+        return;
+      }
+      if (currentLive) takeRemote(record, current.item, digest, currentCount);
+      else record.server = remoteMeta(current.item);
+    };
+    const made = await makeConflictCopy(vaultId, record, pendingText, take);
+    const change: VaultCommit = { vaultId };
+    if (made.copyRecord !== null) {
+      change.items = [made.copyRecord];
+      if (removed) change.removedItems = [record.id];
+      else change.items.push(record);
+      report.conflictCopies += 1;
+    } else {
+      // No copy could be named: the pending stays (neverPush), so the record stays.
+      change.items = [record];
+    }
+    await store.commit(change);
+    return { copyIds: made.copyId !== null ? [made.copyId] : [] };
+  }
+
+  /** 4.4: push one item's pending version, with at most three attempts. */
+  async function pushPendingVersion(
+    vaultId: string,
+    record: StoredItem,
+    report: Report,
+    ctx: PushContext,
+    check: Check,
+  ): Promise<string[]> {
+    const copyIds: string[] = [];
+    for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
+      check();
+      const pending = record.pending;
+      if (pending === null || pending.neverPush) return copyIds;
+      if (ctx.noMoreCreates && pending.pushAtRevision === 0) return copyIds;
+      const result = await transport.putItem(vaultId, record.id, {
+        container: pending.blob,
+        dek_wrapped: pending.dekWrapped,
+        expected_revision: pending.pushAtRevision,
+      });
+      check();
+      if (result.ok) {
+        // Success: the pending becomes the base.
+        record.base = { blob: copyBytes(pending.blob), dekWrapped: pending.dekWrapped };
+        record.highestCount = pending.count;
+        record.highestCountDigest = await sha256hex(pending.blob);
+        record.server = metaOf(result.value.meta);
+        record.pending = null;
+        record.updatedAt = now();
+        await store.commit({ vaultId, items: [record] });
+        report.pushed += 1;
+        return copyIds;
+      }
+      const refusal = result.refusal;
+      if (refusal.code === "revision_conflict") {
+        let current: { kind: "item"; item: ItemDto } | null = refusal.current !== null && refusal.current.kind === "item" ? refusal.current : null;
+        if (refusal.current !== null && refusal.current.kind === "meta") {
+          // The server could add only the metadata: fetch the item first.
+          const fetched = await transport.getItem(vaultId, record.id);
+          check();
+          if (!fetched.ok) {
+            if (fetched.refusal.code === "item_not_found") current = null;
+            else {
+              await stopForRefusal(fetched.refusal, vaultId);
+              return copyIds; // stopForRefusal never returns
+            }
+          } else {
+            current = { kind: "item", item: fetched.value };
+          }
+        }
+        if (current === null) {
+          if (pending.pushAtRevision >= 1) {
+            // The server lost the item: the same container is sent once more as a create.
+            record.pending = { ...pending, pushAtRevision: 0 };
+            await store.commit({ vaultId, items: [record] });
+            continue;
+          }
+          const made = await createConflict409(vaultId, record, null, report);
+          copyIds.push(...made.copyIds);
+          return copyIds;
+        }
+        if (current.item.deleted) {
+          // A tombstone: A2, then the push is tried again.
+          const decision = await applyTombstone(vaultId, record, current.item);
+          report.refused += decision.refused;
+          await writeDecision(vaultId, decision);
+          continue;
+        }
+        if (pending.pushAtRevision === 0) {
+          const made = await createConflict409(vaultId, record, current, report);
+          copyIds.push(...made.copyIds);
+          return copyIds;
+        }
+        // A live item: applyRemote decides.
+        const decision = await applyRemote(vaultId, record, current.item, report);
+        report.refused += decision.refused;
+        await writeDecision(vaultId, decision);
+        if (decision.copyId !== null) {
+          copyIds.push(decision.copyId);
+          return copyIds; // the copy is made and this item is done
+        }
+        if (decision.records[0] !== undefined && decision.records[0].pending !== null) {
+          continue; // ours, merged or a re-saved answer: the push is tried again
+        }
+        return copyIds; // adopted: done
+      }
+      if (refusal.code === "item_limit_reached") {
+        addMark(record, "vault-full");
+        await store.commit({ vaultId, items: [record] });
+        ctx.noMoreCreates = true;
+        return copyIds;
+      }
+      if (refusal.code === "storage_limit") {
+        addMark(record, "storage-limit");
+        await store.commit({ vaultId, items: [record] });
+        throw new Stop("storage-limit");
+      }
+      if (refusal.code === "item_too_large") {
+        addMark(record, "storage-limit");
+        await store.commit({ vaultId, items: [record] });
+        return copyIds;
+      }
+      if (refusal.code === "rate_limited") await stopRateLimited(refusal);
+      await stopForRefusal(refusal, vaultId);
+    }
+    return copyIds;
+  }
+
+  /** 4.5: push one item's pending delete. */
+  async function pushPendingDelete(
+    vaultId: string,
+    record: StoredItem,
+    report: Report,
+    check: Check,
+  ): Promise<void> {
+    const atRevision = record.pendingDelete?.atRevision ?? 0;
+    const trashBase = async (tombstoneRevision: number | null): Promise<TrashEntry[]> => {
+      if (record.base === null) return [];
+      return [await trashEntryOf(vaultId, record.id, record.base.blob, record.base.dekWrapped, tombstoneRevision, record.highestCount ?? 0)];
+    };
+    if (atRevision === 0) {
+      // Never pushed: the base goes to the trash, the item is removed.
+      const trash = await trashBase(null);
+      const change: VaultCommit = { vaultId, removedItems: [record.id] };
+      if (trash.length > 0) change.trash = trash;
+      await store.commit(change);
+      report.pushed += 1;
+      return;
+    }
+    check();
+    const result = await transport.deleteItem(vaultId, record.id, atRevision);
+    check();
+    if (result.ok) {
+      const meta = metaOf(result.value);
+      const trash = await trashBase(meta.revision);
+      record.base = null;
+      record.server = meta;
+      record.pendingDelete = null;
+      record.updatedAt = now();
+      const change: VaultCommit = { vaultId, items: [record] };
+      if (trash.length > 0) change.trash = trash;
+      await store.commit(change);
+      report.pushed += 1;
+      return;
+    }
+    const refusal = result.refusal;
+    if (refusal.code === "revision_conflict") {
+      let current: { kind: "item"; item: ItemDto } | null = refusal.current !== null && refusal.current.kind === "item" ? refusal.current : null;
+      if (refusal.current !== null && refusal.current.kind === "meta") {
+        const fetched = await transport.getItem(vaultId, record.id);
+        check();
+        if (!fetched.ok) {
+          await stopForRefusal(fetched.refusal, vaultId);
+          return; // stopForRefusal never returns
+        }
+        current = { kind: "item", item: fetched.value };
+      }
+      if (current !== null && current.item.deleted) {
+        // As success: the server already holds the tombstone this device asked for.
+        const meta = remoteMeta(current.item);
+        const trash = await trashBase(meta.revision);
+        record.base = null;
+        record.server = meta;
+        record.pendingDelete = null;
+        record.updatedAt = now();
+        const change: VaultCommit = { vaultId, items: [record] };
+        if (trash.length > 0) change.trash = trash;
+        await store.commit(change);
+        report.pushed += 1;
+        return;
+      }
+      // A live item: the delete is dropped and the changed version is taken.
+      record.pendingDelete = null;
+      await store.commit({ vaultId, items: [record] });
+      if (current !== null) {
+        const decision = await applyRemote(vaultId, record, current.item, report);
+        report.refused += decision.refused;
+        await writeDecision(vaultId, decision);
+      }
+      return;
+    }
+    if (refusal.code === "item_not_found") {
+      // The server has no row: as for r = 0.
+      const trash = await trashBase(null);
+      const change: VaultCommit = { vaultId, removedItems: [record.id] };
+      if (trash.length > 0) change.trash = trash;
+      await store.commit(change);
+      report.pushed += 1;
+      return;
+    }
+    if (refusal.code === "rate_limited") await stopRateLimited(refusal);
+    await stopForRefusal(refusal, vaultId);
+  }
+
+  async function pushHalf(vaultId: string, check: Check, report: Report): Promise<void> {
+    await requireVault(vaultId);
+    const items = await store.listItems(vaultId);
+    const ctx: PushContext = { noMoreCreates: false };
+    const queue: string[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+      const work = (item.pending !== null && !item.pending.neverPush) || item.pendingDelete !== null;
+      if (work && !seen.has(item.id)) {
+        seen.add(item.id);
+        queue.push(item.id);
+      }
+    }
+    while (queue.length > 0) {
+      const id = queue.shift() as string;
+      const record = await store.getItem(vaultId, id);
+      if (record === null) continue;
+      if (record.pending !== null && !record.pending.neverPush) {
+        const copyIds = await pushPendingVersion(vaultId, record, report, ctx, check);
+        for (const copyId of copyIds) {
+          if (!seen.has(copyId)) {
+            seen.add(copyId);
+            queue.push(copyId);
+          }
+        }
+      } else if (record.pendingDelete !== null) {
+        await pushPendingDelete(vaultId, record, report, check);
+      }
+    }
+  }
+
+  async function purgeTrash(vaultId: string): Promise<void> {
+    const entries = await store.listTrash(vaultId);
+    const expired = entries.filter((entry) => entry.deletedAt + TRASH_KEEP_MS <= now()).map((entry) => entry.entryId);
+    if (expired.length > 0) await store.removeTrash(expired);
+  }
+
+  // --- 4.2: saving on this device ---------------------------------------------
+
+  type PreparedSave = { ok: true; text: string; path: string } | { ok: false; code: SyncCode };
+
+  /** The shared steps of createNote and saveNote: validate, check the paths, size before encrypting. */
+  async function prepareSave(vaultId: string, text: string, existing: StoredItem | null, id: string, check: Check): Promise<PreparedSave> {
+    const normalized = normalizeLineEnds(text);
+    const bytes = utf8Encode(normalized);
+    const read = readNote(bytes, id, {});
+    if (!read.ok || read.frontMatter === null || read.unreadable !== null) return { ok: false, code: "invalid-text" };
+    const pathValue = modelValue(read.frontMatter, "path");
+    if (pathValue === undefined || pathValue.kind !== "string" || !isValidPath(pathValue.value).valid) return { ok: false, code: "invalid-text" };
+    if (read.saveCount === null || !read.saveCount.ok) return { ok: false, code: "invalid-text" };
+    const candidate = pathValue.value;
+
+    // Path rules: another live note's path, and rule 7.
+    const live = await pathsOf(vaultId);
+    check();
+    let ownPath: string | null = null;
+    if (existing !== null) {
+      const current = currentContainer(existing);
+      if (current !== null) {
+        try {
+          const opened = await crypto.open(current.blob, current.dekWrapped);
+          ownPath = opened.meta.name;
+        } catch {
+          ownPath = null;
+        }
+      }
+    }
+    const taken = live.filter((one) => ownPath === null || !samePath(one, ownPath));
+    if (taken.some((one) => samePath(one, candidate))) return { ok: false, code: "path-taken" };
+    if (!pathMeetsRule7(candidate, prepareRule7Index(live))) return { ok: false, code: "path-rule7" };
+
+    // The size before encrypting (contract rule 5).
+    const metaJson = JSON.stringify({ v: 1, name: candidate, mime: "text/markdown", kind: "text" });
+    if (!textFitsContainer(utf8Encode(metaJson).byteLength, bytes.byteLength)) return { ok: false, code: "too-large" };
+
+    return { ok: true, text: normalized, path: candidate };
+  }
+
+  // --- 4.6: vaults -----------------------------------------------------------
+
+  async function sealVaultName(name: string, check: Check): Promise<{ body: { name: string | null; name_dek_wrapped: string | null }; stored: { blob: Uint8Array; dekWrapped: string } | null }> {
+    if (!isValidVaultName(name)) throw new Stop("invalid-name");
+    const sealed = await crypto.seal(utf8Encode(name), { v: 1, name: "vault", mime: "text/plain", kind: "text" });
+    check();
+    if (sealed.blob.byteLength > 4096) throw new Stop("too-large");
+    return {
+      body: { name: b64EncodeStandard(sealed.blob), name_dek_wrapped: sealed.dekWrapped },
+      stored: { blob: sealed.blob, dekWrapped: sealed.dekWrapped },
+    };
+  }
+
+  function nullNameBody(): { name: string | null; name_dek_wrapped: string | null } {
+    return { name: null, name_dek_wrapped: null };
+  }
+
+  // --- the public calls -------------------------------------------------------
+
+  return {
+    syncVaultList: () => run(async (check) => {
+      const answer = await transport.listVaults();
+      if (!answer.ok) {
+        await stopForRefusal(answer.refusal);
+        throw new Stop("internal"); // stopForRefusal never returns
+      }
+      check();
+      const local = await store.listVaults();
+      const byId = new Map(local.map((one) => [one.id, one]));
+      const seen = new Set<string>();
+      const upserts: StoredVault[] = [];
+      let added = 0;
+      for (const remote of answer.value.vaults) {
+        seen.add(remote.id);
+        const known = byId.get(remote.id);
+        const name = remote.name === null
+          ? null
+          : { blob: atobBytes(remote.name), dekWrapped: remote.name_dek_wrapped as string };
+        if (known === undefined) {
+          upserts.push({ id: remote.id, name, cursor: 0, goneOnServer: false, createdAt: now(), updatedAt: now() });
+          added += 1;
+        } else {
+          upserts.push({ ...known, name, goneOnServer: false, updatedAt: now() });
+        }
+      }
+      let gone = 0;
+      for (const one of local) {
+        if (!seen.has(one.id)) {
+          upserts.push({ ...one, goneOnServer: true });
+          gone += 1;
+        }
+      }
+      await store.putVaults(upserts);
+      return { added, gone };
+    }),
+
+    createVault: (name) => run(async (check) => {
+      let body = nullNameBody();
+      let storedName: { blob: Uint8Array; dekWrapped: string } | null = null;
+      if (name !== null) {
+        const sealedName = await sealVaultName(name, check);
+        body = sealedName.body;
+        storedName = sealedName.stored;
+      }
+      const answer = await transport.createVault(body);
+      if (!answer.ok) {
+        if (answer.refusal.code === "vault_limit_reached") throw new Stop("vault-full");
+        if (answer.refusal.code === "name_too_large") throw new Stop("too-large");
+        if (answer.refusal.code === "rate_limited") await stopRateLimited(answer.refusal);
+        await stopForRefusal(answer.refusal);
+        throw new Stop("internal"); // stopForRefusal never returns
+      }
+      check();
+      const remote = answer.value;
+      const record: StoredVault = {
+        id: remote.id,
+        name: storedName,
+        cursor: remote.cursor,
+        goneOnServer: false,
+        createdAt: now(),
+        updatedAt: now(),
+      };
+      await store.putVaults([record]);
+      return record;
+    }),
+
+    renameVault: (vaultId, name) => run(async (check) => {
+      let body = nullNameBody();
+      let storedName: { blob: Uint8Array; dekWrapped: string } | null = null;
+      if (name !== null) {
+        const sealedName = await sealVaultName(name, check);
+        body = sealedName.body;
+        storedName = sealedName.stored;
+      }
+      const answer = await transport.renameVault(vaultId, body);
+      if (!answer.ok) {
+        if (answer.refusal.code === "vault_not_found") {
+          await markVaultGone(vaultId);
+          throw new Stop("vault-gone");
+        }
+        if (answer.refusal.code === "name_too_large") throw new Stop("too-large");
+        if (answer.refusal.code === "rate_limited") await stopRateLimited(answer.refusal);
+        await stopForRefusal(answer.refusal);
+        throw new Stop("internal"); // stopForRefusal never returns
+      }
+      check();
+      const remote = answer.value;
+      const local = await store.listVaults();
+      const known = local.find((one) => one.id === vaultId);
+      const record: StoredVault = known !== undefined
+        ? { ...known, name: storedName, goneOnServer: false, updatedAt: now() }
+        : { id: remote.id, name: storedName, cursor: remote.cursor, goneOnServer: false, createdAt: now(), updatedAt: now() };
+      await store.putVaults([record]);
+      return record;
+    }),
+
+    deleteVault: (vaultId) => run(async (check) => {
+      const answer = await transport.deleteVault(vaultId);
+      if (answer.ok) {
+        await store.removeVault(vaultId);
+        return null;
+      }
+      check();
+      if (answer.refusal.code === "vault_not_found") {
+        await markVaultGone(vaultId);
+        await store.removeVault(vaultId);
+        return null;
+      }
+      if (answer.refusal.code === "rate_limited") await stopRateLimited(answer.refusal);
+      await stopForRefusal(answer.refusal);
+      return null; // stopForRefusal never returns
+    }),
+
+    syncVault: (vaultId) => run(async (check) => {
+      await checkPaused();
+      const report = blankReport();
+      await requireVault(vaultId);
+      await purgeTrash(vaultId);
+      await pullHalf(vaultId, check, report);
+      await pushHalf(vaultId, check, report);
+      return { ...report, code: "ok" as SyncCode, pausedUntil: null };
+    }),
+
+    pullVault: (vaultId) => run(async (check) => {
+      await checkPaused();
+      const report = blankReport();
+      await pullHalf(vaultId, check, report);
+      return { ...report, code: "ok" as SyncCode, pushed: 0, pausedUntil: null };
+    }),
+
+    pushVault: (vaultId) => run(async (check) => {
+      await checkPaused();
+      const report = blankReport();
+      await pushHalf(vaultId, check, report);
+      return { ...report, code: "ok" as SyncCode, pulled: 0, pausedUntil: null };
+    }),
+
+    createNote: (vaultId, text) => run(async (check) => {
+      await requireVault(vaultId);
+      const id = newId();
+      const prepared = await prepareSave(vaultId, text, null, id, check);
+      if (!prepared.ok) throw new Stop(prepared.code);
+      const withCount = setSaveCountLine(prepared.text, 1);
+      if (withCount === null) throw new Stop("invalid-text");
+      const sealed = await sealNoteText(withCount);
+      check();
+      const record = freshRecord(vaultId, id);
+      record.pending = {
+        blob: sealed.blob,
+        dekWrapped: sealed.dekWrapped,
+        count: 1,
+        pushAtRevision: 0,
+        createdAt: now(),
+        copyOf: null,
+        neverPush: false,
+      };
+      await store.commit({ vaultId, items: [record] });
+      return { id };
+    }),
+
+    saveNote: (vaultId, id, text) => run(async (check) => {
+      await requireVault(vaultId);
+      const existing = await store.getItem(vaultId, id);
+      if (existing === null) throw new Stop("not-found");
+      const prepared = await prepareSave(vaultId, text, existing, id, check);
+      if (!prepared.ok) throw new Stop(prepared.code);
+      const count = Math.max(existing.highestCount ?? 0, existing.pending?.count ?? 0) + 1;
+      const withCount = setSaveCountLine(prepared.text, count);
+      if (withCount === null) throw new Stop("invalid-text");
+      const sealed = await sealNoteText(withCount);
+      check();
+      const pending: StoredPending = {
+        blob: sealed.blob,
+        dekWrapped: sealed.dekWrapped,
+        count,
+        pushAtRevision: existing.pending?.pushAtRevision ?? existing.server?.revision ?? 0,
+        createdAt: now(),
+        copyOf: existing.pending?.copyOf ?? null,
+        neverPush: existing.pending?.neverPush ?? false,
+      };
+      // A save by the user clears the item's marks.
+      await store.commit({
+        vaultId,
+        items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
+      });
+      return null;
+    }),
+
+    deleteNote: (vaultId, id) => run(async (check) => {
+      await requireVault(vaultId);
+      const existing = await store.getItem(vaultId, id);
+      if (existing === null) throw new Stop("not-found");
+      if (existing.pending !== null && existing.server === null) {
+        // A note that was never pushed: the container goes to the trash.
+        const entry = await trashEntryOf(vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
+        await store.commit({ vaultId, removedItems: [id], trash: [entry] });
+        return null;
+      }
+      check();
+      if (existing.server !== null && existing.server.deleted) {
+        return null; // already a tombstone here
+      }
+      await store.commit({
+        vaultId,
+        items: [{ ...existing, pending: null, pendingDelete: { atRevision: existing.server?.revision ?? 0 }, updatedAt: now() }],
+      });
+      return null;
+    }),
+
+    restoreFromTrash: (vaultId, entryId) => run(async (check) => {
+      await requireVault(vaultId);
+      const entries = await store.listTrash(vaultId);
+      const entry = entries.find((one) => one.entryId === entryId);
+      if (entry === undefined) throw new Stop("not-found");
+      const opened = await crypto.open(entry.blob, entry.dekWrapped);
+      check();
+      const text = decodeUtf8(opened.plaintext);
+      const existing = await store.getItem(vaultId, entry.itemId);
+      const count = Math.max(entry.count, existing?.highestCount ?? 0) + 1;
+      const withCount = setSaveCountLine(text, count);
+      if (withCount === null) throw new Stop("internal");
+      const sealed = await sealNoteText(withCount);
+      check();
+      const record: StoredItem = existing ?? freshRecord(vaultId, entry.itemId);
+      record.pending = {
+        blob: sealed.blob,
+        dekWrapped: sealed.dekWrapped,
+        count,
+        pushAtRevision: entry.tombstoneRevision ?? 0,
+        createdAt: now(),
+        copyOf: null,
+        neverPush: false,
+      };
+      record.updatedAt = now();
+      await store.commit({ vaultId, items: [record], removedTrash: [entryId] });
+      return null;
+    }),
+  };
+}
+
+function atobBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function b64EncodeStandard(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}

@@ -20,5 +20,6 @@ export * from "./note-text.ts";
 export * from "./transport.ts";
 export * from "./api-types.ts";
 export * from "./transport-http.ts";
+export * from "./sync.ts";
 export { scanBody } from "./text-scan.ts";
 export type { BodyScan, BacktickRun, Range as ScanRange } from "./text-scan.ts";
