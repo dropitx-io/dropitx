@@ -57,6 +57,7 @@ The text is Markdown with a YAML front matter block. The block starts at byte 0:
 path: projects/alpha/plan.md
 title: Alpha plan
 tags: [work, project/alpha]
+dx-save-count: 4
 owner: Dana
 estimate-days: 3
 ---
@@ -70,11 +71,11 @@ Status: #project/alpha #wip
 ```
 
 - **Encoding.** UTF-8 without a BOM, line ends LF. When a DropItX editor saves, it turns CRLF and a lone CR into LF. It changes nothing else in the text, and it never normalizes the Unicode form of the body.
-- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, or a key that appears twice, makes the front matter invalid (section 8).
+- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, a key that appears twice, or an anchor or alias (`&`, `*`) makes the front matter invalid (section 8). DropItX never writes an anchor: a small file with anchors can grow very large when it is read.
 - **Size.** The front matter block is at most 65,536 bytes.
-- **Reserved keys.** DropItX writes and reads three keys: `path`, `title` and `tags` (section 5 and section 6). Keys that start with `dx-` are reserved for later versions. Version 1 keeps them as they are and writes only one of them, `dx-conflict-copy-of` (section 9).
+- **Reserved keys.** DropItX writes and reads three keys: `path`, `title` and `tags` (section 5 and section 6). Keys that start with `dx-` belong to this format. Version 1 keeps every `dx-` key it finds and writes two of them: `dx-save-count` and `dx-conflict-copy-of` (section 9). Other `dx-` keys are free for later versions.
 - **User properties.** Every other key is a property the user set (section 6).
-- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML reads it back as that same string, and double-quoted otherwise.
+- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the `dx-` keys the note has, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML reads it back as that same string, and double-quoted otherwise.
 - **A new note** is never an empty container. A DropItX editor creates it with its front matter: the path, and nothing more until the user writes.
 
 ## 5. Path
@@ -170,18 +171,21 @@ A note with bad metadata is still the user's text. A DropItX client opens it, sh
 | `path` is missing, is not a string, or is not valid | The same as "No front matter". |
 | Two live items have the same path | Opens both and marks both. Links to that path are ambiguous. An export writes the item with the lower `seq` at the path and the other one with ` 2` before `.md` (section 10). |
 | `title` is missing or is not valid | The title is the last segment without `.md`. |
+| `dx-save-count` is missing or is not a whole number of 1 or more | The note opens. The next save through a DropItX editor writes the count again: the highest count the client has seen for the id, plus one, or 1 when it has seen none (section 9). |
 | A tag is not valid | That tag is left out of the index. The text is not changed. |
 
 ## 9. Versions, deletes and conflict copies
 
 **Versions.** Every save is a new version: a new data key, a new container, and one push with `expected_revision` set to the revision the save started from (API.md). The server answers with the new revision, or with 409 `revision_conflict` and the item as it is now.
 
+**The save count.** `dx-save-count` is a whole number in the front matter. The first save of a new note writes 1, and every later save adds one. So the count never goes down for one item, and a client can tell an old version from a new one without trusting the server. A client remembers, for each id, the highest count among the versions it has synced: the ones it pulled from the server and the ones it pushed and the server accepted. An incoming version with a lower count is refused. The client keeps what it has and marks the note. In a merge, the merged text gets the higher of the two counts, plus one.
+
 **Deletes.** A delete is a tombstone (API `DELETE` with `expected_revision`). Once the tombstone syncs, the text is gone on every device.
 
 **Conflicts.** Two devices can change one item from the same revision while at least one of them is offline. The device that finds the conflict (a 409 on a push, or a pulled change to an item it has edited itself) tries to merge the two texts line by line against the version both started from.
 
 - When they changed different lines, the merged text is one note, and the device pushes it.
-- When they changed the same line differently, or there is no base version to merge with, nothing is thrown away. **The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, and `dx-conflict-copy-of` set to the id of the item it was split from.
+- When they changed the same line differently, or there is no base version to merge with, nothing is thrown away. **The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, and `dx-conflict-copy-of` set to the id of the item it was split from. Its save count starts at 1.
 
 So every device ends with the same two notes, whichever device made the copy.
 
@@ -212,10 +216,10 @@ An export is a zip of Markdown files. It opens into the folder tree of the vault
 - An entry is a note when its path is valid by section 5 after two steps: each segment is put in NFC, and a name that ends in `.md` or `.markdown`, in any mix of cases, ends in `.md`. Every other entry is skipped and listed in the result of the import: images, names that start with a dot, and so on.
 - The entry's path is the note's path. A `path` in the file's front matter that differs is replaced. A file without front matter gets front matter with its `path` before its first line. Line ends become LF.
 - **An import never replaces a note.** When a live note already has that path and the same text, the file is skipped and listed as already there. When a live note has that path with a different text, the imported note gets the next free path: ` 2`, ` 3` and so on before `.md`.
-- A file whose container would be over the size limit (section 3), or whose text is not valid UTF-8, is skipped and listed.
-- An imported note gets a new id. Ids do not travel with an export.
+- A client decompresses each entry with a hard stop at the size limit of section 3, even when the zip says the entry is smaller. A file over that limit, or whose text is not valid UTF-8, is skipped and listed.
+- An imported note gets a new id, its `dx-save-count` becomes 1, and `dx-conflict-copy-of` is removed. Ids do not travel with an export.
 
-**Round trip.** An export that is imported into an empty vault gives the same paths and the same texts for every note that has valid front matter. A note without front matter comes back with its `path` added before its first line.
+**Round trip.** An export that is imported into an empty vault gives the same paths, the same bodies and the same user properties. Only the two `dx-` keys start again, and a note without front matter comes back with its `path` added before its first line.
 
 ## 11. Rules for every client
 
@@ -223,20 +227,21 @@ A DropItX client must:
 
 1. Create the id as section 2 says and keep it for the life of the item.
 2. Seal every saved version with a new data key and the meta of section 3.
-3. Compute the container size before it encrypts.
-4. Follow the path rules, and never create a path that equals the path of a live note after NFC and lower-casing.
-5. Open a note that breaks a rule and show what is wrong (section 8).
-6. Turn a conflict it cannot merge into a conflict copy (section 9).
-7. Resolve links as section 7 says, and keep an unresolved link as it is written.
-8. Show a conflict copy as one: by its name and by `dx-conflict-copy-of`.
-9. On import, apply the limits before it decompresses anything, and never replace a note.
+3. Raise `dx-save-count` by one on every save, and refuse an incoming version whose count is lower than one it has synced for that id (section 9).
+4. Compute the container size before it encrypts.
+5. Follow the path rules, and never create a path that equals the path of a live note after NFC and lower-casing.
+6. Open a note that breaks a rule and show what is wrong (section 8).
+7. Turn a conflict it cannot merge into a conflict copy (section 9).
+8. Resolve links as section 7 says, and keep an unresolved link as it is written.
+9. Show a conflict copy as one: by its name and by `dx-conflict-copy-of`.
+10. On import, apply the limits before it decompresses anything, decompress with a hard stop, and never replace a note.
 
 A DropItX client must never:
 
-10. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
-11. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked.
-12. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network.
-13. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. Text that a command prints because the user asked for that note is output, not a log.
+11. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
+12. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked.
+13. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network.
+14. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. Text that a command prints because the user asked for that note is output, not a log.
 
 ## 12. Changes to this document
 
