@@ -5,7 +5,8 @@
 // an answer must enter only the dialog instance that asked for it, and the
 // manager and the Copy link button must close their dialogs whenever the
 // signed-in uid changes, a sign-out included — the lock rule lives in the
-// dialogs, not here any more.
+// dialogs, not here any more. Round 4: every dialog is keyed on its own name
+// and the uid, and no two dialogs of one mount share a key.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -203,14 +204,34 @@ test("(a) the manager closes every dialog when the signed-in uid changes, a sign
   assert.doesNotMatch(text, /lastNonNullUid/, "the last-non-null ref has left the file");
 });
 
-test("(b) each dialog of the manager is keyed on the signed-in uid", () => {
-  const text = readFileSync(managerPath, "utf8");
-  for (const name of ["SetupDialog", "UnlockDialog", "RecoverDialog", "ChangePassphraseDialog", "NewRecoveryCodeDialog"]) {
+/** Each dialog element's key, as written between `key={` and the closing backtick brace: `{ name: body }`. */
+function dialogKeys(text, names) {
+  const keys = {};
+  for (const name of names) {
     const start = text.indexOf(`<${name}`);
     assert.ok(start >= 0, `${name} is rendered`);
     const end = text.indexOf("/>", start);
     assert.ok(end > start, `${name}'s JSX is bounded`);
-    assert.match(text.slice(start, end), /key=\{uid \?\? "signed-out"\}/, `${name} carries key={uid ?? "signed-out"}`);
+    const match = text.slice(start, end).match(/key=\{`([^`]*)`\}/);
+    assert.ok(match, `${name} carries a template-literal key`);
+    keys[name] = match[1];
+  }
+  return keys;
+}
+
+const MANAGER_KEYS = {
+  SetupDialog: "setup",
+  UnlockDialog: "unlock",
+  RecoverDialog: "recover",
+  ChangePassphraseDialog: "change",
+  NewRecoveryCodeDialog: "new-code",
+};
+const COPY_LINK_KEYS = { UnlockDialog: "unlock", RecoverDialog: "recover" };
+
+test("(b) each dialog of the manager is keyed on its own name and the signed-in uid", () => {
+  const keys = dialogKeys(readFileSync(managerPath, "utf8"), Object.keys(MANAGER_KEYS));
+  for (const [name, prefix] of Object.entries(MANAGER_KEYS)) {
+    assert.equal(keys[name], `${prefix}:\${uid ?? "signed-out"}`, `${name} carries key={\`${prefix}:\${uid ?? "signed-out"}\`}`);
   }
 });
 
@@ -243,14 +264,28 @@ test("(c) the Copy link button closes its dialogs when the signed-in uid changes
   assert.doesNotMatch(text, /lastNonNullUid/, "the last-non-null ref has left the file");
 });
 
-test("(d) each dialog of the Copy link button is keyed on the signed-in uid", () => {
-  const text = readFileSync(copyLinkPath, "utf8");
-  for (const name of ["UnlockDialog", "RecoverDialog"]) {
-    const start = text.indexOf(`<${name}`);
-    assert.ok(start >= 0, `${name} is rendered`);
-    const end = text.indexOf("/>", start);
-    assert.ok(end > start, `${name}'s JSX is bounded`);
-    assert.match(text.slice(start, end), /key=\{uid \?\? "signed-out"\}/, `${name} carries key={uid ?? "signed-out"}`);
+test("(d) each dialog of the Copy link button is keyed on its own name and the signed-in uid", () => {
+  const keys = dialogKeys(readFileSync(copyLinkPath, "utf8"), Object.keys(COPY_LINK_KEYS));
+  for (const [name, prefix] of Object.entries(COPY_LINK_KEYS)) {
+    assert.equal(keys[name], `${prefix}:\${uid ?? "signed-out"}`, `${name} carries key={\`${prefix}:\${uid ?? "signed-out"}\`}`);
+  }
+});
+
+// Measured 17 Dec on React 19.2.4: siblings that share a key are duplicated on
+// the parent's next re-render (a second copy mounts and the first stays in the
+// DOM), which doubled the open dialog in a real browser at c64bfb7.
+test("(f) no two dialogs of one mount share a key, and every key changes with the uid", () => {
+  const mounts = [
+    ["the manager", managerPath, MANAGER_KEYS],
+    ["the Copy link button", copyLinkPath, COPY_LINK_KEYS],
+  ];
+  for (const [label, path, table] of mounts) {
+    const keys = dialogKeys(readFileSync(path, "utf8"), Object.keys(table));
+    const bodies = Object.values(keys);
+    assert.equal(new Set(bodies).size, bodies.length, `${label}: every dialog has a key of its own`);
+    for (const body of bodies) {
+      assert.match(body, /\$\{uid \?\? "signed-out"\}/, `${label}: the key changes with the uid (${body})`);
+    }
   }
 });
 

@@ -81,8 +81,10 @@ export function useEncryptedCopy() {
 
   // Every change of the signed-in account closes the dialogs from outside, a
   // sign-out included: the layout effect closes before the browser paints,
-  // and each dialog is keyed on the uid, so React drops its state in the same
-  // commit as the change.
+  // and each dialog is keyed on its own name and the uid, so React drops its
+  // state in the same commit as the change. No two dialogs share a key: React
+  // mounts a second copy of a sibling whose key another sibling has (the
+  // same rule as the account-key manager).
   const lastUid = useRef(uid);
   useLayoutEffect(() => {
     if (lastUid.current === uid) return;
@@ -102,12 +104,12 @@ export function useEncryptedCopy() {
   const dialogs = (
     <>
       <UnlockDialog
-        key={uid ?? "signed-out"}
+        key={`unlock:${uid ?? "signed-out"}`}
         open={dialog === "unlock"}
         onOpenChange={(next) => (next ? setDialog("unlock") : close())}
         onRecover={() => setDialog("recover")}
       />
-      <RecoverDialog key={uid ?? "signed-out"} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
+      <RecoverDialog key={`recover:${uid ?? "signed-out"}`} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
     </>
   );
 

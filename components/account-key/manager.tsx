@@ -38,12 +38,15 @@ export function AccountKeyManager() {
   // Every change of the signed-in account closes every dialog from outside, a
   // sign-out included: nothing of one account's recovery code or typed
   // passphrase stays on screen under the next account. The layout effect
-  // closes before the browser paints, and each dialog is keyed on the uid, so
-  // React drops the dialog's own state in the same commit as the change. The
-  // tab's own lock closes the code dialogs inside the dialogs, which hold a
-  // flow in flight open until its answer is on screen; Unlock stays open
-  // while locked (it is the way back in). The editor shell keeps its own,
-  // different rule for its own state.
+  // closes before the browser paints, and each dialog is keyed on its own
+  // name and the uid, so React drops the dialog's own state in the same
+  // commit as the change. No two dialogs share a key: React mounts a second
+  // copy of a sibling whose key another sibling has, and leaves the first in
+  // place (measured 17 Dec on React 19.2.4: the row's change of state doubled
+  // the open dialog). The tab's own lock closes the code dialogs inside the
+  // dialogs, which hold a flow in flight open until its answer is on screen;
+  // Unlock stays open while locked (it is the way back in). The editor shell
+  // keeps its own, different rule for its own state.
   const lastUid = useRef(uid);
   useLayoutEffect(() => {
     if (lastUid.current === uid) return;
@@ -117,21 +120,21 @@ export function AccountKeyManager() {
         </div>
       )}
 
-      <SetupDialog key={uid ?? "signed-out"} open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
+      <SetupDialog key={`setup:${uid ?? "signed-out"}`} open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
       <UnlockDialog
-        key={uid ?? "signed-out"}
+        key={`unlock:${uid ?? "signed-out"}`}
         open={dialog === "unlock"}
         onOpenChange={(next) => (next ? setDialog("unlock") : close())}
         onRecover={() => setDialog("recover")}
       />
-      <RecoverDialog key={uid ?? "signed-out"} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
+      <RecoverDialog key={`recover:${uid ?? "signed-out"}`} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
       <ChangePassphraseDialog
-        key={uid ?? "signed-out"}
+        key={`change:${uid ?? "signed-out"}`}
         open={dialog === "change"}
         onOpenChange={(next) => (next ? setDialog("change") : close())}
       />
       <NewRecoveryCodeDialog
-        key={uid ?? "signed-out"}
+        key={`new-code:${uid ?? "signed-out"}`}
         open={dialog === "new-code"}
         onOpenChange={(next) => (next ? setDialog("new-code") : close())}
       />
