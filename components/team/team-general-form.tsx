@@ -6,6 +6,7 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { isValidTeamName, isValidTeamSlug } from "@/lib/team-utils";
 import { Field, INPUT, SettingsRow } from "./settings-row";
 import { roleLabel } from "./role-label";
@@ -19,6 +20,7 @@ interface TeamGeneralFormProps {
 /** Team name and slug with one Save for the panel; a slug change moves the page to the new address. */
 export function TeamGeneralForm({ team, canEdit }: TeamGeneralFormProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [name, setName] = useState(team.name);
   const [slug, setSlug] = useState(team.slug);
   const [saving, setSaving] = useState(false);
@@ -32,6 +34,7 @@ export function TeamGeneralForm({ team, canEdit }: TeamGeneralFormProps) {
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     if (!dirty || nameError || slugError) return;
 
     const updates: Record<string, string> = {};
@@ -41,12 +44,18 @@ export function TeamGeneralForm({ team, canEdit }: TeamGeneralFormProps) {
     setSaving(true);
     try {
       const res = await authFetch(`/api/dashboard/teams/${team.slug}`, { method: "PATCH", body: JSON.stringify(updates) });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to update team"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to update team");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success("Team settings saved");
       setSavedAt(new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }));
       if (updates.slug) router.push(`/dashboard/teams/${updates.slug}/settings`);
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to update team");
     } finally {
       setSaving(false);

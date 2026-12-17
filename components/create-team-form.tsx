@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { isValidTeamName, isValidTeamSlug } from "@/lib/team-utils";
 import { Field, INPUT, SettingsRow } from "@/components/team/settings-row";
 
@@ -20,6 +21,7 @@ function nameToSlug(name: string): string {
 
 export function CreateTeamForm() {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [slugEdited, setSlugEdited] = useState(false);
@@ -33,6 +35,7 @@ export function CreateTeamForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     const trimmedName = name.trim();
     const finalSlug = slugEdited ? slug.trim() : autoSlug;
 
@@ -51,13 +54,20 @@ export function CreateTeamForm() {
         method: "POST",
         body: JSON.stringify({ name: trimmedName, slug: finalSlug }),
       });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to create team"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to create team");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       const team = (await res.json()) as { slug: string };
+      if (!stillThisAccount()) return;
 
       toast.success(`Team "${trimmedName}" created`);
       router.push(`/dashboard/teams/${team.slug}`);
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to create team");
     } finally {
       setSubmitting(false);

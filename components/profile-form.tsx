@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/components/auth-provider";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { lock } from "@/lib/account-key-session";
 import { apiErrorDetail } from "@/lib/api-client";
 import { usernameError } from "@/lib/username";
@@ -31,6 +32,7 @@ const SWITCH =
 
 export function ProfileForm({ userId, displayName, avatarUrl, username: initialUsername, isPublic: initialIsPublic, email, siteHost }: ProfileFormProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const { signOut } = useAuth();
   // What the server last confirmed. Every save sends the display name (the API requires it) and only changes the
   // fields it names, so saving one field never resets another.
@@ -45,10 +47,19 @@ export function ProfileForm({ userId, displayName, avatarUrl, username: initialU
 
   async function saveProfile(patch: { displayName?: string; username?: string; isPublic?: boolean }): Promise<SaveResult> {
     const displayNameToSend = patch.displayName ?? (saved.displayName.trim() || email.split("@")[0] || "User");
+    // The caller shows the result's words: when the account moved, it gets an answer it says nothing for.
+    const moved: SaveResult = { ok: false, status: 0, message: "" };
+    if (!stillThisAccount()) return moved;
     try {
       const res = await putProfile({ displayName: displayNameToSend, username: patch.username, isPublic: patch.isPublic ?? saved.isPublic });
-      if (!res.ok) return { ok: false, status: res.status, message: await apiErrorDetail(res, "Failed to update profile") };
+      if (!stillThisAccount()) return moved;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to update profile");
+        if (!stillThisAccount()) return moved;
+        return { ok: false, status: res.status, message };
+      }
       const body = (await res.json().catch(() => null)) as ProfileResponseBody | null;
+      if (!stillThisAccount()) return moved;
       setSaved((prev) => ({
         displayName: typeof body?.display_name === "string" ? body.display_name : displayNameToSend,
         username: typeof body?.username === "string" && body.username ? body.username : (patch.username ?? prev.username),
@@ -57,6 +68,7 @@ export function ProfileForm({ userId, displayName, avatarUrl, username: initialU
       router.refresh();
       return { ok: true };
     } catch {
+      if (!stillThisAccount()) return moved;
       return { ok: false, status: 0, message: "Something went wrong. Please try again." };
     }
   }
@@ -70,10 +82,12 @@ export function ProfileForm({ userId, displayName, avatarUrl, username: initialU
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     if (!dirty || nameError || usernameInvalid) return;
     setSaving(true);
     setUsernameServerError(null);
     const result = await saveProfile({ displayName: trimmedName, ...(usernameChanged && username ? { username } : {}) });
+    if (!stillThisAccount()) return;
     setSaving(false);
     if (result.ok) {
       setName(trimmedName);
@@ -89,8 +103,10 @@ export function ProfileForm({ userId, displayName, avatarUrl, username: initialU
   }
 
   async function handleTogglePublic(next: boolean) {
+    if (!stillThisAccount()) return;
     setToggling(true);
     const result = await saveProfile({ isPublic: next });
+    if (!stillThisAccount()) return;
     setToggling(false);
     if (result.ok) toast.success(next ? "Profile is now public" : "Profile is now hidden");
     else toast.error(result.message);

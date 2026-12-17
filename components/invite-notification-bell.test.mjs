@@ -66,20 +66,15 @@ const handlers = [
   ["handleDecline", "\n  return ("],
 ];
 
-test("(e) an action is this account's own at the click, read from the auth SDK at that moment", () => {
-  assert.ok(bellText.includes('import { auth } from "@/lib/firebase/client";'), "the bell reads the auth SDK");
-  const flat = bellText.replace(/\s+/g, " ");
+test("(e) an action is this account's own at the click, through the shared hook", () => {
   assert.ok(
-    flat.includes("function stillThisAccount() { return auth.currentUser?.uid === uid; }"),
-    "the check compares the SDK's current user with the uid this list was loaded for, at the moment it is asked",
+    bellText.includes('import { useStillThisAccount } from "@/lib/use-still-this-account";'),
+    "the bell uses the shared account-check hook",
   );
-  const uidAt = bellText.indexOf("const uid = user?.id ?? null;");
-  const checkAt = bellText.indexOf("function stillThisAccount()");
-  const firstHandlerAt = bellText.indexOf("async function handleAccept(");
-  assert.ok(
-    uidAt !== -1 && checkAt !== -1 && firstHandlerAt !== -1 && uidAt < checkAt && checkAt < firstHandlerAt,
-    "the check is defined after the uid and before the handlers",
-  );
+  const routerAt = bellText.indexOf("const router = useRouter();");
+  const hookAt = bellText.indexOf("const stillThisAccount = useStillThisAccount();");
+  assert.ok(hookAt !== -1, "the bell binds the hook's check");
+  assert.ok(routerAt !== -1 && hookAt > routerAt, "the hook line follows the router line");
   for (const [name, next] of handlers) {
     const body = handlerText(name, next);
     const afterSignature = body.slice(body.indexOf("{") + 1).trimStart();
@@ -134,7 +129,14 @@ test("(g) the error's words are read first, then the account is checked again, t
   }
 });
 
-test("(h) the check is the one place the bell reads the SDK's current user", () => {
-  assert.equal(count(bellText, "auth.currentUser"), 1, "one read of the SDK's current user, inside the check");
-  assert.equal(count(bellText, "stillThisAccount()"), 7, "the definition and six checks: three in each handler");
+test("(h) the check comes from the hook: the bell reads the SDK's user nowhere itself", () => {
+  assert.equal(count(bellText, "auth.currentUser"), 0, "no read of the SDK's current user of the bell's own");
+  assert.equal(
+    bellText.includes('import { auth } from "@/lib/firebase/client";'),
+    false,
+    "the bell no longer imports the auth SDK",
+  );
+  assert.equal(bellText.includes("function stillThisAccount()"), false, "no check function of the bell's own");
+  assert.equal(count(bellText, "useStillThisAccount();"), 1, "the hook is bound once");
+  assert.equal(count(bellText, "if (!stillThisAccount()) return;"), 6, "six calls: three in each handler");
 });

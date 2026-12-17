@@ -15,6 +15,7 @@ import { apiErrorDetail, authFetch } from "@/lib/api-client";
 import { AccountKeyError, assertAccountKeyGuard, captureAccountKeyGuard, openItem } from "@/lib/account-key-session";
 import { useOptionalAccountKey } from "@/components/account-key-provider";
 import { decodeEncryptedBody, stillSameAccount } from "@/lib/editor-encrypt";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 
 interface Version {
   version_num: number;
@@ -41,6 +42,7 @@ function formatVersionDate(dateStr: string): string {
 }
 
 export function VersionHistory({ slug, encrypted = false, onRestored }: VersionHistoryProps) {
+  const stillThisAccount = useStillThisAccount();
   const [versions, setVersions] = useState<Version[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -124,9 +126,11 @@ export function VersionHistory({ slug, encrypted = false, onRestored }: VersionH
   };
 
   const restoreVersion = async (versionNum: number) => {
+    if (!stillThisAccount()) return;
     if (!confirm(`Restore to version ${versionNum}? This will create a new version with the old content.`)) {
       return;
     }
+    if (!stillThisAccount()) return;
 
     // The restore is held to the account that started it: captured before any wait.
     const restoreGuard = captureAccountKeyGuard();

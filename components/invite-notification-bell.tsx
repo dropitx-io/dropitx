@@ -5,7 +5,7 @@ import { Bell } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useAuthUser } from "@/lib/use-auth-user";
-import { auth } from "@/lib/firebase/client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,6 +57,7 @@ export function InviteNotificationBell() {
 
 function InviteList({ user }: { user: BellUser }) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [invites, setInvites] = useState<Invite[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
@@ -93,16 +94,6 @@ function InviteList({ user }: { user: BellUser }) {
   }, [uid]);
 
   const count = invites.length;
-
-  /**
-   * Whether this list is still the browser's account's own: the account it was loaded for
-   * is the one the auth SDK holds now. It is read from the SDK at the moment it is asked,
-   * not from the render: the SDK knows of a change made in another tab before this list is
-   * replaced.
-   */
-  function stillThisAccount() {
-    return auth.currentUser?.uid === uid;
-  }
 
   async function handleAccept(token: string, teamSlug: string) {
     if (!stillThisAccount()) return;

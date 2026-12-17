@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { isValidEmail } from "@/lib/validation";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { CopyLinkButton } from "@/components/analytics/copy-link-button";
 import { Field, INPUT } from "@/components/team/settings-row";
 import type { TeamRole, CreateInviteResponse } from "@/types/team";
@@ -27,6 +28,7 @@ interface InviteMemberDialogProps {
 
 export function InviteMemberDialog({ teamSlug, teamName, open, onClose, pendingEmails }: InviteMemberDialogProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<TeamRole>("viewer");
   const [submitting, setSubmitting] = useState(false);
@@ -45,6 +47,7 @@ export function InviteMemberDialog({ teamSlug, teamName, open, onClose, pendingE
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     const trimmed = email.trim().toLowerCase();
     if (!trimmed || !isValidEmail(trimmed)) {
       setError("Enter a full email address, with an @ and a domain.");
@@ -62,17 +65,24 @@ export function InviteMemberDialog({ teamSlug, teamName, open, onClose, pendingE
         method: "POST",
         body: JSON.stringify({ email: trimmed, role }),
       });
+      if (!stillThisAccount()) return;
       if (res.status === 429) {
         setError("Too many invites sent recently. Wait a while before sending more.");
         return;
       }
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to create invite"));
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to create invite");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       const data = (await res.json()) as CreateInviteResponse;
+      if (!stillThisAccount()) return;
       setInviteUrl(data.invite_url);
       toast.success(`Invite created for ${trimmed}`);
       setEmail("");
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       setError(err instanceof Error ? err.message : "Failed to create invite");
     } finally {
       setSubmitting(false);

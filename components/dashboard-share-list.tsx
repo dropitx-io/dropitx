@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { ChevronDown, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { LinksTable } from "@/components/links/links-table";
 import {
   countRows,
@@ -43,6 +44,7 @@ const SORTS: { id: LinkSort; label: string }[] = [
 
 export function DashboardShareList({ personalShares, teams, teamShareMap }: DashboardShareListProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const q = useSearchParams().get("q") ?? "";
   const [source, setSource] = useState("personal");
   const [tab, setTab] = useState<LinkFilter>("all");
@@ -66,14 +68,21 @@ export function DashboardShareList({ personalShares, teams, teamShareMap }: Dash
   const shown = sortRows(filterRows(current.rows, tab, query), sort);
 
   const handleDelete = async (row: LinkRow) => {
+    if (!stillThisAccount()) return;
     if (!window.confirm(`Delete "${linkName(row)}"? This cannot be undone.`)) return;
     setDeletingId(row.id);
     try {
       const res = await authFetch(`/api/shares/${row.slug}`, { method: "DELETE" });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to delete"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to delete");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success("Share deleted");
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to delete");
     } finally {
       setDeletingId(null);

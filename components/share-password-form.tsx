@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import { apiErrorDetail, getApiUrl, getAuthHeaders } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 
 interface SharePasswordFormProps {
   slug: string;
@@ -20,17 +21,20 @@ export function SharePasswordForm({
   hasPassword = false,
   onSuccess,
 }: SharePasswordFormProps) {
+  const stillThisAccount = useStillThisAccount();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (passwordValue: string | null) => {
+    if (!stillThisAccount()) return;
     setLoading(true);
     setError(null);
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       const auth = await getAuthHeaders();
+      if (!stillThisAccount()) return;
       if (auth.Authorization) headers.Authorization = auth.Authorization;
 
       const res = await fetch(getApiUrl(`/api/shares/${slug}/set-password`), {
@@ -41,8 +45,11 @@ export function SharePasswordForm({
           ...(deleteToken ? { delete_token: deleteToken } : {}),
         }),
       });
+      if (!stillThisAccount()) return;
       if (!res.ok) {
-        setError(await apiErrorDetail(res, "Failed to update password."));
+        const detail = await apiErrorDetail(res, "Failed to update password.");
+        if (!stillThisAccount()) return;
+        setError(detail);
         return;
       }
       toast.success(passwordValue ? "Password set" : "Password removed");
@@ -50,6 +57,7 @@ export function SharePasswordForm({
       setConfirm("");
       onSuccess?.(passwordValue !== null);
     } catch {
+      if (!stillThisAccount()) return;
       setError("Network error. Please try again.");
     } finally {
       setLoading(false);
