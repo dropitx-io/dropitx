@@ -1,0 +1,158 @@
+// The account fence, read as text: node --test has no DOM or router here, so
+// the sources are scanned in order, in the style of
+// components/auth-provider.test.mjs. Scans (a) to (h).
+// Run from dropitx-fe/: node --test components/account-fence.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const fenceText = readFileSync(
+  fileURLToPath(new URL("./account-fence.tsx", import.meta.url)),
+  "utf8",
+);
+const layoutText = readFileSync(
+  fileURLToPath(new URL("../app/(dashboard)/dashboard/layout.tsx", import.meta.url)),
+  "utf8",
+);
+
+/** Occurrences of `needle` in `text`. */
+function count(text, needle) {
+  let at = 0;
+  let seen = 0;
+  for (;;) {
+    const found = text.indexOf(needle, at);
+    if (found === -1) return seen;
+    seen += 1;
+    at = found + needle.length;
+  }
+}
+
+/** The slice of the source inside the exported AccountFence. */
+function fenceComponentText() {
+  const start = fenceText.indexOf("export function AccountFence");
+  assert.notEqual(start, -1, "account-fence.tsx defines AccountFence");
+  const end = fenceText.indexOf("function NeutralFrame", start);
+  assert.notEqual(end, -1, "NeutralFrame follows AccountFence");
+  return fenceText.slice(start, end);
+}
+
+/** The source of the NeutralFrame JSX element. */
+function neutralFrameElement() {
+  const start = fenceText.indexOf("<NeutralFrame");
+  assert.notEqual(start, -1, "the fence renders NeutralFrame");
+  const end = fenceText.indexOf("/>", start);
+  assert.notEqual(end, -1, "the NeutralFrame element closes");
+  return fenceText.slice(start, end);
+}
+
+test("(a) the dashboard layout wraps DashboardShell in the fence, and AccountKeyProvider closes after it", () => {
+  assert.ok(
+    layoutText.includes('import { AccountFence } from "@/components/account-fence";'),
+    "the fence is imported",
+  );
+  let at = -1;
+  for (const needle of [
+    "<AccountKeyProvider>",
+    "<AccountFence account={session.uid}>",
+    "<DashboardShell",
+    "</AccountFence>",
+    "</AccountKeyProvider>",
+  ]) {
+    const found = layoutText.indexOf(needle, at + 1);
+    assert.notEqual(found, -1, `the layout holds "${needle}" after the previous part`);
+    at = found;
+  }
+});
+
+test("(b) the fence returns children only from the open branch, and the closed branch returns NeutralFrame", () => {
+  assert.equal(count(fenceText, "return <>{children}</>;"), 1, "children is returned exactly once");
+  assert.equal(count(fenceText, "<NeutralFrame"), 1, "NeutralFrame is rendered exactly once");
+  const component = fenceComponentText();
+  const openAt = component.indexOf("if (accountFenceOpen(loading, uid, account))");
+  const childrenAt = component.indexOf("return <>{children}</>;");
+  const frameAt = component.indexOf("return <NeutralFrame");
+  assert.notEqual(openAt, -1, "the open branch asks accountFenceOpen");
+  assert.notEqual(childrenAt, -1, "the open branch returns children");
+  assert.notEqual(frameAt, -1, "the closed branch returns NeutralFrame");
+  assert.ok(openAt < childrenAt, "children is returned from the open branch");
+  assert.ok(childrenAt < frameAt, "the closed branch's NeutralFrame stands after the open branch");
+});
+
+test("(c) NeutralFrame receives only the uid and the two actions", () => {
+  const element = neutralFrameElement();
+  const props = [...element.matchAll(/([A-Za-z]+)=/g)].map((m) => m[1]);
+  assert.deepEqual(
+    [...new Set(props)].sort(),
+    ["key", "onRetry", "onSignInAgain", "uid"],
+    "the frame gets no prop of the page",
+  );
+});
+
+test("(d) the frame is keyed on the uid", () => {
+  assert.ok(
+    neutralFrameElement().includes('key={uid ?? "signed-out"}'),
+    "the frame's key starts its state again for each account",
+  );
+});
+
+test("(e) the frame's words and buttons", () => {
+  assert.ok(fenceText.includes("Switching account…"), "the switching words are there");
+  assert.ok(
+    fenceText.includes("This tab could not finish switching accounts."),
+    "the first sentence of the words after the wait",
+  );
+  assert.ok(
+    fenceText.includes("Nothing of either account is shown here."),
+    "the second sentence of the words after the wait",
+  );
+  const guardAt = fenceText.indexOf("{uid && (");
+  const retryAt = fenceText.indexOf("onClick={onRetry}");
+  const tryAt = fenceText.indexOf("Try again");
+  const againAt = fenceText.indexOf("onClick={onSignInAgain}");
+  const signInAt = fenceText.indexOf("Sign in again");
+  assert.notEqual(guardAt, -1, "Try again sits behind a uid guard");
+  assert.notEqual(retryAt, -1, "onRetry is wired to a button");
+  assert.notEqual(tryAt, -1, "Try again is there");
+  assert.notEqual(againAt, -1, "onSignInAgain is wired to a button");
+  assert.notEqual(signInAt, -1, "Sign in again is there");
+  assert.ok(guardAt < retryAt, "onRetry stands behind the uid guard, so the uid-less case has no Try again");
+  assert.ok(retryAt < tryAt, "onRetry belongs to the Try again button");
+  assert.ok(tryAt < againAt, "Try again comes before Sign in again");
+  assert.ok(againAt < signInAt, "onSignInAgain belongs to the Sign in again button");
+  assert.equal(count(fenceText, "Try again"), 1, "Try again appears once");
+});
+
+test("(f) the timer: setTimeout in an effect with an empty dependency list, 8 s", () => {
+  assert.ok(fenceText.includes("const GAVE_UP_AFTER_MS = 8000;"), "the wait is 8 s");
+  const effectStart = fenceText.indexOf("useEffect(() => {");
+  const effectEnd = fenceText.indexOf("}, []);", effectStart);
+  assert.notEqual(effectStart, -1, "the timer effect is there");
+  assert.notEqual(effectEnd, -1, "the timer effect's dependency list is empty");
+  const effect = fenceText.slice(effectStart, effectEnd);
+  const setTimeoutAt = effect.indexOf("setTimeout(");
+  const setAt = effect.indexOf("setGaveUp(true)");
+  assert.notEqual(setTimeoutAt, -1, "the effect starts the timer");
+  assert.notEqual(setAt, -1, "the state is set");
+  assert.ok(setTimeoutAt < setAt, "the set happens inside the timeout's callback");
+  assert.equal(count(fenceText, "}, []);"), 1, "the file has one empty dependency list");
+});
+
+test("(g) retry awaits ensureSession() before router.refresh()", () => {
+  const start = fenceText.indexOf("async function retry()");
+  const end = fenceText.indexOf("async function signInAgain()");
+  assert.notEqual(start, -1, "retry is there");
+  assert.notEqual(end, -1, "signInAgain follows retry");
+  const body = fenceText.slice(start, end);
+  const ensureAt = body.indexOf("await ensureSession();");
+  const refreshAt = body.indexOf("router.refresh();");
+  assert.notEqual(ensureAt, -1, "retry mints the cookie");
+  assert.notEqual(refreshAt, -1, "retry asks the server");
+  assert.ok(ensureAt < refreshAt, "ensureSession comes before router.refresh()");
+});
+
+test("(h) the fence file holds no storage, no cookie read and no console", () => {
+  for (const needle of ["localStorage", "sessionStorage", "document.cookie", "console."]) {
+    assert.equal(count(fenceText, needle), 0, `holds no ${needle}`);
+  }
+});

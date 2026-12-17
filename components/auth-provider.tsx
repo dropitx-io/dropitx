@@ -58,11 +58,15 @@ const AuthContext = createContext<AuthContextValue>({
   signOut: async () => {},
 });
 
-async function postSessionLogin(idToken: string): Promise<void> {
-  await fetch("/api/auth/session-login", {
+/** The mint's budget: past it the follow gives up and the fence stays closed. */
+const MINT_TIMEOUT_MS = 8000;
+
+async function postSessionLogin(idToken: string, signal?: AbortSignal): Promise<Response> {
+  return fetch("/api/auth/session-login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ idToken }),
+    signal,
   });
 }
 
@@ -88,18 +92,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(null);
       return;
     }
-    if (lastProfileUid.current === current.uid && profile !== null) return;
-    lastProfileUid.current = current.uid;
+    const uid = current.uid;
+    if (lastProfileUid.current === uid && profile !== null) return;
+    lastProfileUid.current = uid;
     try {
       const res = await authFetch("/api/auth/session");
+      if (auth.currentUser?.uid !== uid) return; // an answer for another account is dropped
       if (res.ok) {
-        setProfile(readSessionProfile(await res.json()));
+        const body = await res.json();
+        if (auth.currentUser?.uid !== uid) return; // it moved while the body was read
+        setProfile(readSessionProfile(body));
       } else {
+        setProfile(null);
         const detail = await res.text().catch(() => "");
         console.error(`Account provisioning failed: GET /api/auth/session returned ${res.status}`, detail);
         toast.error("We could not finish setting up your account. Dashboard pages may not load. Try signing in again.", { id: "provisioning-failed" });
       }
     } catch (error) {
+      setProfile(null);
       console.error("Account provisioning failed: GET /api/auth/session did not complete", error);
       toast.error("We could not reach the server to finish setting up your account. Try again in a moment.", { id: "provisioning-failed" });
     }
@@ -136,11 +146,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const idToken = await current.getIdToken();
     if (auth.currentUser?.uid !== uid) return; // it moved while the token was read
     try {
-      await postSessionLogin(idToken);
+      const res = await postSessionLogin(idToken, AbortSignal.timeout(MINT_TIMEOUT_MS));
+      if (!res.ok) return;
     } catch {
-      // Not minted here. The sign-in page mints it again if the refresh lands there.
+      // Not minted here: the mint was rejected or timed out. No lastSyncUid, no
+      // refresh; the fence stays closed and its words say so after its 8 s. The
+      // sign-in page mints the cookie again if the refresh lands there.
       return;
     }
+    if (auth.currentUser?.uid !== uid) return; // it moved while the mint was out
     lastSyncUid.current = uid;
     router.refresh();
   }, [router]);
@@ -153,6 +167,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const uid = u?.uid ?? null;
       const own = ownChange.current;
       if (own) ownChange.current = false;
+      // Another account than the one settled: the previous account's profile
+      // leaves at once, so a late or failed answer cannot land it under the new
+      // one.
+      if (settledAccount.current !== null && settledAccount.current.uid !== uid) {
+        lastProfileUid.current = null;
+        setProfile(null);
+      }
       const next = settleAccount(settledAccount.current, { uid, own });
       settledAccount.current = next.settled;
       setUser(u);
