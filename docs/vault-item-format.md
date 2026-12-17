@@ -46,7 +46,7 @@ Three rules follow from the table.
 
 **Size.** The API refuses a container over 10 MiB (413 `item_too_large`). A container is `16 + plain_len + 32 × count` bytes, with `count = plain_len / 1,048,576` rounded up, and `plain_len` is 4 + the byte length of the meta + the byte length of the text. A client computes this before it encrypts and refuses the save with a message, so a user never loses a long edit to a server error. A vault holds at most 50,000 item rows, tombstones included (403 `item_limit_reached`).
 
-**The vault name.** The name of a vault is its own DXE1 container with its own data key, wrapped the same way. Its meta is exactly `{"v":1,"name":"vault","mime":"text/plain","kind":"text"}` and its content is the name as UTF-8: NFC, 1 to 100 code points, no line break and no control character, no whitespace at the ends. A client that has no name sends `name` and `name_dek_wrapped` as null. It never stores an empty container. The container is at most 4,096 bytes (413 `name_too_large`).
+**The vault name.** The name of a vault is its own DXE1 container with its own data key, wrapped the same way. Its meta is exactly `{"v":1,"name":"vault","mime":"text/plain","kind":"text"}` and its content is the name as UTF-8: NFC, 1 to 100 code points, no line break, no control character and no bidirectional control character, and no whitespace at the ends. A client that has no name sends `name` and `name_dek_wrapped` as null. It never stores an empty container. The container is at most 4,096 bytes (413 `name_too_large`).
 
 ## 4. The note text
 
@@ -86,7 +86,7 @@ A path is valid when all of these hold:
 
 1. It is not empty. It has no `/` at the start or at the end, and no empty segment.
 2. Each segment is in NFC, is 1 to 255 UTF-8 bytes long, has no whitespace at its ends, does not start with a dot, and is not `.` or `..`.
-3. No segment has a control character (U+0000 to U+001F, U+007F) or any of these: `\ / : * ? " < > | # [ ] ^`. (`/` separates segments. The others break a link, Markdown, or a file name on Windows.)
+3. No segment has a control character (U+0000 to U+001F, U+007F), a bidirectional control character (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) or U+FEFF, and none has any of these: `\ / : * ? " < > | # [ ] ^`. (`/` separates segments. The others break a link, Markdown, or a file name on Windows. A bidirectional control can make a file name read as a different name on screen.)
 4. The last segment ends in `.md` in lowercase and has a name before it. That name is not one of `con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`, in any mix of cases, because Windows cannot create such a file.
 5. The whole path is at most 1,024 code points.
 
@@ -110,7 +110,7 @@ A path is valid when all of these hold:
 
 ## 6. Title, tags and properties
 
-**Title.** `title` is optional: a string of at most 255 code points on one line. When it is missing, empty or not a string, the title is the last segment of the path without `.md`. A title does not have to be unique. A rename does not change it. Version 1 does not resolve links by it.
+**Title.** `title` is optional: a string of at most 255 code points, on one line, with no control character and no whitespace at its ends. When it is missing, empty, not a string, or breaks one of these rules, the title is the last segment of the path without `.md`. A title does not have to be unique. A rename does not change it. Version 1 does not resolve links by it.
 
 **Tags in the front matter.** `tags` is a list of strings. A single string is read as a list of one. A valid tag:
 
