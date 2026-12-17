@@ -81,10 +81,15 @@ function opensFenceLine(text: string): boolean {
   return f !== null && f.len >= 3 && (f.char !== "`" || !text.slice(f.len).includes("`"));
 }
 
+/** A line that holds only the list marker, nothing after it (r5 rule 3). */
+function isEmptyItem(text: string): boolean {
+  return /^([-*+]|\d{1,9}[.)])[ \t]*$/.test(text);
+}
+
 function startsBlock(text: string): boolean {
   if (isBlankText(text)) return true;
   if (opensFenceLine(text) || isAtxHeading(text) || isThematicBreak(text) || isSetextLine(text)) return true;
-  if (listMarker(text) !== null) return true;
+  if (listMarker(text) !== null && !isEmptyItem(text)) return true;
   return text[0] === ">";
 }
 
@@ -118,6 +123,9 @@ export function scanBody(body: string): BodyScan {
   let paraId = 0;
   let currentParaId: number | null = null;
   let pos = 0;
+  // The stack depth right after a list item whose marker line held nothing;
+  // such an item ends at the next blank line (r5 rule 3).
+  let blankItem: number | null = null;
 
   const closeLeaf = (end: number): void => {
     if (leaf !== null) {
@@ -183,13 +191,32 @@ export function scanBody(body: string): BodyScan {
         base = target;
       }
     }
+    const rawBlank = body.slice(pos, eol).trim() === "";
     if (restBlank()) m = stack.length;
+    if (rawBlank) {
+      // A blank line ends every open quote — with the code block opened in
+      // it — and a list item whose marker line held nothing (r5 rule 2).
+      let cut = stack.length;
+      const firstQuote = stack.findIndex((en) => en.q);
+      if (firstQuote !== -1) cut = Math.min(cut, firstQuote);
+      if (blankItem !== null) cut = Math.min(cut, blankItem - 1);
+      if (cut < stack.length) {
+        stack = stack.slice(0, cut);
+        if (para !== null && para > cut) para = null;
+        if (leaf !== null && leaf.depth > cut) closeLeaf(pos);
+      }
+      blankItem = null;
+    }
     adv(1e9);
     const paraBefore: number | null = para;
-    const indent = indentOf(body, i, eol, base);
+    // The line's own indent past the containers it belongs to: after the
+    // advance, i sits on the first non-blank character, so the indent is the
+    // column reached minus the base column (r5 rule 6).
+    const indent = col - base;
     const textStart = i;
     const text = body.slice(textStart, eol);
 
+    let startedBlock = false;
     if (m < stack.length) {
       // The line does not reach its item or quote any more: rule 6.
       if (para !== null && para > m && !(indent < 4 && startsBlock(text))) {
@@ -198,10 +225,12 @@ export function scanBody(body: string): BodyScan {
         pos = next;
         continue;
       }
+      startedBlock = true;
       stack = stack.slice(0, m);
       if (para !== null && para > m) para = null;
       if (leaf !== null && leaf.depth > m) closeLeaf(pos);
     }
+    const depthBeforeClassify = stack.length;
     const leafAtStart = leaf;
     let cur = textStart;
     let curCol = col;
@@ -247,7 +276,11 @@ export function scanBody(body: string): BodyScan {
           break;
         }
         const mk = listMarker(t);
-        if (mk !== null && !(para === d && mk.ordered && mk.start !== 1)) {
+        // A line interrupts an open paragraph only when something follows
+        // the marker and, for digits, the number is 1 (r5 rule 3); an item
+        // with nothing on its marker line never interrupts.
+        if (mk !== null && !(para === d && ((mk.ordered && mk.start !== 1) || isEmptyItem(t)))) {
+          startedBlock = true;
           let j = cur + mk.w;
           let c = curCol + mk.w;
           const startC = c;
@@ -270,6 +303,7 @@ export function scanBody(body: string): BodyScan {
             contentCol = c;
           }
           stack.push({ q: false, col: itemCol });
+          blankItem = contentBlank ? stack.length : null;
           para = null;
           cur = cj;
           curCol = contentCol;
@@ -281,6 +315,8 @@ export function scanBody(body: string): BodyScan {
           break;
         }
         if (ind <= 3 && body[cur] === ">") {
+          startedBlock = true;
+          blankItem = null;
           let k = cur + 1;
           let kc = curCol + 1;
           if (body[k] === " ") {
@@ -303,6 +339,9 @@ export function scanBody(body: string): BodyScan {
       para = d;
       break;
     }
+    // A line with content that left the containers as they were gives the
+    // empty item its content: it no longer ends at a blank line.
+    if (!rawBlank && stack.length === depthBeforeClassify) blankItem = null;
 
     const stillOpen = leaf !== null && leaf === leafAtStart;
     const openedNow = leaf !== null && leaf !== leafAtStart && leafStart === pos;
@@ -311,7 +350,10 @@ export function scanBody(body: string): BodyScan {
       linePara.push(null);
       currentParaId = null;
     } else if (para !== null) {
-      if (paraBefore === null || paraBefore !== para) paraId += 1;
+      // A span never pairs across a block start (r5 rule 7's same-paragraph
+      // rule): a new item, a new quote or a closed container starts a new id
+      // even at the same depth.
+      if (paraBefore === null || paraBefore !== para || startedBlock) paraId += 1;
       currentParaId = paraId;
       linePara.push(currentParaId);
       collectRuns(body, pos, eol, runs, currentParaId);
@@ -329,23 +371,6 @@ export function scanBody(body: string): BodyScan {
   closeLeaf(n);
 
   return { codeRanges, spanRanges: pairSpans(runs), runs };
-}
-
-/** The indent of a line in columns past its base column (a tab jumps to four). */
-function indentOf(body: string, from: number, eol: number, base: number): number {
-  let i = from;
-  let col = base;
-  while (i < eol) {
-    const ch = body[i];
-    if (ch === " ") {
-      col += 1;
-      i += 1;
-    } else if (ch === "\t") {
-      col = (col >> 2 << 2) + 4;
-      i += 1;
-    } else break;
-  }
-  return col - base;
 }
 
 /** The maximal backtick runs of one text line, skipping escaped runs. */

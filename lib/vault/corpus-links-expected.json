@@ -1349,5 +1349,184 @@
    }
   ],
   "tags": []
+ },
+ {
+  "id": "C40",
+  "body": "> quoted text\n      continued [[c1]] with extra indent\n    - looks like a list item [[c5]]\n\n- item text\n        continued [[c2]]\n    # looks like a heading [[c6]]\n\nafter [[c3]]\n\n> quoted\n\n      indented after a blank line [[c4]]\n",
+  "links": [
+   {
+    "start": 30,
+    "end": 36,
+    "target": "c1",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 84,
+    "end": 90,
+    "target": "c5",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 122,
+    "end": 128,
+    "target": "c2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 156,
+    "end": 162,
+    "target": "c6",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 170,
+    "end": 176,
+    "target": "c3",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C41",
+  "body": "- a `open [[s1]]\n- b end` [[s2]]\n\n> q `open2\n- c end2` [[s3]]\n\nx `y\n1.\nend z` [[s4]]\n\np `q\n# h\nr` [[s5]]\n",
+  "links": [
+   {
+    "start": 10,
+    "end": 16,
+    "target": "s1",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 26,
+    "end": 32,
+    "target": "s2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 55,
+    "end": 61,
+    "target": "s3",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 78,
+    "end": 84,
+    "target": "s4",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 98,
+    "end": 104,
+    "target": "s5",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C42",
+  "body": "para one\n1.\nstill para [[l1]]\n\npara two\n- \nstill para two [[l2]]\n\npara three\n2. not a list [[l3]]\n\nafter [[l4]]\n",
+  "links": [
+   {
+    "start": 23,
+    "end": 29,
+    "target": "l1",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 58,
+    "end": 64,
+    "target": "l2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 91,
+    "end": 97,
+    "target": "l3",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 105,
+    "end": 111,
+    "target": "l4",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C43",
+  "body": "> ```\n> [[q1]]\n\n> second quote with [[q2]]\n\n> ```\n>\n> still inside [[q3]]\n> ```\n\nafter [[q4]]\n",
+  "links": [
+   {
+    "start": 36,
+    "end": 42,
+    "target": "q2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 87,
+    "end": 93,
+    "target": "q4",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C44",
+  "body": "- \n\n   ```\n   [[e1]]\n   ```\n\n- \n  [[e2]] in the item\n\nafter [[e3]]\n",
+  "links": [
+   {
+    "start": 34,
+    "end": 40,
+    "target": "e2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 60,
+    "end": 66,
+    "target": "e3",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
  }
 ]

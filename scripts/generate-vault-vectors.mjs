@@ -257,12 +257,40 @@ groups.V5C = rule3Chars.map(([name, ch]) => ({
   expect: { valid: false, rule: 3, code: "forbidden-char" },
 }));
 
-// The two rule-7 rows of the section 5 table, through pathMeetsRule7.
+// The rule 7 vectors of round 4 (r5: no folder of the path is a live note,
+// no live note is in a folder of the path) and the readNote rows.
+// kind "rule7": pathMeetsRule7(P, live) must equal expect.
+// kind "live":  isLivePath(P, live) must equal expect.
+// kind "notes": every path is a note read against the prepared object of all
+//               the given paths; expect is the problems each read reports.
 groups.V5R7 = [
-  { name: "Projects/plan.md over projects/plan.md", path: "Projects/plan.md", livePaths: ["projects/plan.md"], expect: false },
-  { name: "a.md/b.md over a.md", path: "a.md/b.md", livePaths: ["a.md"], expect: false },
-  { name: "a segment that folds onto a live note", path: "a.md/b.md", livePaths: ["b.md"], expect: false },
-  { name: "free path", path: "a.md/b.md", livePaths: ["z.md"], expect: true },
+  { name: "a folder of the path is a live note", kind: "rule7", path: "a.md/b.md", livePaths: ["a.md"], expect: false },
+  { name: "the path is a folder of a live note", kind: "rule7", path: "a.md", livePaths: ["a.md/b.md"], expect: false },
+  { name: "a folder two deep is a live note", kind: "rule7", path: "x/a.md/b.md", livePaths: ["x/a.md"], expect: false },
+  { name: "a folder that folds is a live note", kind: "rule7", path: "A.MD/b.md", livePaths: ["a.md"], expect: false },
+  { name: "a file name that is another note is free", kind: "rule7", path: "a.md/b.md", livePaths: ["b.md"], expect: true },
+  { name: "a file name that is a root note is free", kind: "rule7", path: "notes/plan.md", livePaths: ["plan.md"], expect: true },
+  { name: "a folder of a folder is free", kind: "rule7", path: "x/y/z.md", livePaths: ["x/a.md"], expect: true },
+  { name: "rule 7 folds: the same-path case belongs to isLivePath", kind: "rule7", path: "Projects/plan.md", livePaths: ["projects/plan.md"], expect: true },
+  { name: "a free path and isLivePath false", kind: "rule7", path: "d.md", livePaths: ["z.md"], expect: true, live: false },
+  {
+    name: "an ordinary vault flags nothing",
+    kind: "notes",
+    livePaths: ["a.md", "b/c.md", "b/d.md"],
+    expect: { "a.md": [], "b/c.md": [], "b/d.md": [] },
+  },
+  {
+    name: "a note and its folder clash",
+    kind: "notes",
+    livePaths: ["a.md", "a.md/b.md"],
+    expect: { "a.md": ["path-rule7"], "a.md/b.md": ["path-rule7"] },
+  },
+  {
+    name: "one path in two foldings is a duplicate",
+    kind: "notes",
+    livePaths: ["plan.md", "PLAN.md"],
+    expect: { "plan.md": ["duplicate-path"], "PLAN.md": ["duplicate-path"] },
+  },
 ];
 
 // V6 — fold.
@@ -506,7 +534,7 @@ groups.V14 = [
   {
     name: "row 7: two live items have the same path",
     id: ID, note: "---\npath: dup.md\ndx-save-count: 1\n---\nbody\n", livePaths: ["dup.md", "DUP.md"],
-    expect: { shownPath: "dup.md", problems: ["path-rule7", "duplicate-path"], marked: true },
+    expect: { shownPath: "dup.md", problems: ["duplicate-path"], marked: true },
   },
   {
     name: "row 8: the title is not valid",

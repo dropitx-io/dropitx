@@ -107,12 +107,34 @@ export function samePath(a: string, b: string): boolean {
 }
 
 /**
- * The folded live paths, prepared once for many rule 7 checks: an import
+ * The rule 7 index of a vault, prepared once for many checks: an import
  * checks 10,000 paths against 50,000 live notes, so one check is O(1)
- * against the index instead of a scan of the array.
+ * against the index instead of a scan of the array. `live` holds the folded
+ * live paths; `folders` holds the folded proper prefixes of the live paths —
+ * every folder that holds a live note, at any depth.
  */
-export function prepareRule7Index(livePaths: readonly string[]): ReadonlySet<string> {
-  return new Set(livePaths.map((livePath) => foldCase(livePath.normalize("NFC"))));
+export interface PreparedRule7 {
+  live: ReadonlySet<string>;
+  folders: ReadonlySet<string>;
+}
+
+export function prepareRule7Index(livePaths: readonly string[]): PreparedRule7 {
+  const live = new Set<string>();
+  const folders = new Set<string>();
+  for (const livePath of livePaths) {
+    const folded = foldCase(livePath.normalize("NFC"));
+    live.add(folded);
+    const segments = folded.split("/");
+    for (let k = 1; k < segments.length; k += 1) {
+      folders.add(segments.slice(0, k).join("/"));
+    }
+  }
+  return { live, folders };
+}
+
+export function isLivePath(path: string, index: readonly string[] | PreparedRule7): boolean {
+  const prepared = "live" in index ? index : prepareRule7Index(index);
+  return prepared.live.has(foldCase(path.normalize("NFC")));
 }
 
 /** The folded taken paths, prepared once for many free-path searches. */
@@ -126,18 +148,21 @@ function hasFolded(taken: readonly string[] | ReadonlySet<string>, candidate: st
 }
 
 /**
- * Rule 7 of section 5: the path is no live note's path, and no segment of it
- * folds equal to a live note's path — a note is never a file and a folder at
- * once, and never the same path as a live note (section 5, "Case and
- * normalization"). `livePaths` may be a prepared index from
- * prepareRule7Index.
+ * Rule 7 of section 5: no folder of the path is a live note, and no live
+ * note is in a folder of the path — a note is never a file and a folder at
+ * once. Formally: false when a proper prefix of the path folds onto a live
+ * note, or the path itself folds onto a folder of a live note. A note's own
+ * path is neither, so a vault read with all live paths flags nothing.
+ * `index` may be a prepared index from prepareRule7Index.
  */
-export function pathMeetsRule7(path: string, livePaths: readonly string[] | ReadonlySet<string>): boolean {
-  const index: ReadonlySet<string> = Array.isArray(livePaths)
-    ? prepareRule7Index(livePaths)
-    : (livePaths as ReadonlySet<string>);
-  if (index.has(foldCase(path.normalize("NFC")))) return false;
-  return !splitPath(path).some((segment) => index.has(foldCase(segment.normalize("NFC"))));
+export function pathMeetsRule7(path: string, index: readonly string[] | PreparedRule7): boolean {
+  const prepared = "live" in index ? index : prepareRule7Index(index);
+  const folded = foldCase(path.normalize("NFC"));
+  const segments = folded.split("/");
+  for (let k = 1; k < segments.length; k += 1) {
+    if (prepared.live.has(segments.slice(0, k).join("/"))) return false;
+  }
+  return !prepared.folders.has(folded);
 }
 
 function withStemSuffix(path: string, suffix: string): string {

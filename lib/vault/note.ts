@@ -12,6 +12,7 @@ import {
 import type { FrontMatterModel, FrontMatterProblem, FrontMatterValue } from "./frontmatter.ts";
 import { foldCase } from "./fold.ts";
 import { isValidPath, pathMeetsRule7, prepareRule7Index, stemName, unsortedPath } from "./path.ts";
+import type { PreparedRule7 } from "./path.ts";
 import { isValidTag } from "./tags.ts";
 import { parseSaveCount } from "./savecount.ts";
 import { hasForbiddenPathChar, hasWhitespaceEnds } from "./unicode.ts";
@@ -53,8 +54,8 @@ export interface NoteReadOptions {
 
 /** The live paths of a vault, prepared once for many readNote calls. */
 export interface PreparedLivePaths {
-  /** The folded paths, for the rule 7 checks. */
-  rule7: ReadonlySet<string>;
+  /** The rule 7 index: the folded live paths and the folders of live notes. */
+  rule7: PreparedRule7;
   /** How many live notes each folded path holds, for the duplicate check. */
   foldedCounts: ReadonlyMap<string, number>;
 }

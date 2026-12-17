@@ -93,7 +93,7 @@ A path is valid when all of these hold:
 4. No segment has any of these: `\ / : * ? " < > | # [ ] ^`. (`/` separates segments. The others break a link, Markdown, or a file name on Windows.)
 5. The last segment ends in `.md` in lowercase and has a name before it. That name, and the part of it before the first dot, is not one of `con`, `prn`, `aux`, `nul`, `com1` to `com9`, `com¹`, `com²`, `com³`, `lpt1` to `lpt9`, `lpt¹`, `lpt²`, `lpt³`, in any mix of cases, because Windows cannot create such a file.
 6. The whole path is at most 1,024 code points.
-7. No segment equals the path of a live note, after NFC and full case folding. A client never creates `a.md` and `a.md/b.md`, because `a.md` would be a file and a folder at once.
+7. No folder of the path is a live note, and no live note is in a folder of the path. In other words: the path of no live note, followed by `/`, is the start of this path, and this path, followed by `/`, is not the start of a live note's path. A client never creates `a.md` and `a.md/b.md`, because `a.md` would be a file and a folder at once.
 
 **Folders** exist only because notes are in them. Version 1 has no folder item. A folder with no note is not part of the vault and is not exported.
 
@@ -113,6 +113,8 @@ A path is valid when all of these hold:
 | `notes/plan.markdown` | no | it does not end in `.md` |
 | `aux.md`, `nul.x.md` | no | a Windows device name |
 | `a.md/b.md` in a vault that has `a.md` | no | rule 7 |
+| `a.md` in a vault that has `a.md/b.md` | no | rule 7 |
+| `notes/plan.md` in a vault that has `plan.md` | yes | the same file name in another folder is another path |
 
 ## 6. Title, tags and properties
 
@@ -167,8 +169,8 @@ A link is unresolved when no note matches (a missing note) or when two live note
 **How the pass reads a body.** The pass reads the body line by line. It follows CommonMark with GFM for code blocks and code spans:
 
 1. **Columns.** Indent is counted in columns from the start of the line. A tab moves to the next multiple of four.
-2. **Quote marks.** Before a line is read, its block quote marks are removed: at each level, up to three columns, one `>`, and one space when one follows.
-3. **List items.** A line starts a list item when it holds `-`, `*` or `+`, or one to nine digits and `.` or `)`, and then a space or the end of the line, with less than four columns of indent. The item's column is where its content starts: the end of the marker plus one to four spaces. With no space after the marker, or five or more, it is one space past the marker. Items nest. An item ends at the first non-blank line that starts left of its column and does not continue its paragraph (rule 6).
+2. **Quote marks.** Before a line is read, its block quote marks are removed: at each level, up to three columns, one `>`, and one space when one follows. A blank line (a line with nothing but whitespace) ends every open quote, and a code block opened in one.
+3. **List items.** A line starts a list item when it holds `-`, `*` or `+`, or one to nine digits and `.` or `)`, and then a space or the end of the line, with less than four columns of indent. The item's column is where its content starts: the end of the marker plus one to four spaces. With no space after the marker, or five or more, it is one space past the marker. Items nest. A line that would interrupt an open paragraph starts an item only when something follows the marker on the line, and, for digits, only when the number is 1; otherwise the line is text of the paragraph. An item with nothing on its marker line ends at the next blank line. Every item ends at the first non-blank line that starts left of its column and does not continue its paragraph (rule 6).
 4. **Fenced code.** A line opens a fence when it starts with three or more backticks or tildes, less than four columns past its item's column, and a backtick fence has no backtick in the rest of the line. The fence ends at a line that holds a run of the same character, as long or longer, and nothing else; at the end of the item or quote it was opened in; or at the end of the body.
 5. **Indented code.** A non-blank line that starts four or more columns past its item's column is code when no paragraph is open. A paragraph is open after a line of text. A blank line, a fence, a heading (a line that starts with one to six `#` and a space, or a line of only `=` or only `-` under an open paragraph), a line of three or more `*`, `-` or `_` with nothing else, and a line of indented code close it. The block runs through blank lines until a line that starts less than four columns past the item's column, or the item or quote ends.
 6. **Continuation lines.** A non-blank line that starts left of an open item or quote continues the paragraph of that item or quote when a paragraph is open there and the line starts no fence, heading, thematic break, list item or quote. Such a line is text. In every other case the item or quote ends at that line, and so does a code block opened in it.
