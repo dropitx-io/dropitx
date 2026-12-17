@@ -1132,10 +1132,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const fetched = await transport.getItem(vaultId, record.id);
         check();
         if (!fetched.ok) {
-          await stopForRefusal(fetched.refusal, vaultId);
-          return; // stopForRefusal never returns
+          if (fetched.refusal.code === "item_not_found") {
+            current = null; // the server has no row: as for r = 0
+          } else {
+            await stopForRefusal(fetched.refusal, vaultId);
+            return; // stopForRefusal never returns
+          }
+        } else {
+          current = { kind: "item", item: fetched.value };
         }
-        current = { kind: "item", item: fetched.value };
       }
       if (current !== null && current.item.deleted) {
         // As success: the server already holds the tombstone this device asked for.
@@ -1151,14 +1156,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         report.pushed += 1;
         return;
       }
+      if (current === null) {
+        // The server has no row: as for r = 0.
+        const trash = await trashBase(null);
+        const change: VaultCommit = { vaultId, removedItems: [record.id] };
+        if (trash.length > 0) change.trash = trash;
+        await store.commit(change);
+        report.pushed += 1;
+        return;
+      }
       // A live item: the delete is dropped and the changed version is taken.
       record.pendingDelete = null;
       await store.commit({ vaultId, items: [record] });
-      if (current !== null) {
-        const decision = await applyRemote(vaultId, record, current.item, report);
-        report.refused += decision.refused;
-        await writeDecision(vaultId, decision);
-      }
+      const decision = await applyRemote(vaultId, record, current.item, report);
+      report.refused += decision.refused;
+      await writeDecision(vaultId, decision);
       return;
     }
     if (refusal.code === "item_not_found") {
@@ -1226,9 +1238,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     if (read.saveCount === null || !read.saveCount.ok) return { ok: false, code: "invalid-text" };
     const candidate = pathValue.value;
 
-    // Path rules: another live note's path, and rule 7.
-    const live = await pathsOf(vaultId);
-    check();
+    // Path rules: another live note's path, and rule 7. They run when the save
+    // creates the note or changes its path; with an unchanged path no other
+    // container is opened.
     let ownPath: string | null = null;
     if (existing !== null) {
       const current = currentContainer(existing);
@@ -1241,9 +1253,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
       }
     }
-    const taken = live.filter((one) => ownPath === null || !samePath(one, ownPath));
-    if (taken.some((one) => samePath(one, candidate))) return { ok: false, code: "path-taken" };
-    if (!pathMeetsRule7(candidate, prepareRule7Index(live))) return { ok: false, code: "path-rule7" };
+    const pathChanged = ownPath === null || !samePath(ownPath, candidate);
+    if (pathChanged) {
+      const live = await pathsOf(vaultId);
+      check();
+      const taken = live.filter((one) => ownPath === null || !samePath(one, ownPath));
+      if (taken.some((one) => samePath(one, candidate))) return { ok: false, code: "path-taken" };
+      if (!pathMeetsRule7(candidate, prepareRule7Index(live))) return { ok: false, code: "path-rule7" };
+    }
 
     // The size before encrypting (contract rule 5).
     const metaJson = JSON.stringify({ v: 1, name: candidate, mime: "text/markdown", kind: "text" });
@@ -1305,6 +1322,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
       }
       await store.putVaults(upserts);
+      check();
       return { added, gone };
     }),
 
@@ -1365,6 +1383,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         ? { ...known, name: storedName, goneOnServer: false, updatedAt: now() }
         : { id: remote.id, name: storedName, cursor: remote.cursor, goneOnServer: false, createdAt: now(), updatedAt: now() };
       await store.putVaults([record]);
+      check();
       return record;
     }),
 
@@ -1372,12 +1391,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const answer = await transport.deleteVault(vaultId);
       if (answer.ok) {
         await store.removeVault(vaultId);
+        check();
         return null;
       }
       check();
       if (answer.refusal.code === "vault_not_found") {
         await markVaultGone(vaultId);
         await store.removeVault(vaultId);
+        check();
         return null;
       }
       if (answer.refusal.code === "rate_limited") await stopRateLimited(answer.refusal);
@@ -1387,9 +1408,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
     syncVault: (vaultId) => run(async (check) => {
       await checkPaused();
+      check();
       const report = blankReport();
       await requireVault(vaultId);
+      check();
       await purgeTrash(vaultId);
+      check();
       await pullHalf(vaultId, check, report);
       await pushHalf(vaultId, check, report);
       return { ...report, code: "ok" as SyncCode, pausedUntil: null };
@@ -1397,6 +1421,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
     pullVault: (vaultId) => run(async (check) => {
       await checkPaused();
+      check();
       const report = blankReport();
       await pullHalf(vaultId, check, report);
       return { ...report, code: "ok" as SyncCode, pushed: 0, pausedUntil: null };
@@ -1404,6 +1429,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
     pushVault: (vaultId) => run(async (check) => {
       await checkPaused();
+      check();
       const report = blankReport();
       await pushHalf(vaultId, check, report);
       return { ...report, code: "ok" as SyncCode, pulled: 0, pausedUntil: null };
@@ -1450,7 +1476,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         pushAtRevision: existing.pending?.pushAtRevision ?? existing.server?.revision ?? 0,
         createdAt: now(),
         copyOf: existing.pending?.copyOf ?? null,
-        neverPush: existing.pending?.neverPush ?? false,
+        neverPush: false, // a save by the user clears neverPush; a new 409 on the create marks it again
       };
       // A save by the user clears the item's marks.
       await store.commit({
@@ -1472,6 +1498,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       check();
       if (existing.server !== null && existing.server.deleted) {
+        // The user deletes a note that holds an edit made after the delete: the edit goes to the trash.
+        if (existing.pending !== null) {
+          const entry = await trashEntryOf(vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
+          check();
+          await store.commit({
+            vaultId,
+            items: [{ ...existing, pending: null, marks: [], updatedAt: now() }],
+            trash: [entry],
+          });
+          return null;
+        }
         return null; // already a tombstone here
       }
       await store.commit({
