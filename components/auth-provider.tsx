@@ -11,6 +11,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import type { User } from "firebase/auth";
+import { useRouter } from "next/navigation";
 import {
   onAuthStateChanged,
   signInWithGoogle as fbGoogle,
@@ -24,6 +25,7 @@ import { auth } from "@/lib/firebase/client";
 import { authFetch } from "@/lib/api-client";
 import { readSessionProfile } from "@/lib/session-profile";
 import { notifyAccountKeyUserChanged } from "@/lib/account-key-session";
+import { settleAccount, ownChangeMade, type SettledAccount } from "@/lib/account-settled";
 
 export interface UserProfile {
   display_name: string | null;
@@ -69,11 +71,16 @@ async function postSessionLogout(): Promise<void> {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const lastProfileUid = useRef<string | null>(null);
   const lastSyncUid = useRef<string | null>(null);
+  // The account the callbacks have settled on; null until this tab's first callback.
+  const settledAccount = useRef<SettledAccount>(null);
+  // True while a sign-in, sign-up or sign-out this tab made itself is in flight.
+  const ownChange = useRef(false);
 
   const refreshProfile = useCallback(async () => {
     const current = auth.currentUser;
@@ -111,11 +118,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await refreshProfile();
   }, [refreshProfile]);
 
+  // A change made in another tab. The server-rendered parts of this page (the
+  // signed-in person in the sidebar, the dashboard pages) were rendered for the
+  // account of the session cookie when the page loaded, and nothing asks the
+  // server to render again: the tab kept showing the first account. Make the
+  // cookie the signed-in account's, then ask. The page stays: no reload, so what
+  // the account key and the editor dropped in place stays dropped.
+  const followAccountChangedElsewhere = useCallback(async (uid: string | null) => {
+    if (uid === null) {
+      // The other tab's sign-out cleared the cookie before this tab was told.
+      lastSyncUid.current = null;
+      router.refresh();
+      return;
+    }
+    const current = auth.currentUser;
+    if (!current || current.uid !== uid) return; // it moved again
+    const idToken = await current.getIdToken();
+    if (auth.currentUser?.uid !== uid) return; // it moved while the token was read
+    try {
+      await postSessionLogin(idToken);
+    } catch {
+      // Not minted here. The sign-in page mints it again if the refresh lands there.
+      return;
+    }
+    lastSyncUid.current = uid;
+    router.refresh();
+  }, [router]);
+
   useEffect(() => {
     handleRedirectResult()
       .then((u) => (u ? ensureSession() : Promise.resolve()))
       .catch(() => {});
     const unsub = onAuthStateChanged((u) => {
+      const uid = u?.uid ?? null;
+      const own = ownChange.current;
+      if (own) ownChange.current = false;
+      const next = settleAccount(settledAccount.current, { uid, own });
+      settledAccount.current = next.settled;
       setUser(u);
       setLoading(false);
       // The signed-in user left this tab — a sign-out here or in another tab, a
@@ -124,27 +163,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       notifyAccountKeyUserChanged(u);
       if (u) void refreshProfile();
       else setProfile(null);
+      if (next.follow) void followAccountChangedElsewhere(uid);
     });
     return () => unsub();
-  }, [ensureSession, refreshProfile]);
+  }, [ensureSession, refreshProfile, followAccountChangedElsewhere]);
 
   const signInWithGoogle = useCallback(async () => {
-    await fbGoogle();
+    await ownChangeMade(ownChange, () => fbGoogle());
     await ensureSession();
   }, [ensureSession]);
 
   const signInWithGitHub = useCallback(async () => {
-    await fbGitHub();
+    await ownChangeMade(ownChange, () => fbGitHub());
     await ensureSession();
   }, [ensureSession]);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
-    await fbEmail(email, password);
+    await ownChangeMade(ownChange, () => fbEmail(email, password));
     await ensureSession();
   }, [ensureSession]);
 
   const signUpWithEmail = useCallback(async (email: string, password: string, displayName?: string) => {
-    await fbSignUp(email, password, displayName);
+    await ownChangeMade(ownChange, () => fbSignUp(email, password, displayName));
     await ensureSession();
   }, [ensureSession]);
 
@@ -153,7 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     lastSyncUid.current = null;
     lastProfileUid.current = null;
     setProfile(null);
-    await fbSignOut();
+    await ownChangeMade(ownChange, () => fbSignOut());
   }, []);
 
   return (
