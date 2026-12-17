@@ -14,7 +14,6 @@ import type {
   StoredVault,
   SyncMeta,
   TrashEntry,
-  VaultCommit,
   VaultStore,
 } from "./store.ts";
 import { validateCommit } from "./store.ts";

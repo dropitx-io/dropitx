@@ -20,6 +20,7 @@ import { isNfc, hasWhitespaceEnds } from "./unicode.ts";
 import { readNote } from "./note.ts";
 import { modelValue } from "./frontmatter.ts";
 import { textFitsContainer } from "./container.ts";
+import { isMarkdownMime } from "../mime.ts";
 
 export interface VaultCrypto {
   seal(plaintext: Uint8Array, meta: { v: 1; name: string; mime: "text/markdown" | "text/plain"; kind: "text" }): Promise<{ blob: Uint8Array; dekWrapped: string }>;
@@ -557,7 +558,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     } catch {
       return refuseRemote(record, remote, digest);
     }
-    if (opened.meta.v !== 1 || opened.meta.mime !== "text/markdown" || opened.meta.kind !== "text") {
+    if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") {
       return refuseRemote(record, remote, digest);
     }
     let text: string;
