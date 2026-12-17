@@ -16,8 +16,8 @@
  * give the same result.
  */
 
-import { splitNoteText } from "./text.ts";
 import { MAX_SAVE_COUNT, parseSaveCount } from "./savecount.ts";
+import { findKeyLines } from "./note-text.ts";
 
 export const MERGE_MAX_LINES = 200_000;
 export const MERGE_MAX_STEPS = 16_000_000;
@@ -68,34 +68,14 @@ interface CountLine {
  * (rule 2). A text with no block, no such line, two such lines, or a value
  * `parseSaveCount` refuses, is a conflict.
  */
-function findCountLine(text: string, lines: string[]): CountLine | null {
-  if (lines[0] !== "---") return null;
-  let end = -1;
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i] === "---") {
-      end = i;
-      break;
-    }
-  }
-  if (end === -1) return null;
-  if (splitNoteText(text).block === null) return null;
-
-  let found: CountLine | null = null;
-  for (let i = 1; i < end; i++) {
-    const line = lines[i];
-    const colon = line.indexOf(":");
-    if (colon === -1) continue;
-    const rawKey = line.slice(0, colon);
-    if (rawKey.length === 0 || rawKey.startsWith(" ") || rawKey.startsWith("\t")) continue;
-    const trimmed = rawKey.trim();
-    const key = trimmed === '"dx-save-count"' ? "dx-save-count" : trimmed;
-    if (key !== "dx-save-count") continue;
-    if (found !== null) return null; // two such lines
-    const parsed = parseSaveCount(line.slice(colon + 1).trim());
-    if (!parsed.ok) return null;
-    found = { index: i, value: parsed.value };
-  }
-  return found;
+function findCountLine(text: string): CountLine | null {
+  const matches = findKeyLines(text, "dx-save-count");
+  if (matches.length !== 1) return null;
+  const raw = matches[0].raw;
+  const colon = raw.indexOf(":");
+  const parsed = parseSaveCount(raw.slice(colon + 1).trim());
+  if (!parsed.ok) return null;
+  return { index: matches[0].line, value: parsed.value };
 }
 
 function withPlaceholder(lines: string[], count: CountLine): string[] {
@@ -434,9 +414,9 @@ function mergeNoteTextChecked(base: string, ours: string, theirs: string): Merge
   const baseLineArr = base.split("\n");
   const oursLineArr = ours.split("\n");
   const theirsLineArr = theirs.split("\n");
-  const baseCount = findCountLine(base, baseLineArr);
-  const oursCount = findCountLine(ours, oursLineArr);
-  const theirsCount = findCountLine(theirs, theirsLineArr);
+  const baseCount = findCountLine(base);
+  const oursCount = findCountLine(ours);
+  const theirsCount = findCountLine(theirs);
   if (baseCount === null || oursCount === null || theirsCount === null) {
     return { ok: false, reason: "conflict" };
   }

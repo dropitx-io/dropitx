@@ -15,6 +15,8 @@ export * from "./links.ts";
 export * from "./savecount.ts";
 export * from "./container.ts";
 export * from "./merge.ts";
+export * from "./uuid.ts";
+export * from "./note-text.ts";
 export * from "./transport.ts";
 export * from "./api-types.ts";
 export * from "./transport-http.ts";
