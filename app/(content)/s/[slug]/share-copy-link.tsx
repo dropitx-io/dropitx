@@ -2,8 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
-/** The share bar's "Copy link": copies the share's full URL and confirms beside the button. */
-export function ShareCopyLink({ url }: { url: string }) {
+/**
+ * The share bar's "Copy link": copies the share's full URL and confirms beside
+ * the button. `copyCurrentHref` makes it copy the address as it is, fragment
+ * included — the encrypted page's link carries its key after `#`; the default
+ * stays today's behavior, the plain URL the server handed over.
+ */
+export function ShareCopyLink({ url, copyCurrentHref = false }: { url: string; copyCurrentHref?: boolean }) {
   const [status, setStatus] = useState("");
   const timer = useRef<number | undefined>(undefined);
 
@@ -11,10 +16,10 @@ export function ShareCopyLink({ url }: { url: string }) {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(url);
+      const target = copyCurrentHref ? window.location.href : url;
+      await navigator.clipboard.writeText(target);
       setStatus("Copied");
-    } catch (err: unknown) {
-      console.error("Copying the share link failed", err);
+    } catch {
       setStatus("Copy failed");
     }
     window.clearTimeout(timer.current);

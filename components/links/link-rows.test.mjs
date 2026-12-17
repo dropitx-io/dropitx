@@ -68,7 +68,7 @@ test("team rows keep only shares that still exist and default missing counts", (
     { created_at: null, shared_by: "u1", shares: { id: "1", slug: "s1", filename: null, title: "Plan", mime_type: null, view_count: null, file_size: null, created_at: null } },
   ]);
   assert.deepEqual(rows, [
-    { id: "1", slug: "s1", filename: "", title: "Plan", mime_type: "", view_count: 0, file_size: null, created_at: null, has_password: false, expires_at: null, burn_after_reading: false, burned: false },
+    { id: "1", slug: "s1", filename: "", title: "Plan", mime_type: "", view_count: 0, file_size: null, created_at: null, has_password: false, expires_at: null, burn_after_reading: false, burned: false, encrypted: false, enc_version: null, one_time_download: false },
   ]);
 });
 
