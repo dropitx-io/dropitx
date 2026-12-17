@@ -2,12 +2,14 @@
  * Tags.
  * Spec: docs/vault-item-format.md section 6 — the valid tag form, the same
  * tag (NFC + full case folding), the front matter list (cap 100, duplicates
- * removed keeping the first) and body tags (cap 1,000).
+ * removed keeping the first) and body tags (cap 1,000), found by the pass of
+ * section 7: one forward pass over the text outside code blocks and code
+ * spans, with everything else — raw HTML included — counted as text. The
+ * Markdown parser is never called, and bodyTags never throws.
  */
 
 import { foldCase } from "./fold.ts";
-import { parseMarkdownTree, textNodes } from "./markdown.ts";
-import { codeRanges, inlineHtmlEnd, inlineSpanEnd, treeFeasible } from "./text-scan.ts";
+import { codeRanges, createSpanResolver } from "./text-scan.ts";
 import { isNfc, isTagChar, isWhitespaceChar } from "./unicode.ts";
 import type { FrontMatterValue } from "./frontmatter.ts";
 
@@ -58,43 +60,26 @@ function candidatesOf(value: FrontMatterValue | undefined): FrontMatterValue[] {
 
 export const MAX_BODY_TAGS = 1000;
 
-/**
- * The body tags of a note: `#tag` with the `#` at the start of a line or right
- * after whitespace, outside code blocks and code spans, with an odd number of
- * backslashes turning it off. At most 1,000; the rest stay text. For a note
- * the parser handles quickly the tags come from the same remark tree the app
- * renders; for every other note (text-scan.treeFeasible) a linear scan of the
- * raw text takes over, with code excluded by text-scan's linear code ranges
- * and inline skips.
- */
-export function bodyTags(body: string): string[] {
-  return treeFeasible(body) ? bodyTagsFromTree(body) : bodyTagsByScan(body);
+export interface TagScan {
+  tags: string[];
+  /** "internal" when the pass failed unexpectedly; the tags are then empty. */
+  code: "internal" | null;
 }
 
-function bodyTagsFromTree(body: string): string[] {
-  const tags: string[] = [];
-  for (const slice of textNodes(parseMarkdownTree(body))) {
-    const text = body.slice(slice.start, slice.end);
-    let scan = 0;
-    while (scan < text.length && tags.length < MAX_BODY_TAGS) {
-      const hash = text.indexOf("#", scan);
-      if (hash === -1) break;
-      const at = slice.start + hash;
-      scan = hash + 1;
-      if (!startsTag(body, at)) continue;
-      const end = endOfTag(text, hash + 1);
-      const candidate = text.slice(hash + 1, end);
-      if (!isValidTag(candidate).valid) continue;
-      tags.push(candidate);
-    }
+/** The body tags of a note. Never throws. */
+export function bodyTags(body: string): TagScan {
+  try {
+    return { tags: bodyTagsByScan(body), code: null };
+  } catch {
+    return { tags: [], code: "internal" };
   }
-  return tags;
 }
 
 /** The linear scan: one forward pass over the text outside code. */
 function bodyTagsByScan(body: string): string[] {
   const tags: string[] = [];
   const ranges = codeRanges(body);
+  const spanEnd = createSpanResolver(body);
   const n = body.length;
   let rangeIdx = 0;
   let pos = 0;
@@ -105,19 +90,20 @@ function bodyTagsByScan(body: string): string[] {
       pos = ranges[rangeIdx].end;
     }
   };
+  const regionEnd = (after: number): number => {
+    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= after) rangeIdx += 1;
+    return rangeIdx < ranges.length && ranges[rangeIdx].start >= after ? ranges[rangeIdx].start : n;
+  };
 
   while (pos < n && tags.length < MAX_BODY_TAGS) {
     skipCode();
     if (pos >= n) break;
     const ch = body[pos];
     if (ch === "`") {
-      const spanEnd = inlineSpanEnd(body, pos, n);
-      pos = spanEnd === -1 ? pos + 1 : spanEnd;
-      continue;
-    }
-    if (ch === "<") {
-      const htmlEnd = inlineHtmlEnd(body, pos, n);
-      pos = htmlEnd === -1 ? pos + 1 : htmlEnd;
+      let k = 0;
+      while (pos + k < n && body[pos + k] === "`") k += 1;
+      const end = spanEnd(pos, k, regionEnd(pos + k));
+      pos = end === -1 ? pos + 1 : end;
       continue;
     }
     if (ch === "#") {

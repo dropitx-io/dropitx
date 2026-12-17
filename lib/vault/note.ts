@@ -24,7 +24,8 @@ export type NoteProblem =
   | "meta-path-mismatch"
   | "save-count-invalid"
   | "title-invalid"
-  | "tag-invalid";
+  | "tag-invalid"
+  | "internal-error";
 
 /** The problems that make a client mark a note (section 8, rows 1 to 7). */
 const MARKING: ReadonlySet<NoteProblem> = new Set([
@@ -35,6 +36,7 @@ const MARKING: ReadonlySet<NoteProblem> = new Set([
   "duplicate-path",
   "meta-path-mismatch",
   "save-count-invalid",
+  "internal-error",
 ]);
 
 export interface NoteReadOptions {
@@ -73,8 +75,16 @@ function titleFallback(title: FrontMatterValue | undefined): string | null {
   return null;
 }
 
-/** Read a note's text with its id; reports the body, the model, the problems and the shown path. */
+/** Read a note's text with its id; reports the body, the model, the problems and the shown path. Never throws. */
 export function readNote(bytes: Uint8Array, id: string, options: NoteReadOptions = {}): NoteRead {
+  try {
+    return readNoteChecked(bytes, id, options);
+  } catch {
+    return finish("", null, unsortedPath(id), ["internal-error"], null, null, null);
+  }
+}
+
+function readNoteChecked(bytes: Uint8Array, id: string, options: NoteReadOptions): NoteRead {
   const decoded = decodeNoteText(bytes);
   if (!decoded.ok) return { ok: false, code: "utf8" };
   const text = decoded.text;

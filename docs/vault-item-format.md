@@ -127,7 +127,7 @@ A path is valid when all of these hold:
 
 A client keeps at most 100 tags in the list and removes duplicates. Two tags are the same tag when they are equal after NFC and after full case folding (section 5). A tag with a `/` is nested: a search for `project` also matches `project/alpha`.
 
-**Tags in the body.** A `#tag` in the body is a tag of the note too. The `#` must be at the start of a line or right after whitespace. The tag ends at the first character outside the set above. A `#` inside a code block, an inline code span or the front matter is not a tag, and `\#` is not a tag. A client reads body tags into its index and never copies them into the front matter: the text is the user's. It indexes at most 1,000 body tags of one note. The rest stay text.
+**Tags in the body.** A `#tag` in the body is a tag of the note too. The `#` must be at the start of a line or right after whitespace. The tag ends at the first character outside the set above. A `#` inside a code block, an inline code span or the front matter is not a tag, and `\#` is not a tag. A client reads body tags into its index and never copies them into the front matter: the text is the user's. It finds them by the pass of section 7, outside code, and it indexes at most 1,000 body tags of one note. The rest stay text.
 
 ```markdown
 Status: #project/alpha #wip. Not tags: #2026, a#b, \#x.
@@ -162,7 +162,7 @@ A link is a wikilink. Version 1 reads these forms:
 
 A link is unresolved when no note matches (a missing note) or when two live notes match (an ambiguous link). An ambiguous link can happen only when two items claim one path or one name (section 8). Version 1 never guesses. It shows the link as unresolved and keeps the text as the user wrote it. The heading and the block part are not checked in version 1. A link label is text to show and nothing else.
 
-**Where links count.** `[[` inside a code block or an inline code span is not a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. Code blocks and code spans are those of CommonMark with GFM, and a client finds links in the same Markdown tree that it renders. A Markdown link such as `[text](plan.md)` stays text in version 1. A client indexes at most 1,000 links of one note. The rest stay text.
+**Where links count.** A client finds links with one forward pass over the text outside code blocks and code spans (those of CommonMark with GFM). `[[` inside a code block or a code span is not a link. Everything else is text, raw HTML included: a link inside raw HTML is a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. A Markdown link such as `[text](plan.md)` stays text in version 1. The pass is the client's own scanner, and it never waits for a Markdown parser: a hostile body can make a parser slow, or make it throw. A client indexes at most 1,000 links of one note. The rest stay text.
 
 **Backlinks** are the reverse of the link index, built on the device. No item stores a backlink.
 
@@ -269,14 +269,15 @@ A DropItX client must:
 10. Resolve links as section 7 says, and keep an unresolved link as it is written.
 11. Show a conflict copy as one by `dx-conflict-copy-of`. A note without that key is never shown as a conflict copy, whatever its name.
 12. Read the front matter as section 4 says: bounded before the parser, no anchor or alias, at most 32 levels deep, so that one bad note never stops a pull or an import.
-13. On import, read entry by entry, count the bytes it really decompresses, decompress with a hard stop, and never replace a note (section 10).
+13. Find links and body tags with a pass of its own that never waits for a Markdown parser (section 7).
+14. On import, read entry by entry, count the bytes it really decompresses, decompress with a hard stop, and never replace a note (section 10).
 
 A DropItX client must never:
 
-14. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
-15. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked. They also never go into the tab title, the URL, a worker's cache or storage, or an error reporter. A lock clears them from every page, dialog and worker.
-16. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network. The body is Markdown rendered as text, and raw HTML is never rendered. An image in the body never causes a request: no remote image is fetched. A link in the body opens only on a click by the user on the rendered link, after a confirm, and only with the `http` and `https` schemes. Every other scheme stays text.
-17. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. An error message that quotes a note is not logged either: a client logs the code of an error and its line and column, never the message of the parser. Text that a command prints because the user asked for that note is output, not a log.
+15. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
+16. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked. They also never go into the tab title, the URL, a worker's cache or storage, or an error reporter. A lock clears them from every page, dialog and worker.
+17. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network. The body is Markdown rendered as text, and raw HTML is never rendered. An image in the body never causes a request: no remote image is fetched. A link in the body opens only on a click by the user on the rendered link, after a confirm, and only with the `http` and `https` schemes. Every other scheme stays text.
+18. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. An error message that quotes a note is not logged either: a client logs the code of an error and its line and column, never the message of the parser. Text that a command prints because the user asked for that note is output, not a log.
 
 ## 12. Changes to this document
 

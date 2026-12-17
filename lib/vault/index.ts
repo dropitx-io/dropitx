@@ -14,3 +14,4 @@ export * from "./tags.ts";
 export * from "./links.ts";
 export * from "./savecount.ts";
 export * from "./container.ts";
+export * from "./markdown.ts";

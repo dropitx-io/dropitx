@@ -1,43 +1,24 @@
 /**
- * Linear code-region scanning for links and body tags.
+ * Linear code-region scanning for links and body tags — the index pass of
+ * docs/vault-item-format.md sections 6 and 7 (rule 13 of section 11): one
+ * forward pass over the text outside code blocks and code spans; everything
+ * else is text, raw HTML included, so no HTML is skipped here.
  *
- * The app renders with remark-parse/micromark, and the contract wants links
- * found in the tree it renders — but that parser is quadratic on
- * bracket-heavy input (measured with micromark 4.0.2: 16 KiB of "[[ ]" =
- * 33 ms, 64 KiB = 2.8 s, 256 KiB = 26 s) and costs about 0.5-1 µs per
- * character in general (1 MiB of prose = 557 ms, 1 MiB of "\\#a " = 1074 ms),
- * so a one-megabyte note would blow any index-build budget before the first
- * scan. findLinks and bodyTags therefore use the rendered tree for notes the
- * parser handles quickly (treeFeasible) and this module's linear scan of the
- * raw text for the rest: fenced code, indented code, inline code spans and
- * inline HTML are skipped by the shapes of CommonMark. The scan mirrors the
- * tree, not the parser: on list-item indents and raw-HTML block edges the
- * two can disagree.
+ * The Markdown parser is never involved: it is quadratic on bracket-heavy
+ * input and breaks on table rows and nested quotes (the measurements are in
+ * markdown.ts's header). Every forward search in this module is cached and
+ * monotone — a search never starts before a previous result — so the pass is
+ * linear on every input shape measured so far.
+ *
+ * The scan mirrors CommonMark with GFM for the constructs it skips, within
+ * these limits: fences at any indent are tracked without list context, and
+ * an inline code span's reach ends at a blank line. The scan is the index's
+ * own reader, not a re-implementation of the parser.
  */
 
 export interface Range {
   start: number;
   end: number;
-}
-
-/** A body over this size goes to the linear scan, whatever it holds. */
-export const TREE_MAX_LENGTH = 131072;
-
-/** A body with more `[` or `]` than this goes to the linear scan: micromark's link resolution grows with their square. */
-export const TREE_MAX_BRACKETS = 2000;
-
-/** True when the remark tree is the cheap, safe way to read this body. */
-export function treeFeasible(body: string): boolean {
-  if (body.length > TREE_MAX_LENGTH) return false;
-  let brackets = 0;
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body[i];
-    if (ch === "[" || ch === "]") {
-      brackets += 1;
-      if (brackets > TREE_MAX_BRACKETS) return false;
-    }
-  }
-  return true;
 }
 
 /** The leading run of backticks or tildes of a line's content, or null. */
@@ -133,10 +114,69 @@ export function codeRanges(body: string): Range[] {
   return ranges;
 }
 
+interface SpanCacheEntry {
+  /** How far the search for this run length has already looked. */
+  upTo: number;
+  /** A verified closing run's end position, or -1 when none was found up to upTo. */
+  closeAt: number;
+}
+
+/**
+ * A span resolver for one body: resolves the code span that opens with the
+ * backtick run at `at` (which runs to `at + k`) to the position one past its
+ * closing run of exactly k backticks, or -1 when none closes it before a
+ * blank line or before `limit`. The callers pass the start of the next code
+ * range as the limit: a line that opens code ends the paragraph, so a span
+ * never reaches into it. One resolver per scan; the searches are cached per
+ * run length and region, and monotone — a stream of never-closing spans
+ * stays linear.
+ */
+export function createSpanResolver(body: string): (at: number, k: number, limit: number) => number {
+  const cache = new Map<string, SpanCacheEntry>();
+  return (at: number, k: number, limit: number): number => {
+    const key = `${k}:${limit}`;
+    const entry = cache.get(key) ?? { upTo: -1, closeAt: -1 };
+    cache.set(key, entry);
+    if (entry.closeAt > at) return entry.closeAt;
+    if (entry.closeAt === -1 && entry.upTo > at + k) return -1;
+    let j = Math.max(entry.upTo, at + k);
+    while (j < limit) {
+      const ch = body[j];
+      if (ch === "`") {
+        let m = 0;
+        while (j < limit && body[j] === "`") {
+          m += 1;
+          j += 1;
+        }
+        if (m === k) {
+          entry.upTo = j;
+          entry.closeAt = j;
+          return j;
+        }
+        entry.upTo = j;
+      } else if (ch === "\n") {
+        let l = j + 1;
+        while (l < limit && (body[l] === " " || body[l] === "\t")) l += 1;
+        if (l >= limit || body[l] === "\n") {
+          entry.upTo = l;
+          entry.closeAt = -1;
+          return -1;
+        }
+        j += 1;
+      } else {
+        j += 1;
+      }
+    }
+    entry.upTo = limit;
+    entry.closeAt = -1;
+    return -1;
+  };
+}
+
 /**
  * One past the closing backtick run of the code span that opens with the run
- * at `at`, or -1 when no run of exactly that length closes it before a blank
- * line (a code span cannot hold a blank line).
+ * at `at`, or -1 when none closes it before a blank line. Single-shot form
+ * without a cache; the scans use createSpanResolver instead.
  */
 export function inlineSpanEnd(body: string, at: number, limit: number): number {
   let k = 0;
@@ -165,32 +205,4 @@ export function inlineSpanEnd(body: string, at: number, limit: number): number {
     }
   }
   return -1;
-}
-
-/**
- * One past the end of the inline HTML that starts at `at`, or -1 when it is
- * no tag shape: comments, processing instructions, declarations, CDATA and
- * open or close tags, all closed on the line that opens them.
- */
-export function inlineHtmlEnd(body: string, at: number, limit: number): number {
-  if (body[at] !== "<") return -1;
-  const rest = body.slice(at, Math.min(limit, at + 512));
-  if (rest.startsWith("<!--")) {
-    const end = body.indexOf("-->", at + 4);
-    return end === -1 || end >= limit ? -1 : end + 3;
-  }
-  if (rest.startsWith("<?")) {
-    const end = body.indexOf("?>", at + 2);
-    return end === -1 || end >= limit ? -1 : end + 2;
-  }
-  if (rest.startsWith("<![CDATA[")) {
-    const end = body.indexOf("]]>", at + 9);
-    return end === -1 || end >= limit ? -1 : end + 3;
-  }
-  if (!/^<\/?[A-Za-z]/.test(rest)) return -1;
-  const gt = body.indexOf(">", at);
-  if (gt === -1 || gt >= limit) return -1;
-  const line = body.slice(at, gt + 1);
-  if (line.includes("\n") || line.includes("<")) return -1;
-  return gt + 1;
 }

@@ -1,29 +1,29 @@
 /**
  * Links.
- * Spec: docs/vault-item-format.md section 7 — wikilinks in the Markdown tree
- * the app renders, their target/label/part, the embed flag, and the five
- * resolution steps against the live notes.
+ * Spec: docs/vault-item-format.md section 7 — one forward pass over the text
+ * outside code blocks and code spans; everything else is text, raw HTML
+ * included. The Markdown parser is never called (rule 13 of section 11): the
+ * parser is quadratic on bracket-heavy bodies and breaks on table rows and
+ * nested quotes, and one hostile note must never stop the index.
  *
- * Two readers, one result shape. For a note the parser handles quickly
- * (text-scan.treeFeasible) the links come from the same remark tree the app
- * renders. For every other note — a body over 128 KiB, or one with more than
- * 2,000 brackets, which micromark resolves in time quadratic in their count
- * — a linear scan of the raw text takes over: one forward pass that never
- * rescans text before a previous end, never slices a candidate before its
- * target part is known to fit, and resumes after what it consumed. Code is
- * excluded by text-scan's linear code ranges and inline skips.
+ * The pass keeps a monotone forward cache for every search — the next `]]`,
+ * `|`, `#` and the next closing backtick run — so no search starts before a
+ * previous result, and it drops a candidate whose target part is over 2,048
+ * UTF-16 units before slicing it (a target is at most 1,024 code points; the
+ * limit is on the target part, not on a label). findLinks never throws.
  */
 
 import { foldCase } from "./fold.ts";
-import { parseMarkdownTree, textNodes } from "./markdown.ts";
+import { codeRanges, createSpanResolver } from "./text-scan.ts";
 import { trimWhitespace } from "./unicode.ts";
-import { codeRanges, inlineHtmlEnd, inlineSpanEnd, treeFeasible } from "./text-scan.ts";
 
 export const MAX_TARGET_CODE_POINTS = 1024;
 export const MAX_LINKS = 1000;
 
 /** A target part longer than this many UTF-16 units is over the code point cap for sure. */
 const TARGET_UNIT_PREFILTER = 2048;
+
+export type IndexScanFailure = "internal";
 
 export interface Link {
   /** The text between `[[` and the first `|` or `#`, trimmed, one trailing `.md` removed. */
@@ -40,72 +40,32 @@ export interface Link {
   end: number;
 }
 
-/** The links of a body. */
-export function findLinks(body: string): Link[] {
-  return treeFeasible(body) ? linksFromTree(body) : linksByScan(body);
+export interface LinkScan {
+  links: Link[];
+  /** "internal" when the pass failed unexpectedly; the links are then empty. */
+  code: IndexScanFailure | null;
 }
 
-function linksFromTree(body: string): Link[] {
-  const links: Link[] = [];
-  for (const slice of textNodes(parseMarkdownTree(body))) {
-    const text = body.slice(slice.start, slice.end);
-    // Forward caches, all monotone: -2 unknown, -1 searched with no match
-    // ahead, otherwise the position found. Each search starts where the last
-    // one could no longer serve, so the pass stays linear.
-    let scan = 0;
-    let close = -2;
-    let pipeAt = -2;
-    let hashAt = -2;
-    while (scan < text.length && links.length < MAX_LINKS) {
-      const open = text.indexOf("[[", scan);
-      if (open === -1) break;
-      const after = open + 2;
-      scan = after;
-      if (backslashesBefore(body, slice.start + open) % 2 === 1) continue;
-
-      if (close === -2 || (close !== -1 && close < after)) {
-        close = text.indexOf("]]", after);
-        if (close === -1) break; // no further link end anywhere in this node
-      }
-      if (pipeAt === -2 || (pipeAt !== -1 && pipeAt < after)) {
-        pipeAt = text.indexOf("|", after);
-      }
-      if (hashAt === -2 || (hashAt !== -1 && hashAt < after)) {
-        hashAt = text.indexOf("#", after);
-      }
-      const pipe = pipeAt !== -1 && pipeAt < close ? pipeAt : -1;
-      const hash = hashAt !== -1 && hashAt < close ? hashAt : -1;
-      const split = pipe !== -1 && hash !== -1 ? Math.min(pipe, hash) : pipe !== -1 ? pipe : hash;
-
-      // The limit is on the target part: over 2,048 UTF-16 units it is
-      // surely over 1,024 code points — drop the candidate without slicing.
-      const targetEnd = split === -1 ? close : split;
-      if (targetEnd - after > TARGET_UNIT_PREFILTER) {
-        scan = close + 2;
-        continue;
-      }
-      const targetPart = text.slice(after, targetEnd);
-      if ([...targetPart].length > MAX_TARGET_CODE_POINTS) {
-        scan = close + 2;
-        continue;
-      }
-
-      const embed = slice.start + open > 0 && body[slice.start + open - 1] === "!";
-      links.push(buildLink(targetPart, split === -1 ? null : { at: text[split], rest: text.slice(split + 1, close) }, embed, slice.start + open, slice.start + close + 2));
-      scan = close + 2;
-    }
+/** The links of a body. Never throws. */
+export function findLinks(body: string): LinkScan {
+  try {
+    return { links: linksByScan(body), code: null };
+  } catch {
+    return { links: [], code: "internal" };
   }
-  return links;
 }
 
 /** The linear scan: one forward pass over the text outside code. */
 function linksByScan(body: string): Link[] {
   const links: Link[] = [];
   const ranges = codeRanges(body);
+  const spanEnd = createSpanResolver(body);
   const n = body.length;
   let rangeIdx = 0;
   let pos = 0;
-  // Monotone forward caches for the region in view, as in linksFromTree.
+  // Monotone forward caches: -2 unknown, -1 searched with no match ahead,
+  // otherwise the position found. A search never starts before a previous
+  // result, so the pass stays linear.
   let close = -2;
   let pipeAt = -2;
   let hashAt = -2;
@@ -126,13 +86,10 @@ function linksByScan(body: string): Link[] {
     if (pos >= n) break;
     const ch = body[pos];
     if (ch === "`") {
-      const spanEnd = inlineSpanEnd(body, pos, n);
-      pos = spanEnd === -1 ? pos + 1 : spanEnd;
-      continue;
-    }
-    if (ch === "<") {
-      const htmlEnd = inlineHtmlEnd(body, pos, n);
-      pos = htmlEnd === -1 ? pos + 1 : htmlEnd;
+      let k = 0;
+      while (pos + k < n && body[pos + k] === "`") k += 1;
+      const end = spanEnd(pos, k, regionEnd(pos + k));
+      pos = end === -1 ? pos + 1 : end;
       continue;
     }
     if (ch === "[" && body.startsWith("[[", pos)) {

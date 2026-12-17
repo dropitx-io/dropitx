@@ -1,0 +1,605 @@
+[
+ {
+  "id": "C01",
+  "body": "See [[plan]] and ![[other|label]].\n\n```md\n[[in-fence]]\n```\n\n`[[in-code]]` and \\[[off]].\n\n    [[indented]]\n\n<div>[[in-html]]</div>\n\n[ref]: http://x\n\n[[a]] [[a#b|c]] [[ d.md ]]",
+  "links": [
+   {
+    "start": 4,
+    "end": 12,
+    "target": "plan",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 18,
+    "end": 33,
+    "target": "other",
+    "label": "label",
+    "part": null,
+    "embed": true
+   },
+   {
+    "start": 112,
+    "end": 123,
+    "target": "in-html",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 148,
+    "end": 153,
+    "target": "a",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 154,
+    "end": 163,
+    "target": "a",
+    "label": "c",
+    "part": "b",
+    "embed": false
+   },
+   {
+    "start": 164,
+    "end": 174,
+    "target": "d",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C02",
+  "body": "# Title #tag\n\nline with #a/b and a#b and \\#x and `#code` and #2026\n\n```\n#fence\n```\n",
+  "links": [],
+  "tags": [
+   "tag",
+   "a/b"
+  ]
+ },
+ {
+  "id": "C03",
+  "body": "[[a]]]] [[b|c|d]] [[e#f|g]] [[h\n[[ [[i]]\n\n> quote [[q]]\n\n- item [[i2]]\n\n<!-- [[comment]] -->\n\n<span>[[span]]</span>",
+  "links": [
+   {
+    "start": 0,
+    "end": 5,
+    "target": "a",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 8,
+    "end": 17,
+    "target": "b",
+    "label": "c|d",
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 18,
+    "end": 27,
+    "target": "e",
+    "label": "g",
+    "part": "f",
+    "embed": false
+   },
+   {
+    "start": 28,
+    "end": 40,
+    "target": "h\n[[ [[i",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 50,
+    "end": 55,
+    "target": "q",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 64,
+    "end": 70,
+    "target": "i2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 77,
+    "end": 88,
+    "target": "comment",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 100,
+    "end": 108,
+    "target": "span",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C04",
+  "body": "Paragraph with [[one]] then\na lazy line with [[two]].\n\n1. first [[three]]\n2. second\n   - nested [[four]]\n\n---\n\n## Heading with [[five]]\n",
+  "links": [
+   {
+    "start": 15,
+    "end": 22,
+    "target": "one",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 45,
+    "end": 52,
+    "target": "two",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 64,
+    "end": 73,
+    "target": "three",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 96,
+    "end": 104,
+    "target": "four",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 127,
+    "end": 135,
+    "target": "five",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C05",
+  "body": "| col | col |\n| --- | --- |\n| [[six]] | `[[seven]]` |\n| a \\| b | [[eight]] |\n\nSetext\n======\n\n[[nine]]\n",
+  "links": [
+   {
+    "start": 30,
+    "end": 37,
+    "target": "six",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 65,
+    "end": 74,
+    "target": "eight",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 93,
+    "end": 101,
+    "target": "nine",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C06",
+  "body": "~~~\n[[tilde-fence]]\n~~~\n\n```` md\n```\n[[nested-fence]]\n```\n````\n\n`` code with ` inside `` and [[ten]]\n",
+  "links": [
+   {
+    "start": 93,
+    "end": 100,
+    "target": "ten",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C07",
+  "body": "<!--\nmulti line [[comment2]]\n-->\n\n<div class=\"x\">\n  [[block-html]]\n</div>\n\nText <span title=\"[[attr]]\">[[inline-html]]</span> after.\n",
+  "links": [
+   {
+    "start": 16,
+    "end": 28,
+    "target": "comment2",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 52,
+    "end": 66,
+    "target": "block-html",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 93,
+    "end": 101,
+    "target": "attr",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 103,
+    "end": 118,
+    "target": "inline-html",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C08",
+  "body": "Tiếng Việt với [[liên-kết]] và dấu:ế, ộ. 日本語の[[リンク]] هنا [[رابط]] 👨‍👩‍👧[[emoji]] é́ combining.\n",
+  "links": [
+   {
+    "start": 15,
+    "end": 27,
+    "target": "liên-kết",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 45,
+    "end": 52,
+    "target": "リンク",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 57,
+    "end": 65,
+    "target": "رابط",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 74,
+    "end": 83,
+    "target": "emoji",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C09",
+  "body": "Term\n: definition [[dl]]\n\n    code after paragraph continuation?\n\n[[eleven]]\n\n> quoted\n> [[twelve]] in quote\n> > nested [[thirteen]]\n\n```py\n# not a tag\n```\n\nx #real-tag y",
+  "links": [
+   {
+    "start": 18,
+    "end": 24,
+    "target": "dl",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 66,
+    "end": 76,
+    "target": "eleven",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 89,
+    "end": 99,
+    "target": "twelve",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 120,
+    "end": 132,
+    "target": "thirteen",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": [
+   "real-tag"
+  ]
+ },
+ {
+  "id": "C10",
+  "body": "A link [[a|label with ]] bracket]] and [[b]]]].\n\n![[image.png]] ![[note#head|alt]]\n\n[[ folder/note ]] [[folder/note]] [[FOLDER/NOTE]]\n",
+  "links": [
+   {
+    "start": 7,
+    "end": 24,
+    "target": "a",
+    "label": "label with ",
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 39,
+    "end": 44,
+    "target": "b",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 50,
+    "end": 63,
+    "target": "image.png",
+    "label": null,
+    "part": null,
+    "embed": true
+   },
+   {
+    "start": 65,
+    "end": 82,
+    "target": "note",
+    "label": "alt",
+    "part": "head",
+    "embed": true
+   },
+   {
+    "start": 84,
+    "end": 101,
+    "target": "folder/note",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 102,
+    "end": 117,
+    "target": "folder/note",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 118,
+    "end": 133,
+    "target": "FOLDER/NOTE",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C11",
+  "body": "***bold italic [[fourteen]]*** _em [[fifteen]]_ ~~strike [[sixteen]]~~\n\nhttps://example.com/[[url]] and www.x.y/[[www]] <http://a/[[autolink]]>\n",
+  "links": [
+   {
+    "start": 15,
+    "end": 27,
+    "target": "fourteen",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 35,
+    "end": 46,
+    "target": "fifteen",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 57,
+    "end": 68,
+    "target": "sixteen",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 92,
+    "end": 99,
+    "target": "url",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 112,
+    "end": 119,
+    "target": "www",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 130,
+    "end": 142,
+    "target": "autolink",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C12",
+  "body": "[[one]] on line one\\\n[[two]] after hard break  \n[[three]] after two spaces\n\n\\[[escaped]] \\\\[[not-escaped]] \\\\\\[[escaped3]]\n",
+  "links": [
+   {
+    "start": 0,
+    "end": 7,
+    "target": "one",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 21,
+    "end": 28,
+    "target": "two",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 48,
+    "end": 57,
+    "target": "three",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 91,
+    "end": 106,
+    "target": "not-escaped",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C13",
+  "body": "Text <b>bold [[bold-link]]</b> and <a href=\"x\">anchor [[a-link]]</a> and a stray < bracket [[after-stray]].\n\nA pipe inside a link [[p|q#r]] and hash [[h#i|j]].\n",
+  "links": [
+   {
+    "start": 13,
+    "end": 26,
+    "target": "bold-link",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 54,
+    "end": 64,
+    "target": "a-link",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 91,
+    "end": 106,
+    "target": "after-stray",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 130,
+    "end": 139,
+    "target": "p",
+    "label": "q#r",
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 149,
+    "end": 158,
+    "target": "h",
+    "label": "j",
+    "part": "i",
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C14",
+  "body": "Indent\n\n  two spaces [[two-sp]]\n\n\ttab [[tab]]\n\n      six [[six]]\n\n\tcode?\n\n[[last]]\n",
+  "links": [
+   {
+    "start": 21,
+    "end": 31,
+    "target": "two-sp",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 74,
+    "end": 82,
+    "target": "last",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C15",
+  "body": "Fence with info ```ruby\ncode [[c1]]\n```\n\nFence indented\n  ```\n  [[c2]]\n  ```\n\nAfter fence [[after]]\n",
+  "links": [
+   {
+    "start": 29,
+    "end": 35,
+    "target": "c1",
+    "label": null,
+    "part": null,
+    "embed": false
+   },
+   {
+    "start": 64,
+    "end": 70,
+    "target": "c2",
+    "label": null,
+    "part": null,
+    "embed": false
+   }
+  ],
+  "tags": []
+ },
+ {
+  "id": "C16",
+  "body": "Trailing\n```\n[[unclosed-fence]]\n[[still-inside]]",
+  "links": [],
+  "tags": []
+ }
+]

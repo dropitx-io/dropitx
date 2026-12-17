@@ -4,7 +4,7 @@
 // here and asserted by byteLength below, never by hand.
 // Run from the repo root: node scripts/generate-vault-vectors.mjs
 
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 const bytes = (text) => Buffer.byteLength(text, "utf8");
 const hexOf = (text) => Buffer.from(text, "utf8").toString("hex");
@@ -518,6 +518,53 @@ groups.V14 = [
     id: ID, note: "---\npath: a.md\ntags: [ok, 2026]\ndx-save-count: 1\n---\nbody\n",
     expect: { shownPath: "a.md", problems: ["tag-invalid"], marked: false, tags: ["ok"] },
   },
+];
+
+// CORPUS — the 16 hand-derived notes of round 2 (lib/vault/corpus-links-expected.json):
+// the exact links and body tags the scan must give, offsets included.
+groups.CORPUS = JSON.parse(
+  readFileSync(new URL("../lib/vault/corpus-links-expected.json", import.meta.url), "utf8"),
+);
+
+// V14b — the R2 timing shapes: both readers stay under 500 ms on 1 MiB of each.
+const over = (text, label) => {
+  if (Buffer.byteLength(text, "utf8") < 1048576) throw new Error(`${label}: under 1 MiB`);
+  return text;
+};
+const anchorOpen = "<a href=".repeat(MIB / 8 + 1);
+over(anchorOpen, "anchorOpen");
+const anchorAttr = '<a href="x'.repeat(Math.ceil(MIB / 10));
+over(anchorAttr, "anchorAttr");
+const tickX = "`x".repeat(MIB / 2);
+over(tickX, "tickX");
+const tickPair = "``x`".repeat(MIB / 4);
+over(tickPair, "tickPair");
+const tildes = "~~~".repeat(Math.ceil(MIB / 3));
+over(tildes, "tildes");
+const openFence = "```\n" + "some [[a]] line of the never closing fence\n".repeat(Math.ceil((MIB - 4) / 42));
+over(openFence, "openFence");
+const indentedLinks = "    [[a]]\n".repeat(Math.ceil(MIB / 10));
+over(indentedLinks, "indentedLinks");
+const tableRows = "|---|---|".repeat(Math.ceil(MIB / 9));
+over(tableRows, "tableRows");
+const quoteLines = "> ".repeat(MIB / 2);
+over(quoteLines, "quoteLines");
+const mixedShapes = (
+  "<a href=" + "|---|---|" + "> " + "``x`" + "`x" + "~~~\n" + "```\n[[a]]\n" + "    [[a]]\n"
+).repeat(Math.ceil(MIB / 48));
+over(mixedShapes, "mixedShapes");
+
+groups.V14T = [
+  { name: "1 MiB of <a href= gives no link", body: anchorOpen, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: '1 MiB of <a href="x gives no link', body: anchorAttr, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of `x gives no link", body: tickX, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of ``x` gives no link", body: tickPair, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of ~~~ gives no link", body: tildes, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of an open fence with [[a]] lines gives no link", body: openFence, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of indented [[a]] lines gives no link", body: indentedLinks, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of |---|---| table rows gives no link", body: tableRows, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of > quote lines gives no link", body: quoteLines, kind: "both", maxLinks: 0, maxTags: 0, maxMs: 500 },
+  { name: "1 MiB of every hostile shape mixed stays bounded", body: mixedShapes, kind: "both", maxLinks: 1000, maxTags: 1000, maxMs: 500 },
 ];
 
 const vectors = { format: "vault-item-format-1", spec: "docs/vault-item-format.md", groups };
