@@ -152,7 +152,7 @@ A link is a wikilink. Version 1 reads these forms:
 
 **Where a link ends.** A link ends at the first `]]`. A `[[` with no `]]` after it is text. A target is at most 1,024 code points. A longer one is text.
 
-**Resolution.** The target is the text between `[[` and the first `|` or `#`, with the whitespace at its ends removed. A client walks these steps and stops at the first one that matches:
+**Resolution.** The target is the text between `[[` and the first `|` or `#`, with the whitespace at its ends removed, and with one trailing `.md` removed. A client walks these steps and stops at the first one that matches:
 
 1. A live note whose path without `.md` equals the target exactly.
 2. A live note whose path without `.md` equals the target after NFC and full case folding.
