@@ -120,7 +120,7 @@ Apply migrations locally with `supabase db push` after editing.
 
 | Package | Purpose |
 |---------|---------|
-| `next@16.2.4` | React metaframework with App Router |
+| `next@16.5.2` | React metaframework with App Router |
 | `react@19.2.4` | React core |
 | `@supabase/ssr@0.10.2` | Supabase SSR (session management) |
 | `@codemirror/*` | Markdown editor with extensions |

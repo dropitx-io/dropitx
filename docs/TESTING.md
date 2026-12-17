@@ -4,7 +4,7 @@
 
 This document describes the current testing situation for the DropItX Next.js frontend honestly, then recommends a starter setup. Every claim below is grounded in a real file in this repository.
 
-Runtime: Next.js 16.2.4 (App Router, React 19.2.4), shipped as a Docker image. Firebase provides sign-in; every data call goes to the separate FastAPI backend at `NEXT_PUBLIC_API_URL`.
+Runtime: Next.js 16.5.2 (App Router, React 19.2.4), shipped as a Docker image. Firebase provides sign-in; every data call goes to the separate FastAPI backend at `NEXT_PUBLIC_API_URL`.
 
 ## Test Framework and Setup
 
