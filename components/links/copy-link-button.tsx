@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { RecoverDialog } from "@/components/account-key/recover-dialog";
 import { UnlockDialog } from "@/components/account-key/unlock-dialog";
 import { useAccountKey } from "@/components/account-key-provider";
+import { useAuth } from "@/components/auth-provider";
 import { authFetch } from "@/lib/api-client";
 import {
   AccountKeyError,
@@ -73,8 +74,23 @@ function encryptedCopyDeps(): CopyEncryptedLinkDeps {
  */
 export function useEncryptedCopy() {
   const { status } = useAccountKey();
+  const { user } = useAuth();
+  const uid = user?.uid ?? null;
   const [dialog, setDialog] = useState<"unlock" | "recover" | null>(null);
   const close = () => setDialog(null);
+
+  // Every change of the signed-in account closes the dialogs from outside, a
+  // sign-out included: the layout effect closes before the browser paints,
+  // and each dialog is keyed on its own name and the uid, so React drops its
+  // state in the same commit as the change. No two dialogs share a key: React
+  // mounts a second copy of a sibling whose key another sibling has (the
+  // same rule as the account-key manager).
+  const lastUid = useRef(uid);
+  useLayoutEffect(() => {
+    if (lastUid.current === uid) return;
+    lastUid.current = uid;
+    setDialog(null);
+  }, [uid]);
 
   async function copy(slug: string, item: EncryptedCopyItemInfo): Promise<boolean> {
     if (status !== "unlocked") {
@@ -88,11 +104,12 @@ export function useEncryptedCopy() {
   const dialogs = (
     <>
       <UnlockDialog
+        key={`unlock:${uid ?? "signed-out"}`}
         open={dialog === "unlock"}
         onOpenChange={(next) => (next ? setDialog("unlock") : close())}
         onRecover={() => setDialog("recover")}
       />
-      <RecoverDialog open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
+      <RecoverDialog key={`recover:${uid ?? "signed-out"}`} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
     </>
   );
 

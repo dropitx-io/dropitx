@@ -6,10 +6,11 @@
  * while the tab holds the keys (unlocked).
  */
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAccountKey } from "@/components/account-key-provider";
+import { useAuth } from "@/components/auth-provider";
 import { refresh } from "@/lib/account-key-session";
 import { SetupDialog } from "./setup-dialog";
 import { UnlockDialog } from "./unlock-dialog";
@@ -28,9 +29,30 @@ const STATUS_WORDS: Record<string, string> = {
 
 export function AccountKeyManager() {
   const { status, lock } = useAccountKey();
+  const { user } = useAuth();
+  const uid = user?.uid ?? null;
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [retrying, setRetrying] = useState(false);
   const close = () => setDialog(null);
+
+  // Every change of the signed-in account closes every dialog from outside, a
+  // sign-out included: nothing of one account's recovery code or typed
+  // passphrase stays on screen under the next account. The layout effect
+  // closes before the browser paints, and each dialog is keyed on its own
+  // name and the uid, so React drops the dialog's own state in the same
+  // commit as the change. No two dialogs share a key: React mounts a second
+  // copy of a sibling whose key another sibling has, and leaves the first in
+  // place (measured 17 Dec on React 19.2.4: the row's change of state doubled
+  // the open dialog). The tab's own lock closes the code dialogs inside the
+  // dialogs, which hold a flow in flight open until its answer is on screen;
+  // Unlock stays open while locked (it is the way back in). The editor shell
+  // keeps its own, different rule for its own state.
+  const lastUid = useRef(uid);
+  useLayoutEffect(() => {
+    if (lastUid.current === uid) return;
+    lastUid.current = uid;
+    setDialog(null);
+  }, [uid]);
 
   async function retry() {
     setRetrying(true);
@@ -98,18 +120,21 @@ export function AccountKeyManager() {
         </div>
       )}
 
-      <SetupDialog open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
+      <SetupDialog key={`setup:${uid ?? "signed-out"}`} open={dialog === "setup"} onOpenChange={(next) => (next ? setDialog("setup") : close())} />
       <UnlockDialog
+        key={`unlock:${uid ?? "signed-out"}`}
         open={dialog === "unlock"}
         onOpenChange={(next) => (next ? setDialog("unlock") : close())}
         onRecover={() => setDialog("recover")}
       />
-      <RecoverDialog open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
+      <RecoverDialog key={`recover:${uid ?? "signed-out"}`} open={dialog === "recover"} onOpenChange={(next) => (next ? setDialog("recover") : close())} />
       <ChangePassphraseDialog
+        key={`change:${uid ?? "signed-out"}`}
         open={dialog === "change"}
         onOpenChange={(next) => (next ? setDialog("change") : close())}
       />
       <NewRecoveryCodeDialog
+        key={`new-code:${uid ?? "signed-out"}`}
         open={dialog === "new-code"}
         onOpenChange={(next) => (next ? setDialog("new-code") : close())}
       />
