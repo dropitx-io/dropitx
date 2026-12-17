@@ -14,6 +14,7 @@ import type { components } from "@/lib/api-types";
 import { getSessionUser } from "@/lib/firebase/server";
 import { ApiError, serverApiFetch } from "@/lib/server-api";
 import { InviteStatusCard } from "@/components/invite-status-card";
+import { AccountFence } from "@/components/account-fence";
 import { InviteActions } from "./invite-actions";
 import { SwitchAccountButton } from "./switch-account-button";
 
@@ -105,14 +106,18 @@ export default async function InvitePage({ params }: Props) {
 
   if (!invite.email_matches) {
     const user = await getSessionUser(await cookies());
+    // The card names the signed-in address, which the server read from the cookie: it stands
+    // only while the browser is signed in as that same account.
     return (
-      <InviteStatusCard
-        variant="email_mismatch"
-        message="This invite was sent to a different email address, or your email address is not verified."
-        currentUserEmail={user?.email ?? undefined}
-      >
-        <SwitchAccountButton loginUrl={`/auth/login?next=${next}`} />
-      </InviteStatusCard>
+      <AccountFence account={user?.uid ?? null}>
+        <InviteStatusCard
+          variant="email_mismatch"
+          message="This invite was sent to a different email address, or your email address is not verified."
+          currentUserEmail={user?.email ?? undefined}
+        >
+          <SwitchAccountButton loginUrl={`/auth/login?next=${next}`} />
+        </InviteStatusCard>
+      </AccountFence>
     );
   }
 

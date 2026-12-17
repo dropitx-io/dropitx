@@ -2,7 +2,7 @@
 // no DOM or router here, so the source is scanned in order, in the style of
 // lib/firebase/auth-init.test.mjs. Scans (e) to (i). Round 3: (j) to (r), where (j) to (q)
 // are the builder's (the brief's (i) to (p), shifted past the existing (i)) and (r) is the
-// review's. Scan (g)'s mint needle was adjusted in round 3: the follow's mint line now takes
+// review's; (s) is round 4's. Scan (g)'s mint needle was adjusted in round 3: the follow's mint line now takes
 // the timeout and reads the response.
 // Run from dropitx-fe/: node --test components/auth-provider.test.mjs
 import { test } from "node:test";
@@ -247,5 +247,23 @@ test("(r) a failed profile request speaks only to the account that asked", () =>
   assert.ok(
     catchAt < catchCheckAt && catchCheckAt < catchClearAt && catchClearAt < catchToastAt,
     "in the rejected-request branch: the check, then the cleared profile, then the toast",
+  );
+});
+
+test("(s) a mint of ensureSession that failed is not recorded, so the next call tries it again", () => {
+  const start = providerText.indexOf("const ensureSession = useCallback(");
+  const end = providerText.indexOf("}, [refreshProfile]);", start);
+  assert.notEqual(start, -1, "ensureSession is there");
+  assert.notEqual(end, -1, "ensureSession ends with [refreshProfile]");
+  const body = providerText.slice(start, end);
+  const mintAt = body.indexOf("await postSessionLogin(idToken);");
+  const recordAt = body.indexOf("lastSyncUid.current = current.uid;");
+  assert.notEqual(mintAt, -1, "ensureSession mints");
+  assert.equal(count(providerText.slice(0, start) + providerText.slice(end), "lastSyncUid.current = current.uid;"), 0, "the record is in ensureSession only");
+  assert.equal(count(body, "lastSyncUid.current = "), 1, "ensureSession records the account once");
+  assert.ok(mintAt < recordAt, "the account is recorded after the mint, not before it");
+  assert.ok(
+    body.includes("if (res.ok && auth.currentUser?.uid === current.uid) lastSyncUid.current = current.uid;"),
+    "recorded only for a mint that answered, and only while this is still the account",
   );
 });

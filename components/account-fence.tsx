@@ -48,6 +48,27 @@ export function AccountFence({ account, children }: { account: FenceAccount; chi
 }
 
 /**
+ * The same rule for a page's own parts that stand around a page keeping its own
+ * in-place rules: the shell's sidebar, its bell and its phone navigation on
+ * `/editor`. While the browser's account is not the one the server rendered them
+ * for, they stand hidden and give way to `fallback`; the page between them stays
+ * mounted.
+ */
+export function AccountGate({
+  account,
+  fallback = null,
+  children,
+}: {
+  account: FenceAccount;
+  fallback?: ReactNode;
+  children: ReactNode;
+}) {
+  const { user, loading } = useAuth();
+  if (accountFenceOpen(loading, user?.uid ?? null, account)) return <>{children}</>;
+  return <>{fallback}</>;
+}
+
+/**
  * The neutral frame: it receives only the uid and the two actions, no prop of
  * the page, and it is keyed on the uid so its state starts again for each
  * account. First "Switching account…", then, after GAVE_UP_AFTER_MS, the words

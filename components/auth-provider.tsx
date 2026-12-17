@@ -124,9 +124,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await refreshProfile();
       return;
     }
-    lastSyncUid.current = current.uid;
     const idToken = await current.getIdToken();
-    await postSessionLogin(idToken);
+    const res = await postSessionLogin(idToken);
+    // Recorded only for a mint that answered, and only while this is still the
+    // account: a mint that failed is tried again by the next call.
+    if (res.ok && auth.currentUser?.uid === current.uid) lastSyncUid.current = current.uid;
     await refreshProfile();
   }, [refreshProfile]);
 

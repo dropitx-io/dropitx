@@ -1,7 +1,8 @@
 // The account fence, read as text: node --test has no DOM or router here, so
 // the sources are scanned in order, in the style of
 // components/auth-provider.test.mjs. Scans (a) to (h) are
-// the builder's; (i) is the review's.
+// the builder's; (i) is the review's; (j) to (l) are round 4's (the shell's own parts on /editor,
+// and the invite page's card).
 // Run from dropitx-fe/: node --test components/account-fence.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,6 +15,18 @@ const fenceText = readFileSync(
 );
 const layoutText = readFileSync(
   fileURLToPath(new URL("../app/(dashboard)/dashboard/layout.tsx", import.meta.url)),
+  "utf8",
+);
+const shellText = readFileSync(
+  fileURLToPath(new URL("./dashboard-shell.tsx", import.meta.url)),
+  "utf8",
+);
+const editorText = readFileSync(
+  fileURLToPath(new URL("../app/(public)/editor/page.tsx", import.meta.url)),
+  "utf8",
+);
+const inviteText = readFileSync(
+  fileURLToPath(new URL("../app/(public)/invite/[token]/page.tsx", import.meta.url)),
   "utf8",
 );
 
@@ -33,8 +46,8 @@ function count(text, needle) {
 function fenceComponentText() {
   const start = fenceText.indexOf("export function AccountFence");
   assert.notEqual(start, -1, "account-fence.tsx defines AccountFence");
-  const end = fenceText.indexOf("function NeutralFrame", start);
-  assert.notEqual(end, -1, "NeutralFrame follows AccountFence");
+  const end = fenceText.indexOf("export function AccountGate(", start);
+  assert.notEqual(end, -1, "AccountGate follows AccountFence");
   return fenceText.slice(start, end);
 }
 
@@ -67,9 +80,9 @@ test("(a) the dashboard layout wraps DashboardShell in the fence, and AccountKey
 });
 
 test("(b) the fence returns children only from the open branch, and the closed branch returns NeutralFrame", () => {
-  assert.equal(count(fenceText, "return <>{children}</>;"), 1, "children is returned exactly once");
-  assert.equal(count(fenceText, "<NeutralFrame"), 1, "NeutralFrame is rendered exactly once");
   const component = fenceComponentText();
+  assert.equal(count(component, "return <>{children}</>;"), 1, "the fence returns children exactly once");
+  assert.equal(count(fenceText, "<NeutralFrame"), 1, "NeutralFrame is rendered exactly once");
   const openAt = component.indexOf("if (accountFenceOpen(loading, uid, account))");
   const childrenAt = component.indexOf("return <>{children}</>;");
   const frameAt = component.indexOf("return <NeutralFrame");
@@ -171,4 +184,56 @@ test("(i) Sign in again leaves with a full navigation to /auth/login, and the fe
   assert.ok(outAt < goAt, "the sign-out is awaited before the page changes");
   assert.equal(count(fenceText, "router.push("), 0, "the fence never pushes a route");
   assert.equal(count(fenceText, 'role="alert"'), 1, "the words after the wait are announced");
+});
+
+/** The source of the exported AccountGate. */
+function gateComponentText() {
+  const start = fenceText.indexOf("export function AccountGate(");
+  assert.notEqual(start, -1, "account-fence.tsx defines AccountGate");
+  const end = fenceText.indexOf("function NeutralFrame", start);
+  return fenceText.slice(start, end);
+}
+
+test("(j) AccountGate returns children only from the open branch, and the fallback from the closed one", () => {
+  const gate = gateComponentText();
+  const askAt = gate.indexOf("if (accountFenceOpen(loading, user?.uid ?? null, account))");
+  const childrenAt = gate.indexOf("return <>{children}</>;");
+  const fallbackAt = gate.indexOf("return <>{fallback}</>;");
+  assert.notEqual(askAt, -1, "the gate asks the fence's rule with the browser's account");
+  assert.notEqual(childrenAt, -1, "the open branch returns the part");
+  assert.notEqual(fallbackAt, -1, "the closed branch returns the fallback");
+  assert.ok(askAt < childrenAt && childrenAt < fallbackAt, "children comes from the open branch, the fallback after it");
+  assert.ok(gate.includes('fallback = null'), "without a fallback the closed branch shows nothing");
+});
+
+test("(k) with an account given, the shell's own parts stand inside the gate; the editor page gives it, the dashboard layout fences its whole shell instead", () => {
+  assert.ok(
+    shellText.includes("function ownPart(account: string | null | undefined, part: React.ReactNode, fallback: React.ReactNode) {"),
+    "the shell has ownPart",
+  );
+  assert.equal(count(shellText, "if (account === undefined) return part;"), 1, "without an account a part stands as it is");
+  assert.ok(
+    shellText.includes("<AccountGate account={account} fallback={fallback}>"),
+    "with an account a part stands inside the gate, with its fallback",
+  );
+  for (const part of ["<SidebarContent", '<InviteBellSlot viewport="desktop" />', "<DashboardMobileNav"]) {
+    assert.match(shellText, new RegExp(`account,\\s+${part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `${part} is one of the shell's own parts`);
+    assert.equal(count(shellText, part), 1, `${part} is rendered once`);
+  }
+  assert.ok(shellText.includes("ownPart(account, <InviteBellSlot viewport=\"desktop\" />, null)"), "the bell's fallback is nothing");
+  assert.equal(count(shellText, '<Wordmark withMark href="/" className={HOME_MARK} />'), 2, "the sidebar's and the phone navigation's fallback is the wordmark, the way home");
+  assert.ok(editorText.includes("account={session.uid}"), "the editor page gives the shell the session's uid");
+  assert.equal(count(editorText, "<AccountFence"), 0, "the editor page itself is not fenced: the editor keeps its own in-place rules");
+  assert.equal(count(layoutText, "account={"), 1, "the dashboard layout gives the fence the session's uid, and does not fence its shell twice");
+});
+
+test("(l) the invite page's e-mail-mismatch card stands inside the fence", () => {
+  const start = inviteText.indexOf('variant="email_mismatch"');
+  assert.notEqual(start, -1, "the e-mail-mismatch card is there");
+  const openAt = inviteText.indexOf("<AccountFence account={user?.uid ?? null}>");
+  const closeAt = inviteText.indexOf("</AccountFence>", start);
+  assert.notEqual(openAt, -1, "the card is fenced on the cookie's account");
+  assert.notEqual(closeAt, -1, "the fence closes after the card");
+  assert.ok(openAt < start && start < closeAt, "the card stands inside the fence");
+  assert.equal(count(inviteText, "<AccountFence"), 1, "only that card is fenced");
 });
