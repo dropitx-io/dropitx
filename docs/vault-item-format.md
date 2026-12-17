@@ -150,7 +150,7 @@ A link is a wikilink. Version 1 reads these forms:
 | `[[projects/alpha/plan#Monday|the plan]]` | all parts together |
 | `![[plan]]` | an embed. Version 1 counts it as a link and shows it as one |
 
-**Where a link ends.** A link ends at the first `]]`. A `[[` with no `]]` after it is text. A target is at most 1,024 code points. A longer one is text.
+**Where a link ends.** A link ends at the first `]]` before the next blank line. A `[[` with no such `]]` is text. A target is at most 1,024 code points. A longer one is text.
 
 **Resolution.** The target is the text between `[[` and the first `|` or `#`, with the whitespace at its ends removed, and with one trailing `.md` removed. A client walks these steps and stops at the first one that matches:
 
@@ -162,7 +162,22 @@ A link is a wikilink. Version 1 reads these forms:
 
 A link is unresolved when no note matches (a missing note) or when two live notes match (an ambiguous link). An ambiguous link can happen only when two items claim one path or one name (section 8). Version 1 never guesses. It shows the link as unresolved and keeps the text as the user wrote it. The heading and the block part are not checked in version 1. A link label is text to show and nothing else.
 
-**Where links count.** A client finds links with one forward pass over the text outside code blocks and code spans (those of CommonMark with GFM). `[[` inside a code block or a code span is not a link. Everything else is text, raw HTML included: a link inside raw HTML is a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. A Markdown link such as `[text](plan.md)` stays text in version 1. The pass is the client's own scanner, and it never waits for a Markdown parser: a hostile body can make a parser slow, or make it throw. A client indexes at most 1,000 links of one note. The rest stay text.
+**Where links count.** A client finds links and body tags with one pass of its own over the body, and the pass never calls a Markdown parser: a hostile body can make a parser slow, or make it throw. Its time grows in proportion to the length of the body. `[[` inside a code block or a code span is not a link. Everything else is text, raw HTML included: a link inside raw HTML is a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. A Markdown link such as `[text](plan.md)` stays text in version 1. A client indexes at most 1,000 links of one note. The rest stay text.
+
+**How the pass reads a body.** The pass reads the body line by line. It follows CommonMark with GFM for code blocks and code spans:
+
+1. **Columns.** Indent is counted in columns from the start of the line. A tab moves to the next multiple of four.
+2. **Quote marks.** Before a line is read, its block quote marks are removed: at each level, up to three columns, one `>`, and one space when one follows.
+3. **List items.** A line starts a list item when it holds `-`, `*` or `+`, or one to nine digits and `.` or `)`, and then a space or the end of the line, with less than four columns of indent. The item's column is where its content starts: the end of the marker plus one to four spaces. With no space after the marker, or five or more, it is one space past the marker. Items nest. An item ends at the first non-blank line that starts left of its column and does not continue its paragraph (rule 6).
+4. **Fenced code.** A line opens a fence when it starts with three or more backticks or tildes, less than four columns past its item's column, and a backtick fence has no backtick in the rest of the line. The fence ends at a line that holds a run of the same character, as long or longer, and nothing else; at the end of the item or quote it was opened in; or at the end of the body.
+5. **Indented code.** A non-blank line that starts four or more columns past its item's column is code when no paragraph is open. A paragraph is open after a line of text. A blank line, a fence, a heading (a line that starts with one to six `#` and a space, or a line of only `=` or only `-` under an open paragraph), a line of three or more `*`, `-` or `_` with nothing else, and a line of indented code close it. The block runs through blank lines until a line that starts less than four columns past the item's column, or the item or quote ends.
+6. **Continuation lines.** A non-blank line that starts left of an open item or quote continues the paragraph of that item or quote when a paragraph is open there and the line starts no fence, heading, thematic break, list item or quote. Such a line is text. In every other case the item or quote ends at that line, and so does a code block opened in it.
+7. **Code spans.** In the text lines, a run of backticks that no backslash escapes (an odd number of backslashes right before it) opens a span, and the next run of the same length in the same paragraph closes it. The opening run and the closing run must be outside code blocks. After a span, the pass continues after its closing run. A run with no closing run is text.
+8. **Links and tags** are then read in the text that is left, by the rules of this section and of section 6.
+
+The pass does not read tables, HTML blocks or link reference definitions. Where one of those decides whether a line is code, the pass reads the line by the eight rules above.
+
+**The corpus.** The notes in `lib/vault/corpus-links-expected.json` in the web repository, with their links and tags, are part of this format: a client finds exactly those links and tags for those notes. A new note is added there with a line in section 12.
 
 **Backlinks** are the reverse of the link index, built on the device. No item stores a backlink.
 

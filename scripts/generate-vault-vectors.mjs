@@ -567,6 +567,26 @@ groups.V14T = [
   { name: "1 MiB of every hostile shape mixed stays bounded", body: mixedShapes, kind: "both", maxLinks: 1000, maxTags: 1000, maxMs: 500 },
 ];
 
+// V15 — the R3 backtick-run shapes: a never-closing run of k backticks, a
+// k=100,000 run before a blank line, and runs of every length 1 to 1,448.
+const backtick2000 = over("x " + "`".repeat(2000) + " " + "plain text line ".repeat(Math.ceil(MIB / 16)), "backtick2000");
+const backtick100k = over("x " + "`".repeat(100000) + "\n\n" + "plain text line ".repeat(Math.ceil(MIB / 16)), "backtick100k");
+let tickLengths = "";
+for (let k = 1; k <= 1448; k += 1) tickLengths += "`".repeat(k) + "a";
+over(tickLengths, "tickLengths");
+
+groups.V14T.push(
+  { name: "1 MiB of text after 2,000 backticks stays fast", body: backtick2000, kind: "both", maxLinks: 1000, maxTags: 1000, maxMs: 500 },
+  { name: "1 MiB of text after a 100,000-backtick run and a blank line stays fast", body: backtick100k, kind: "both", maxLinks: 1000, maxTags: 1000, maxMs: 500 },
+  { name: "1 MiB of backtick runs of every length 1 to 1448 stays fast", body: tickLengths, kind: "both", maxLinks: 1000, maxTags: 1000, maxMs: 500 },
+);
+
+// V15 — the prepared-index timing vectors (R6).
+groups.V15 = [
+  { name: "2,000 readNote calls against 2,000 live paths, prepared once", kind: "readnote", notes: 2000, live: 2000, maxMs: 500 },
+  { name: "one nextFreePath call against 20,000 taken paths, prepared once", kind: "nextfree", taken: 20000, maxMs: 2 },
+];
+
 const vectors = { format: "vault-item-format-1", spec: "docs/vault-item-format.md", groups };
 writeFileSync(new URL("../lib/vault/vectors.json", import.meta.url), JSON.stringify(vectors, null, 2) + "\n");
 const count = Object.entries(groups).map(([g, list]) => `${g}:${list.length}`).join(" ");

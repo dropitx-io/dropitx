@@ -14,4 +14,5 @@ export * from "./tags.ts";
 export * from "./links.ts";
 export * from "./savecount.ts";
 export * from "./container.ts";
-export * from "./markdown.ts";
+export { scanBody } from "./text-scan.ts";
+export type { BodyScan, BacktickRun, Range as ScanRange } from "./text-scan.ts";

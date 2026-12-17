@@ -9,7 +9,8 @@
  */
 
 import { foldCase } from "./fold.ts";
-import { codeRanges, createSpanResolver } from "./text-scan.ts";
+import { scanBody } from "./text-scan.ts";
+import type { BodyScan } from "./text-scan.ts";
 import { isNfc, isTagChar, isWhitespaceChar } from "./unicode.ts";
 import type { FrontMatterValue } from "./frontmatter.ts";
 
@@ -66,44 +67,57 @@ export interface TagScan {
   code: "internal" | null;
 }
 
-/** The body tags of a note. Never throws. */
-export function bodyTags(body: string): TagScan {
+/**
+ * The body tags of a note. Never throws. Pass the BodyScan of a scanBody
+ * call when the body is read for links and tags together, so the body is
+ * scanned once.
+ */
+export function bodyTags(body: string, scan?: BodyScan): TagScan {
   try {
-    return { tags: bodyTagsByScan(body), code: null };
+    return { tags: bodyTagsByScan(body, scan ?? scanBody(body)), code: null };
   } catch {
     return { tags: [], code: "internal" };
   }
 }
 
 /** The linear scan: one forward pass over the text outside code. */
-function bodyTagsByScan(body: string): string[] {
+function bodyTagsByScan(body: string, scan: BodyScan): string[] {
   const tags: string[] = [];
-  const ranges = codeRanges(body);
-  const spanEnd = createSpanResolver(body);
+  const ranges = [...scan.codeRanges, ...scan.spanRanges].sort((a, b) => a.start - b.start);
+  const runs = scan.runs;
   const n = body.length;
   let rangeIdx = 0;
+  let runIdx = 0;
   let pos = 0;
 
-  const skipCode = (): void => {
-    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= pos) rangeIdx += 1;
-    if (rangeIdx < ranges.length && ranges[rangeIdx].start <= pos && pos < ranges[rangeIdx].end) {
-      pos = ranges[rangeIdx].end;
+  const skip = (): void => {
+    // Keep skipping while the position sits inside code, a span or a run:
+    // a jump can land on the start of the next one.
+    for (;;) {
+      let jumped = false;
+      while (rangeIdx < ranges.length && ranges[rangeIdx].end <= pos) rangeIdx += 1;
+      if (rangeIdx < ranges.length && ranges[rangeIdx].start <= pos && pos < ranges[rangeIdx].end) {
+        pos = ranges[rangeIdx].end;
+        jumped = true;
+      }
+      while (runIdx < runs.length && runs[runIdx].end <= pos) runIdx += 1;
+      if (runIdx < runs.length && runs[runIdx].start <= pos && pos < runs[runIdx].end) {
+        pos = runs[runIdx].end;
+        jumped = true;
+      }
+      if (!jumped) break;
     }
-  };
-  const regionEnd = (after: number): number => {
-    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= after) rangeIdx += 1;
-    return rangeIdx < ranges.length && ranges[rangeIdx].start >= after ? ranges[rangeIdx].start : n;
   };
 
   while (pos < n && tags.length < MAX_BODY_TAGS) {
-    skipCode();
+    skip();
     if (pos >= n) break;
     const ch = body[pos];
     if (ch === "`") {
-      let k = 0;
-      while (pos + k < n && body[pos + k] === "`") k += 1;
-      const end = spanEnd(pos, k, regionEnd(pos + k));
-      pos = end === -1 ? pos + 1 : end;
+      // An unmatched run: text; continue after the whole run. A backtick
+      // that no run collected (an escaped one) is one literal character.
+      if (runIdx < runs.length && runs[runIdx].start === pos) pos = runs[runIdx].end;
+      else pos += 1;
       continue;
     }
     if (ch === "#") {

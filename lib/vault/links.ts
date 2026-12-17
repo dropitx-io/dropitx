@@ -2,19 +2,22 @@
  * Links.
  * Spec: docs/vault-item-format.md section 7 — one forward pass over the text
  * outside code blocks and code spans; everything else is text, raw HTML
- * included. The Markdown parser is never called (rule 13 of section 11): the
- * parser is quadratic on bracket-heavy bodies and breaks on table rows and
- * nested quotes, and one hostile note must never stop the index.
+ * included. A link ends at the first `]]` before the next blank line. The
+ * Markdown parser is never called (rule 13 of section 11): the parser is
+ * quadratic on bracket-heavy bodies and breaks on table rows and nested
+ * quotes, and one hostile note must never stop the index.
  *
  * The pass keeps a monotone forward cache for every search — the next `]]`,
- * `|`, `#` and the next closing backtick run — so no search starts before a
- * previous result, and it drops a candidate whose target part is over 2,048
- * UTF-16 units before slicing it (a target is at most 1,024 code points; the
- * limit is on the target part, not on a label). findLinks never throws.
+ * `|` and `#` outside code and spans, and the next blank line — so no search
+ * starts before a previous result, and it drops a candidate whose target
+ * part is over 2,048 UTF-16 units before slicing it (a target is at most
+ * 1,024 code points; the limit is on the target part, not on a label).
+ * findLinks never throws.
  */
 
 import { foldCase } from "./fold.ts";
-import { codeRanges, createSpanResolver } from "./text-scan.ts";
+import { scanBody } from "./text-scan.ts";
+import type { BodyScan, Range } from "./text-scan.ts";
 import { trimWhitespace } from "./unicode.ts";
 
 export const MAX_TARGET_CODE_POINTS = 1024;
@@ -46,22 +49,47 @@ export interface LinkScan {
   code: IndexScanFailure | null;
 }
 
-/** The links of a body. Never throws. */
-export function findLinks(body: string): LinkScan {
+/**
+ * The links of a body. Never throws. Pass the BodyScan of a scanBody call
+ * when the body is read for links and tags together, so the body is scanned
+ * once.
+ */
+export function findLinks(body: string, scan?: BodyScan): LinkScan {
   try {
-    return { links: linksByScan(body), code: null };
+    return { links: linksByScan(body, scan ?? scanBody(body)), code: null };
   } catch {
     return { links: [], code: "internal" };
   }
 }
 
+/** Merge code ranges and spans into one sorted skip list. */
+function mergedRanges(scan: BodyScan): Range[] {
+  const out: Range[] = [];
+  let a = 0;
+  let b = 0;
+  for (;;) {
+    const x = scan.codeRanges[a];
+    const y = scan.spanRanges[b];
+    if (x === undefined && y === undefined) break;
+    if (y === undefined || (x !== undefined && x.start <= y.start)) {
+      out.push(x);
+      a += 1;
+    } else {
+      out.push(y);
+      b += 1;
+    }
+  }
+  return out;
+}
+
 /** The linear scan: one forward pass over the text outside code. */
-function linksByScan(body: string): Link[] {
+function linksByScan(body: string, scan: BodyScan): Link[] {
   const links: Link[] = [];
-  const ranges = codeRanges(body);
-  const spanEnd = createSpanResolver(body);
+  const ranges = mergedRanges(scan);
+  const runs = scan.runs;
   const n = body.length;
   let rangeIdx = 0;
+  let runIdx = 0;
   let pos = 0;
   // Monotone forward caches: -2 unknown, -1 searched with no match ahead,
   // otherwise the position found. A search never starts before a previous
@@ -69,27 +97,80 @@ function linksByScan(body: string): Link[] {
   let close = -2;
   let pipeAt = -2;
   let hashAt = -2;
+  let blankFrom = -1;
+  let blankAt = -1;
 
-  const skipCode = (): void => {
-    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= pos) rangeIdx += 1;
-    if (rangeIdx < ranges.length && ranges[rangeIdx].start <= pos && pos < ranges[rangeIdx].end) {
-      pos = ranges[rangeIdx].end;
+  // The first position of needle at or after `from` that is not inside code
+  // or a span. The cursor is local: a search for `|` or `#` can run far
+  // ahead of the walk, and it must not consume the walk's own range pointer.
+  const outsideIndex = (needle: string, from: number): number => {
+    let cursor = from;
+    let ri = rangeIdx;
+    for (;;) {
+      while (ri < ranges.length && ranges[ri].end <= cursor) ri += 1;
+      if (ri < ranges.length && ranges[ri].start <= cursor) {
+        cursor = ranges[ri].end;
+        continue;
+      }
+      const idx = body.indexOf(needle, cursor);
+      if (idx === -1) return -1;
+      if (ri < ranges.length && idx >= ranges[ri].start) {
+        cursor = ranges[ri].end;
+        continue;
+      }
+      return idx;
     }
   };
-  const regionEnd = (after: number): number => {
-    while (rangeIdx < ranges.length && ranges[rangeIdx].end <= after) rangeIdx += 1;
-    return rangeIdx < ranges.length && ranges[rangeIdx].start >= after ? ranges[rangeIdx].start : n;
+
+  // The offset of the next blank line at or after `from`, or n.
+  const nextBlank = (from: number): number => {
+    if (blankAt > from) return blankAt;
+    let p = Math.max(from, blankFrom);
+    while (p < n) {
+      const eol = body.indexOf("\n", p);
+      const end = eol === -1 ? n : eol;
+      let j = p;
+      while (j < end && (body[j] === " " || body[j] === "\t")) j += 1;
+      if (j === end) {
+        blankFrom = from;
+        blankAt = p;
+        return p;
+      }
+      p = end === n ? n : end + 1;
+    }
+    blankFrom = from;
+    blankAt = n;
+    return n;
+  };
+
+  const skip = (): void => {
+    // Keep skipping while the position sits inside code, a span or a run:
+    // a jump can land on the start of the next one.
+    for (;;) {
+      let jumped = false;
+      while (rangeIdx < ranges.length && ranges[rangeIdx].end <= pos) rangeIdx += 1;
+      if (rangeIdx < ranges.length && ranges[rangeIdx].start <= pos && pos < ranges[rangeIdx].end) {
+        pos = ranges[rangeIdx].end;
+        jumped = true;
+      }
+      while (runIdx < runs.length && runs[runIdx].end <= pos) runIdx += 1;
+      if (runIdx < runs.length && runs[runIdx].start <= pos && pos < runs[runIdx].end) {
+        pos = runs[runIdx].end;
+        jumped = true;
+      }
+      if (!jumped) break;
+    }
   };
 
   while (pos < n && links.length < MAX_LINKS) {
-    skipCode();
+    skip();
     if (pos >= n) break;
     const ch = body[pos];
     if (ch === "`") {
-      let k = 0;
-      while (pos + k < n && body[pos + k] === "`") k += 1;
-      const end = spanEnd(pos, k, regionEnd(pos + k));
-      pos = end === -1 ? pos + 1 : end;
+      // An unmatched run: text; continue after the whole run. A backtick
+      // that no run collected (an escaped one) is one literal character.
+      if (runIdx < runs.length && runs[runIdx].start === pos) pos = runs[runIdx].end;
+      else pos += 1;
       continue;
     }
     if (ch === "[" && body.startsWith("[[", pos)) {
@@ -98,45 +179,45 @@ function linksByScan(body: string): Link[] {
         pos = after;
         continue;
       }
-      const limit = regionEnd(after);
+      const paraEnd = nextBlank(after);
       if (close === -2 || (close !== -1 && close < after)) {
-        close = body.indexOf("]]", after);
+        close = outsideIndex("]]", after);
       }
-      const closeInRegion = close !== -1 && close < limit ? close : -1;
-      if (closeInRegion === -1) {
-        pos = limit; // no further link end in this region
+      const closeInPara = close !== -1 && close < paraEnd ? close : -1;
+      if (closeInPara === -1) {
+        pos = paraEnd; // no link end before the next blank line
         continue;
       }
       if (pipeAt === -2 || (pipeAt !== -1 && pipeAt < after)) {
-        pipeAt = body.indexOf("|", after);
+        pipeAt = outsideIndex("|", after);
       }
       if (hashAt === -2 || (hashAt !== -1 && hashAt < after)) {
-        hashAt = body.indexOf("#", after);
+        hashAt = outsideIndex("#", after);
       }
-      const pipe = pipeAt !== -1 && pipeAt < closeInRegion ? pipeAt : -1;
-      const hash = hashAt !== -1 && hashAt < closeInRegion ? hashAt : -1;
+      const pipe = pipeAt !== -1 && pipeAt < closeInPara ? pipeAt : -1;
+      const hash = hashAt !== -1 && hashAt < closeInPara ? hashAt : -1;
       const split = pipe !== -1 && hash !== -1 ? Math.min(pipe, hash) : pipe !== -1 ? pipe : hash;
 
-      const targetEnd = split === -1 ? closeInRegion : split;
+      const targetEnd = split === -1 ? closeInPara : split;
       if (targetEnd - after > TARGET_UNIT_PREFILTER) {
-        pos = closeInRegion + 2;
+        pos = closeInPara + 2;
         continue;
       }
       const targetPart = body.slice(after, targetEnd);
       if ([...targetPart].length > MAX_TARGET_CODE_POINTS) {
-        pos = closeInRegion + 2;
+        pos = closeInPara + 2;
         continue;
       }
 
       const embed = pos > 0 && body[pos - 1] === "!";
       links.push(buildLink(
         targetPart,
-        split === -1 ? null : { at: body[split], rest: body.slice(split + 1, closeInRegion) },
+        split === -1 ? null : { at: body[split], rest: body.slice(split + 1, closeInPara) },
         embed,
         pos,
-        closeInRegion + 2,
+        closeInPara + 2,
       ));
-      pos = closeInRegion + 2;
+      pos = closeInPara + 2;
       continue;
     }
     pos += 1;

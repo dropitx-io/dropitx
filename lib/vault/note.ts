@@ -10,7 +10,8 @@ import {
   readFrontMatter,
 } from "./frontmatter.ts";
 import type { FrontMatterModel, FrontMatterProblem, FrontMatterValue } from "./frontmatter.ts";
-import { isValidPath, pathMeetsRule7, prepareRule7Index, samePath, stemName, unsortedPath } from "./path.ts";
+import { foldCase } from "./fold.ts";
+import { isValidPath, pathMeetsRule7, prepareRule7Index, stemName, unsortedPath } from "./path.ts";
 import { isValidTag } from "./tags.ts";
 import { parseSaveCount } from "./savecount.ts";
 import { hasForbiddenPathChar, hasWhitespaceEnds } from "./unicode.ts";
@@ -40,10 +41,32 @@ const MARKING: ReadonlySet<NoteProblem> = new Set([
 ]);
 
 export interface NoteReadOptions {
-  /** The paths of the live notes, for rule 7 of section 5 and duplicate paths. */
-  livePaths?: readonly string[];
+  /**
+   * The paths of the live notes, for rule 7 of section 5 and duplicate
+   * paths: the raw array, or the object prepareLivePaths builds once per
+   * vault, which makes one readNote call O(1) in the number of live notes.
+   */
+  livePaths?: readonly string[] | PreparedLivePaths;
   /** The note's path from the decrypted container meta (section 3). */
   metaName?: string;
+}
+
+/** The live paths of a vault, prepared once for many readNote calls. */
+export interface PreparedLivePaths {
+  /** The folded paths, for the rule 7 checks. */
+  rule7: ReadonlySet<string>;
+  /** How many live notes each folded path holds, for the duplicate check. */
+  foldedCounts: ReadonlyMap<string, number>;
+}
+
+/** Prepare the live paths of a vault once; readNote accepts the result. */
+export function prepareLivePaths(livePaths: readonly string[]): PreparedLivePaths {
+  const foldedCounts = new Map<string, number>();
+  for (const livePath of livePaths) {
+    const folded = foldCase(livePath.normalize("NFC"));
+    foldedCounts.set(folded, (foldedCounts.get(folded) ?? 0) + 1);
+  }
+  return { rule7: prepareRule7Index(livePaths), foldedCounts };
 }
 
 export type NoteRead =
@@ -118,9 +141,10 @@ function readNoteChecked(bytes: Uint8Array, id: string, options: NoteReadOptions
     if (validity.valid) {
       shownPath = fmPath;
       if (livePaths) {
-        const rule7 = prepareRule7Index(livePaths);
-        if (!pathMeetsRule7(shownPath, rule7)) problems.push("path-rule7");
-        if (livePaths.filter((live) => samePath(live, shownPath)).length > 1) {
+        const prepared = "rule7" in livePaths ? livePaths : prepareLivePaths(livePaths);
+        if (!pathMeetsRule7(shownPath, prepared.rule7)) problems.push("path-rule7");
+        const folded = foldCase(shownPath.normalize("NFC"));
+        if ((prepared.foldedCounts.get(folded) ?? 0) > 1) {
           problems.push("duplicate-path");
         }
       }

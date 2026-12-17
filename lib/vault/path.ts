@@ -115,6 +115,16 @@ export function prepareRule7Index(livePaths: readonly string[]): ReadonlySet<str
   return new Set(livePaths.map((livePath) => foldCase(livePath.normalize("NFC"))));
 }
 
+/** The folded taken paths, prepared once for many free-path searches. */
+export function prepareTakenPaths(taken: readonly string[]): ReadonlySet<string> {
+  return new Set(taken.map((takenPath) => foldCase(takenPath.normalize("NFC"))));
+}
+
+function hasFolded(taken: readonly string[] | ReadonlySet<string>, candidate: string): boolean {
+  if (Array.isArray(taken)) return taken.some((takenPath) => samePath(candidate, takenPath));
+  return (taken as ReadonlySet<string>).has(foldCase(candidate.normalize("NFC")));
+}
+
 /**
  * Rule 7 of section 5: the path is no live note's path, and no segment of it
  * folds equal to a live note's path — a note is never a file and a folder at
@@ -141,11 +151,12 @@ function withStemSuffix(path: string, suffix: string): string {
 /**
  * The first path of this shape that no taken path folds equal to:
  * the path itself, then ` 2`, ` 3`, ... before `.md` (sections 8 and 10).
+ * `taken` may be a prepared set from prepareTakenPaths.
  */
-export function nextFreePath(path: string, taken: readonly string[]): string {
+export function nextFreePath(path: string, taken: readonly string[] | ReadonlySet<string>): string {
   for (let n = 1; ; n += 1) {
     const candidate = n === 1 ? path : withStemSuffix(path, ` ${n}`);
-    if (!taken.some((takenPath) => samePath(candidate, takenPath))) return candidate;
+    if (!hasFolded(taken, candidate)) return candidate;
   }
 }
 
@@ -157,14 +168,19 @@ function pad2(value: number): string {
  * The conflict copy path of section 9: ` (conflict copy <date> <time> UTC)`
  * inserted before `.md`, read from the copying device's clock at that moment.
  * When that path is taken, ` 2`, ` 3` and so on go after `UTC`.
+ * `taken` may be a prepared set from prepareTakenPaths.
  */
-export function conflictCopyPath(path: string, date: Date, taken: readonly string[] = []): string {
+export function conflictCopyPath(
+  path: string,
+  date: Date,
+  taken: readonly string[] | ReadonlySet<string> = [],
+): string {
   const stamp = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`
     + ` ${pad2(date.getUTCHours())}${pad2(date.getUTCMinutes())}${pad2(date.getUTCSeconds())} UTC`;
   for (let n = 1; ; n += 1) {
     const suffix = n === 1 ? ` (conflict copy ${stamp})` : ` (conflict copy ${stamp} ${n})`;
     const candidate = withStemSuffix(path, suffix);
-    if (!taken.some((takenPath) => samePath(candidate, takenPath))) return candidate;
+    if (!hasFolded(taken, candidate)) return candidate;
   }
 }
 
