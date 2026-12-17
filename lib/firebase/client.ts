@@ -1,5 +1,5 @@
 import { getApps, getApp, initializeApp, type FirebaseApp } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
+import { initializeAuth, browserPopupRedirectResolver, browserLocalPersistence, type Auth } from "firebase/auth";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -12,5 +12,12 @@ const firebaseConfig = {
 
 const app: FirebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-export const auth: Auth = getAuth(app);
+export const auth: Auth = initializeAuth(app, {
+  // The server build of "firebase/auth" binds browserPopupRedirectResolver to
+  // an error stub, not a class, and initializeAuth asserts the resolver is a
+  // class at init. Attach it only where the binding is the real class (the
+  // browser build), which is exactly what it was bound to here before.
+  popupRedirectResolver: typeof browserPopupRedirectResolver === "function" ? browserPopupRedirectResolver : undefined,
+  persistence: [browserLocalPersistence],
+});
 export { app as firebaseApp };

@@ -5,6 +5,7 @@ import { Bell } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { useAuthUser } from "@/lib/use-auth-user";
+import { auth } from "@/lib/firebase/client";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +45,9 @@ function formatTimeAgo(dateStr: string): string {
  * The bell: nothing renders without a signed-in user. The list itself lives in
  * an inner component keyed on the user id, so an account change drops the
  * previous account's list at once instead of keeping it until the new account's
- * own request answers.
+ * own request answers. Join and Decline are this account's own only: each is
+ * checked against the auth SDK at the click and again at the answer, so an action
+ * started by one account never ends under another: no toast, no page change.
  */
 export function InviteNotificationBell() {
   const user = useAuthUser();
@@ -91,7 +94,19 @@ function InviteList({ user }: { user: BellUser }) {
 
   const count = invites.length;
 
+  /**
+   * Whether this list is still the browser's account's own: the account it was loaded for
+   * is the one the auth SDK holds now. It is read from the SDK at the moment it is asked,
+   * not from the render: the SDK knows of a change made in another tab before this list is
+   * replaced.
+   */
+  function stillThisAccount() {
+    return auth.currentUser?.uid === uid;
+  }
+
   async function handleAccept(token: string, teamSlug: string) {
+    if (!stillThisAccount()) return;
+    // A click is this account's own, or it is nobody's. The answer is checked the same way.
     const key = `accept:${token}`;
     setLoadingAction(key);
     try {
@@ -99,12 +114,15 @@ function InviteList({ user }: { user: BellUser }) {
         method: "POST",
         body: JSON.stringify({ token }),
       });
+      if (!stillThisAccount()) return;
       if (res.ok) {
         toast.success("Joined the team");
         setInvites((prev) => prev.filter((i) => i.token !== token));
         router.push(`/dashboard/teams/${teamSlug}`);
       } else {
-        toast.error(await apiErrorDetail(res, "Failed to accept"));
+        const detail = await apiErrorDetail(res, "Failed to accept");
+        if (!stillThisAccount()) return;
+        toast.error(detail);
       }
     } finally {
       setLoadingAction(null);
@@ -112,6 +130,7 @@ function InviteList({ user }: { user: BellUser }) {
   }
 
   async function handleDecline(token: string) {
+    if (!stillThisAccount()) return;
     const key = `decline:${token}`;
     setLoadingAction(key);
     try {
@@ -119,11 +138,14 @@ function InviteList({ user }: { user: BellUser }) {
         method: "POST",
         body: JSON.stringify({ token }),
       });
+      if (!stillThisAccount()) return;
       if (res.ok) {
         toast.success("Invite declined");
         setInvites((prev) => prev.filter((i) => i.token !== token));
       } else {
-        toast.error(await apiErrorDetail(res, "Failed to decline"));
+        const detail = await apiErrorDetail(res, "Failed to decline");
+        if (!stillThisAccount()) return;
+        toast.error(detail);
       }
     } finally {
       setLoadingAction(null);
