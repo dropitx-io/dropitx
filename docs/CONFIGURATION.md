@@ -4,7 +4,7 @@
 
 This document covers all configuration surfaces for the DropItX Next.js frontend: environment variables, config files, required vs. optional settings, defaults, and per-environment overrides. Every value below is grounded in a real file in this repository.
 
-Runtime: Next.js 16.2.4 (App Router, React 19). Identity is Firebase Auth. Every data read and write goes through the separate FastAPI backend (`dropitx-api`), configured via `NEXT_PUBLIC_API_URL`; the frontend holds no database or storage credentials.
+Runtime: Next.js 16.5.2 (App Router, React 19). Identity is Firebase Auth. Every data read and write goes through the separate FastAPI backend (`dropitx-api`), configured via `NEXT_PUBLIC_API_URL`; the frontend holds no database or storage credentials.
 
 ## Environment Variables
 
