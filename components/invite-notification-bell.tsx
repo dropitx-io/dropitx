@@ -25,6 +25,11 @@ interface Invite {
   user_profiles: { display_name: string | null } | null;
 }
 
+interface BellUser {
+  id: string;
+  email?: string;
+}
+
 function formatTimeAgo(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime();
   const mins = Math.floor(diff / 60000);
@@ -35,15 +40,27 @@ function formatTimeAgo(dateStr: string): string {
   return days === 1 ? "yesterday" : `${days} days ago`;
 }
 
+/**
+ * The bell: nothing renders without a signed-in user. The list itself lives in
+ * an inner component keyed on the user id, so an account change drops the
+ * previous account's list at once instead of keeping it until the new account's
+ * own request answers.
+ */
 export function InviteNotificationBell() {
   const user = useAuthUser();
+  if (!user) return null;
+  return <InviteList key={user.id} user={user} />;
+}
+
+function InviteList({ user }: { user: BellUser }) {
   const router = useRouter();
   const [invites, setInvites] = useState<Invite[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const uid = user?.id ?? null;
 
   useEffect(() => {
-    if (!user) return;
+    if (!uid) return;
     let cancelled = false;
 
     const load = async () => {
@@ -70,9 +87,7 @@ export function InviteNotificationBell() {
       cancelled = true;
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [user]);
-
-  if (!user) return null;
+  }, [uid]);
 
   const count = invites.length;
 
