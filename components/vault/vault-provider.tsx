@@ -7,35 +7,30 @@
  * title; the client decrypts only while a read runs.
  */
 
-import { createContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useEffect, useMemo, useState } from "react";
 import { authFetch } from "@/lib/api-client";
 import { useAuth } from "@/components/auth-provider";
 import { useOptionalAccountKey } from "@/components/account-key-provider";
 import { openVaultClient } from "@/lib/vault/client";
 import type { VaultClient } from "@/lib/vault/client";
+import { getClient, dropClient, keepOnlyAccount } from "@/lib/vault/client-cache";
 import { openVaultStore } from "@/lib/vault/indexeddb-store";
 
-export type VaultClientState = "signed-out" | "loading" | "no-key" | "locked" | "ready";
+export type VaultClientState = "signed-out" | "loading" | "no-key" | "locked" | "error" | "ready";
 
 export interface VaultClientStateValue {
   state: VaultClientState;
   uid: string | null;
   /** Set only in the "ready" state. */
   client: VaultClient | null;
+  /** Opens the store again after the "error" state. */
+  retry: () => void;
 }
 
 export const VaultClientContext = createContext<VaultClientStateValue | null>(null);
 
-// One client per signed-in account for the whole tab: uid → the promise of
-// its client. A second mount with the same uid gets the same client.
-const clients = new Map<string, Promise<VaultClient>>();
-
 function openClientFor(uid: string): Promise<VaultClient> {
-  const known = clients.get(uid);
-  if (known !== undefined) return known;
-  const promise = openVaultStore(uid).then((store) => openVaultClient({ uid, store, fetchFn: authFetch }));
-  clients.set(uid, promise);
-  return promise;
+  return getClient(uid, (id) => openVaultStore(id).then((store) => openVaultClient({ uid: id, store, fetchFn: authFetch })));
 }
 
 export function VaultProvider({ children }: { children: React.ReactNode }) {
@@ -44,15 +39,16 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
   const uid = user?.uid ?? null;
   const keyStatus = accountKey?.status ?? "unknown";
   // The account whose client opened last, held with its uid: a client of
-  // another account is never shown for this one while its store opens.
+  // another account is never shown for this one while its store opens. The
+  // failed uid is kept the same way, so an account change drops the error.
   const [opened, setOpened] = useState<{ uid: string; client: VaultClient } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
-  // When the signed-in account changes, the entry of the account that left is
+  // When the signed-in account changes, every other account's entry is
   // dropped, so its store is never opened for the new account.
   useEffect(() => {
-    for (const key of [...clients.keys()]) {
-      if (key !== uid) clients.delete(key);
-    }
+    keepOnlyAccount(uid);
   }, [uid]);
 
   useEffect(() => {
@@ -60,28 +56,43 @@ export function VaultProvider({ children }: { children: React.ReactNode }) {
     let live = true;
     openClientFor(uid).then(
       (client) => {
-        if (live) setOpened({ uid, client });
+        if (live) {
+          setOpened({ uid, client });
+          setFailed((f) => (f === uid ? null : f));
+        }
       },
       () => {
-        // A store that fails to open is dropped, so a later mount tries again.
-        if (live) clients.delete(uid);
+        // The failed entry is dropped, so the retry opens again.
+        if (live) {
+          dropClient(uid);
+          setFailed(uid);
+        }
       },
     );
     return () => {
       live = false;
     };
+  }, [uid, attempt]);
+
+  const retry = useCallback(() => {
+    if (uid === null) return;
+    dropClient(uid);
+    setFailed((f) => (f === uid ? null : f));
+    setAttempt((n) => n + 1);
   }, [uid]);
 
+  // The first that applies wins: signed-out, then the key status, then the
+  // store's failure, then the store still opening.
   const value = useMemo<VaultClientStateValue>(() => {
-    if (uid === null) return { state: "signed-out", uid: null, client: null };
+    if (uid === null) return { state: "signed-out", uid: null, client: null, retry };
     const client = opened !== null && opened.uid === uid ? opened.client : null;
-    if (keyStatus === "unknown" || (keyStatus === "unlocked" && client === null)) {
-      return { state: "loading", uid, client: null };
-    }
-    if (keyStatus === "none") return { state: "no-key", uid, client: null };
-    if (keyStatus === "locked") return { state: "locked", uid, client: null };
-    return { state: "ready", uid, client };
-  }, [uid, keyStatus, opened]);
+    if (keyStatus === "unknown") return { state: "loading", uid, client: null, retry };
+    if (keyStatus === "none") return { state: "no-key", uid, client: null, retry };
+    if (keyStatus === "locked") return { state: "locked", uid, client: null, retry };
+    if (failed === uid) return { state: "error", uid, client: null, retry };
+    if (client === null) return { state: "loading", uid, client: null, retry };
+    return { state: "ready", uid, client, retry };
+  }, [uid, keyStatus, opened, failed, retry]);
 
   return <VaultClientContext.Provider value={value}>{children}</VaultClientContext.Provider>;
 }

@@ -12,7 +12,8 @@ const clientPath = fileURLToPath(new URL("../../lib/vault/client.ts", import.met
 
 test("(P1) the provider opens the store with the uid of the signed-in user", () => {
   const text = readFileSync(providerPath, "utf8");
-  assert.match(text, /openVaultStore\(\s*uid\s*\)/, "openVaultStore(uid)");
+  assert.match(text, /getClient\(\s*uid\s*,/, "getClient(uid, ...) — the signed-in user's uid");
+  assert.match(text, /openVaultStore\(\s*id\s*\)/, "openVaultStore(id) — the cache hands that uid to the store open");
 });
 
 test("(P2) the provider passes authFetch from @/lib/api-client", () => {
@@ -26,11 +27,19 @@ test("(P3) the provider reads the key status through the account key provider's 
   assert.match(text, /useOptionalAccountKey\(\)/, "useOptionalAccountKey()");
 });
 
-test("(P4) the provider, the hook and the client hold no storage calls and no console.log", () => {
+test("(P5) the provider names the error state and retry", () => {
+  const text = readFileSync(providerPath, "utf8");
+  assert.match(text, /"error"/, 'the "error" state');
+  assert.match(text, /retry/, "retry");
+});
+
+test("(P4) the provider, the hook, the client and the cache hold no storage calls and no console.log", () => {
+  const cachePath = fileURLToPath(new URL("../../lib/vault/client-cache.ts", import.meta.url));
   for (const [path, text] of [
     [providerPath, readFileSync(providerPath, "utf8")],
     [hookPath, readFileSync(hookPath, "utf8")],
     [clientPath, readFileSync(clientPath, "utf8")],
+    [cachePath, readFileSync(cachePath, "utf8")],
   ]) {
     assert.doesNotMatch(text, /localStorage/, `${path}: no localStorage`);
     assert.doesNotMatch(text, /sessionStorage/, `${path}: no sessionStorage`);

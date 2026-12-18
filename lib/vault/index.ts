@@ -44,3 +44,5 @@ export { buildFolderTree } from "./tree.ts";
 export type { FolderNode } from "./tree.ts";
 export { openVaultClient } from "./client.ts";
 export type { VaultClient, VaultClientOptions } from "./client.ts";
+export { getClient, dropClient, keepOnlyAccount } from "./client-cache.ts";
+export type { ClientOpener } from "./client-cache.ts";
