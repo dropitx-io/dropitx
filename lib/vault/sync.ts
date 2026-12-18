@@ -43,6 +43,11 @@ export interface SyncSession {
 /** The live paths of a vault on this device. With `exceptId`, without that note. */
 export type LivePaths = (vaultId: string, exceptId?: string) => Promise<readonly string[]>;
 
+export interface CrossTabLocks {
+  /** Runs `fn` while holding `name`: one callback at a time per name. */
+  request<T>(name: string, fn: () => Promise<T>): Promise<T>;
+}
+
 export interface SyncEngineOptions {
   store: VaultStore;
   transport: VaultTransport;
@@ -51,6 +56,10 @@ export interface SyncEngineOptions {
   now?: () => number;            // default Date.now
   paths?: LivePaths;             // default: opens the current container of every live item and reads meta.name
   randomUuid?: () => string;     // default randomUuid()
+  /** The locks of the tabs of one browser. Given together with lockScope, or not at all. */
+  locks?: CrossTabLocks;
+  /** The account: one lock name per account and vault. Used only with locks. */
+  lockScope?: string;
 }
 
 export type SyncCode =
@@ -218,6 +227,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   const session = options.session;
   const now = options.now ?? Date.now;
   const newId = options.randomUuid ?? randomUuid;
+  const locks = options.locks;
+  const lockScope = options.lockScope;
 
   // --- small helpers -------------------------------------------------------
 
@@ -1677,6 +1688,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * for one. The
    * map holds one settled tail per vault and its entry is dropped as soon as
    * nothing waits for it any more, so it never grows for ever.
+   * The tabs of one browser share one store, and each tab has its own engine
+   * with its own chain: when `locks` and `lockScope` are both given, the
+   * call's turn also runs inside `locks.request("dropitx-vault:" +
+   * lockScope + ":" + vaultId, ...)` — one call at a time per account and
+   * vault across the tabs. The lock is asked for when the call reaches the
+   * front of its tab's chain, and the chain of the tab stays as it is. When
+   * one of the two is missing, nothing changes.
    */
   const vaultChains = new Map<string, Promise<unknown>>();
 
@@ -1686,10 +1704,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // locked without writing anything.
     const guard = session.capture();
     const ahead = vaultChains.get(vaultId);
-    const answer = (ahead ?? Promise.resolve()).then(
+    const turn = (ahead ?? Promise.resolve()).then(
       () => {},
       () => {},
-    ).then(() => run(guard, fn));
+    );
+    const answer = locks !== undefined && lockScope !== undefined
+      ? turn.then(() => locks.request(`dropitx-vault:${lockScope}:${vaultId}`, () => run(guard, fn)))
+      : turn.then(() => run(guard, fn));
     const settled = answer.then(
       () => {},
       () => {},
