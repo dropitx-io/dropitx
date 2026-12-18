@@ -6,6 +6,10 @@
 @import "../components/site/site.css" layer(components);
 @import "../components/landing/landing.css" layer(components);
 
+/* A 24 MB test fixture. Tailwind reads every tracked file for class names and
+   does not finish on this one: `next build` hangs in its PostCSS step. */
+@source not "../lib/vault/vectors.json";
+
 /* Class-based on purpose: nothing sets `.dark` any more, so a leftover `dark:` utility is inert.
    It must never fall back to the system colour scheme; the site is light only. */
 @custom-variant dark (&:is(.dark *));
