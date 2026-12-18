@@ -71,6 +71,8 @@ export interface NoteTextView {
   marks: SyncMark[];
   pending: boolean;
   pendingDelete: boolean;
+  /** True when the container does not open, or its text is not UTF-8: the text is "" and must not reach an editor as an empty note. */
+  unreadable: boolean;
 }
 
 export interface TrashView {
@@ -103,10 +105,10 @@ function currentContainer(record: StoredItem): { blob: Uint8Array; dekWrapped: s
   return null;
 }
 
-/** The (path, title, tags) of a decoded note text, as the format module reads them. */
-function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; problems: NoteProblem[] } {
+/** The (path, title, tags) of a decoded note text, as the format module reads them. Null when `readNote` cannot read the text (not UTF-8, or no readable note). */
+function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; problems: NoteProblem[] } | null {
   const read = readNote(bytes, id);
-  if (!read.ok) return { path: null, title: "", tags: [], problems: [] };
+  if (!read.ok) return null;
   const model: FrontMatterModel | null = read.frontMatter;
   const tags = model === null ? [] : frontMatterTags(modelValue(model, "tags"));
   return { path: read.shownPath, title: read.title, tags, problems: read.problems };
@@ -186,6 +188,22 @@ function byId(a: NoteView, b: NoteView): number {
   return 0;
 }
 
+/** The view of a note whose container does not open, or whose text `readNote` cannot read as UTF-8. */
+function unreadableView(record: StoredItem): NoteView {
+  return {
+    id: record.id,
+    path: null,
+    title: "",
+    tags: [],
+    marks: [...record.marks],
+    pending: record.pending !== null,
+    pendingDelete: record.pendingDelete !== null,
+    updatedAt: record.updatedAt,
+    unreadable: true,
+    problems: [],
+  };
+}
+
 export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgress?: (done: number, total: number) => void): Promise<ReadResult<NoteView[]>> {
   return toReadResult(async () => {
     const items = await ctx.store.listItems(vaultId);
@@ -200,32 +218,23 @@ export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgres
       try {
         const plaintext = await openForRead(ctx, current.blob, current.dekWrapped);
         const facts = noteFacts(plaintext, record.id);
-        view = {
-          id: record.id,
-          path: facts.path,
-          title: facts.title,
-          tags: facts.tags,
-          marks: [...record.marks],
-          pending: record.pending !== null,
-          pendingDelete: record.pendingDelete !== null,
-          updatedAt: record.updatedAt,
-          unreadable: false,
-          problems: facts.problems,
-        };
+        view = facts === null
+          ? unreadableView(record)
+          : {
+              id: record.id,
+              path: facts.path,
+              title: facts.title,
+              tags: facts.tags,
+              marks: [...record.marks],
+              pending: record.pending !== null,
+              pendingDelete: record.pendingDelete !== null,
+              updatedAt: record.updatedAt,
+              unreadable: false,
+              problems: facts.problems,
+            };
       } catch (error) {
         if (error instanceof ReadStopped) throw error;
-        view = {
-          id: record.id,
-          path: null,
-          title: "",
-          tags: [],
-          marks: [...record.marks],
-          pending: record.pending !== null,
-          pendingDelete: record.pendingDelete !== null,
-          updatedAt: record.updatedAt,
-          unreadable: true,
-          problems: [],
-        };
+        view = unreadableView(record);
       }
       views[index] = view;
       done += 1;
@@ -235,6 +244,21 @@ export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgres
     const withoutPath = views.filter((view) => view.path === null).sort(byId);
     return [...withPath, ...withoutPath];
   });
+}
+
+/** The text view of a note whose container does not open, or whose text is not UTF-8: "" never reaches an editor as a real note. */
+function unreadableTextView(record: StoredItem): NoteTextView {
+  return {
+    id: record.id,
+    text: "",
+    path: null,
+    title: "",
+    tags: [],
+    marks: [...record.marks],
+    pending: record.pending !== null,
+    pendingDelete: record.pendingDelete !== null,
+    unreadable: true,
+  };
 }
 
 export async function readNoteText(ctx: ReadContext, vaultId: string, id: string): Promise<ReadResult<NoteTextView | { code: "not-found" }>> {
@@ -247,28 +271,22 @@ export async function readNoteText(ctx: ReadContext, vaultId: string, id: string
     try {
       const plaintext = await openForRead(ctx, current.blob, current.dekWrapped);
       const facts = noteFacts(plaintext, record.id);
-      view = {
-        id: record.id,
-        text: utf8Decode(plaintext),
-        path: facts.path,
-        title: facts.title,
-        tags: facts.tags,
-        marks: [...record.marks],
-        pending: record.pending !== null,
-        pendingDelete: record.pendingDelete !== null,
-      };
+      view = facts === null
+        ? unreadableTextView(record)
+        : {
+            id: record.id,
+            text: utf8Decode(plaintext),
+            path: facts.path,
+            title: facts.title,
+            tags: facts.tags,
+            marks: [...record.marks],
+            pending: record.pending !== null,
+            pendingDelete: record.pendingDelete !== null,
+            unreadable: false,
+          };
     } catch (error) {
       if (error instanceof ReadStopped) throw error;
-      view = {
-        id: record.id,
-        text: "",
-        path: null,
-        title: "",
-        tags: [],
-        marks: [...record.marks],
-        pending: record.pending !== null,
-        pendingDelete: record.pendingDelete !== null,
-      };
+      view = unreadableTextView(record);
     }
     return view;
   });
@@ -288,12 +306,12 @@ export async function readTrashViews(ctx: ReadContext, vaultId: string): Promise
         view = {
           entryId: entry.entryId,
           itemId: entry.itemId,
-          path: facts.path,
-          title: facts.title,
+          path: facts === null ? null : facts.path,
+          title: facts === null ? null : facts.title,
           count: entry.count,
           deletedAt: entry.deletedAt,
           tombstoneRevision: entry.tombstoneRevision,
-          unreadable: false,
+          unreadable: facts === null,
         };
       } catch (error) {
         if (error instanceof ReadStopped) throw error;
