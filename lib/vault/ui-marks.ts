@@ -40,7 +40,7 @@ const NEEDS_FIX_PROBLEMS: ReadonlySet<NoteProblem> = new Set([
   "internal-error",
 ]);
 
-/** Every mark that applies, in the order of the table (brief 1.2). */
+/** Every mark that applies, in the order of the table (brief 1.2). A note that is only-here is never waiting (round 1, F2). */
 export function noteMarks(input: MarkInput): NoteMark[] {
   const out: NoteMark[] = [];
   if (input.conflictCopy) out.push("conflict-copy");
@@ -48,16 +48,14 @@ export function noteMarks(input: MarkInput): NoteMark[] {
   if (input.marks.includes("back-after-delete")) out.push("back-after-delete");
   if (input.unreadable || input.marks.includes("refused-version") || input.marks.includes("refused-aside")) out.push("cannot-open");
   if (input.problems.some((problem) => NEEDS_FIX_PROBLEMS.has(problem))) out.push("needs-fix");
-  if (input.pending && !input.neverPush) out.push("waiting");
-  if (
+  const onlyHere =
     input.neverPush ||
     input.marks.includes("not-synced") ||
     input.marks.includes("conflict-copy-not-pushed") ||
     input.marks.includes("vault-full") ||
-    input.marks.includes("storage-limit")
-  ) {
-    out.push("only-here");
-  }
+    input.marks.includes("storage-limit");
+  if (input.pending && !input.neverPush && !onlyHere) out.push("waiting");
+  if (onlyHere) out.push("only-here");
   return out;
 }
 

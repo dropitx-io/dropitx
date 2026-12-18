@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
@@ -63,11 +64,11 @@ const components: Components = {
   ),
 };
 
-/** The note in Read: the banner of its mark above the body (the head with Back and the path lives in the columns file). */
+/** The note in Read: the banner of its mark above the body (the head with Back and the path lives in the pane file). */
 export function NoteReader({ view }: { view: NoteTextView }) {
   const input: MarkInput = {
     marks: view.marks,
-    problems: [],
+    problems: view.problems,
     unreadable: view.unreadable,
     conflictCopy: view.conflictCopy,
     pending: view.pending,
@@ -75,25 +76,33 @@ export function NoteReader({ view }: { view: NoteTextView }) {
   };
   const body = splitNoteText(view.text).body;
   const renders = !view.unreadable && canRenderMarkdown(body);
+  // The rendered article is computed once per note text (round 1, F6): the
+  // element keeps its identity across the shell's re-renders, so React
+  // skips the Markdown parse until the note or the guard decision changes.
+  const rendered = useMemo(
+    () =>
+      renders ? (
+        <NoteErrorBoundary key={view.id} body={body}>
+          <article className="markdown-body w-full max-w-[65ch] pt-4">
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+              {body}
+            </ReactMarkdown>
+          </article>
+        </NoteErrorBoundary>
+      ) : view.unreadable ? null : (
+        <div className="w-full max-w-[65ch] pt-4">
+          <p className="mb-3 text-[13px] text-muted-foreground">This note is shown as plain text because it is large.</p>
+          <pre className="whitespace-pre-wrap break-words text-[15px] text-foreground">{body}</pre>
+        </div>
+      ),
+    [renders, body, view.id, view.unreadable],
+  );
 
   return (
     <div className={cn("flex min-h-0 flex-1 flex-col", renders && "items-center")}>
       <div className={cn("min-h-0 w-full max-w-[65ch] flex-1 overflow-y-auto px-6 py-5", renders ? "flex w-full flex-col items-center" : "")}>
         <MarkBanner input={input} />
-        {renders ? (
-          <NoteErrorBoundary key={view.id} body={body}>
-            <article className="markdown-body w-full max-w-[65ch] pt-4">
-              <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-                {body}
-              </ReactMarkdown>
-            </article>
-          </NoteErrorBoundary>
-        ) : view.unreadable ? null : (
-          <div className="w-full max-w-[65ch] pt-4">
-            <p className="mb-3 text-[13px] text-muted-foreground">This note is shown as plain text because it is large.</p>
-            <pre className="whitespace-pre-wrap break-words text-[15px] text-foreground">{body}</pre>
-          </div>
-        )}
+        {rendered}
       </div>
     </div>
   );

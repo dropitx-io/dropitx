@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 export default async function VaultItemPage({ params }: { params: Promise<{ vaultId: string; itemId: string }> }) {
   const { vaultId, itemId } = await params;
   const session = await getSessionUser(await cookies());
-  if (!session) redirect(`/auth/login?next=/vault/${vaultId}/${itemId}`);
+  if (!session) redirect(`/auth/login?next=${encodeURIComponent(`/vault/${vaultId}/${itemId}`)}`);
 
   const shell = await loadShellProps(session).catch(() => null);
   const screen = (

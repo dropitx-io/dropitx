@@ -43,6 +43,8 @@ export function VaultSyncProvider({
 }) {
   const [state, setState] = useState<SyncState>({ kind: "idle" });
   const runnerRef = useRef<SyncRunner | null>(null);
+  // The client the runner was made for (round 1, F1): a runner belongs to one client.
+  const madeForRef = useRef<VaultClient | null>(null);
   const clientRef = useRef<VaultClient | null>(null);
   const currentRef = useRef<string | null>(currentVaultId);
   const onSyncedRef = useRef(onSynced);
@@ -59,6 +61,16 @@ export function VaultSyncProvider({
 
   useEffect(() => {
     if (!ready || clientRef.current === null) return;
+    // A runner belongs to one client (round 1, F1): when the client is
+    // another object than the one the runner was made for (an account
+    // change), the old runner is disposed and a new one starts with a full
+    // request — its known vault ids belong to the old account. The same
+    // client coming back (the key locked and unlocked) resumes what it had.
+    if (runnerRef.current !== null && madeForRef.current !== clientRef.current) {
+      runnerRef.current.dispose();
+      runnerRef.current = null;
+      madeForRef.current = null;
+    }
     const existing = runnerRef.current;
     if (existing === null) {
       const runner = createSyncRunner({
@@ -81,6 +93,7 @@ export function VaultSyncProvider({
         },
       });
       runnerRef.current = runner;
+      madeForRef.current = clientRef.current;
       runner.request(null);
     } else {
       existing.resume();

@@ -6,10 +6,11 @@
  *
  * `request(null)` means the vault list and every vault: a null entry in the
  * queue expands, when it is processed, to the vault ids the runner knows —
- * the ids of past `request(id)` calls, plus the ids an ok `syncVaultList`
- * answer names when its value is an array of strings (the hook's wrapper
- * returns them from the store; the engine's own `{ added, gone }` adds
- * none). A vault is never synced twice in one run.
+ * the ids of the last ok `syncVaultList` answer, plus ids of past
+ * `request(id)` calls that the list has not dropped yet. A vault is never
+ * synced twice in one run, and a vault whose sync is refused goes back to
+ * the end of the queue (a `not-found` vault is forgotten), so the next run
+ * tries it again after every other vault.
  */
 
 import type { SyncCode, SyncOutcome, SyncReport } from "./sync.ts";
@@ -25,7 +26,7 @@ export type SyncState =
   | { kind: "error"; code: SyncCode };
 
 export interface SyncRunnerOptions {
-  syncVaultList(): Promise<SyncOutcome<unknown>>;
+  syncVaultList(): Promise<SyncOutcome<readonly string[]>>;
   syncVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
   /** Default Date.now. */
   now?: () => number;
@@ -117,13 +118,14 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
     setState({ kind: "error", code });
   }
 
-  function learnIds(value: unknown): void {
-    if (!Array.isArray(value)) return;
+  function learnIds(value: readonly string[]): void {
+    // After an ok list answer the runner knows exactly the ids of that
+    // answer, in its order: a vault that left the list is forgotten.
+    known.length = 0;
+    knownSet.clear();
     for (const id of value) {
-      if (typeof id === "string" && !knownSet.has(id)) {
-        knownSet.add(id);
-        known.push(id);
-      }
+      knownSet.add(id);
+      known.push(id);
     }
   }
 
@@ -165,14 +167,26 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
         if (disposed) return;
         syncedInRun.add(id);
         if (!answer.ok) {
-          // The ids of this batch that were not synced stay in the queue,
-          // in order, ahead of the requests that arrived during the run.
-          const rest: (string | null)[] = [];
-          for (const remaining of ids.slice(position + 1)) {
-            if (!syncedInRun.has(remaining)) rest.push(remaining);
+          if (answer.code === "not-found") {
+            // The vault is not on the server for this account: dropped and
+            // forgotten. The run ends here with today's state.
+            const knownIndex = known.indexOf(id);
+            if (knownIndex !== -1) {
+              known.splice(knownIndex, 1);
+              knownSet.delete(id);
+            }
+          } else {
+            // The refused vault goes back to the END of the queue: after the
+            // ids of its batch that were not synced and the later entries
+            // (today's order), and after the requests that arrived during
+            // the run. Every other vault is synced before it is tried again.
+            const rest: (string | null)[] = [];
+            for (const remaining of ids.slice(position + 1)) {
+              if (!syncedInRun.has(remaining)) rest.push(remaining);
+            }
+            for (const later of taken.slice(index + 1)) rest.push(later);
+            queue = [...rest, ...queue.filter((entry) => entry !== id), id];
           }
-          for (const later of taken.slice(index + 1)) rest.push(later);
-          queue = [...rest, ...queue];
           endNotOk(answer.code, answer.pausedUntil);
           return;
         }
@@ -189,7 +203,9 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
         knownSet.add(vaultId);
         known.push(vaultId);
       }
-      queue.push(vaultId);
+      // A vault already queued is not queued again: a refused vault keeps
+      // its requeued place at the end, ahead of a newer request for it.
+      if (!queue.some((entry) => entry === vaultId)) queue.push(vaultId);
       pump(false);
     },
 

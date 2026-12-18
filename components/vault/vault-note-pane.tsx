@@ -3,14 +3,17 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { MARK_NAME, noteMark } from "@/lib/vault/ui-marks";
+import type { MarkInput } from "@/lib/vault/ui-marks";
 import type { NoteTextView } from "@/lib/vault/read";
 import { Bar } from "@/components/app-shell/shell-skeleton";
 import { NoteReader } from "@/components/vault/note-reader";
 
 /**
  * The note column below its 40px head: Back (a link to the vault, below
- * 1024 only), the path as folders › file in mono 13px, then the note in
- * Read — or the not-found box, or flat bars while it opens.
+ * 1024 only), the path as folders › file in mono 13px with the mark's name
+ * after it when the note has one (round 1, F5), then the note in Read — or
+ * the not-found box, or flat bars while it opens.
  */
 export function VaultNotePane({
   vaultId,
@@ -24,6 +27,21 @@ export function VaultNotePane({
   const parts = note !== null && note.path !== null ? note.path.split("/") : [];
   const folders = parts.slice(0, -1).join(" › ");
   const file = parts.length > 0 ? parts[parts.length - 1] : (note?.title ?? "");
+  const markName =
+    note === null
+      ? null
+      : (() => {
+          const input: MarkInput = {
+            marks: note.marks,
+            problems: note.problems,
+            unreadable: note.unreadable,
+            conflictCopy: note.conflictCopy,
+            pending: note.pending,
+            neverPush: note.neverPush,
+          };
+          const mark = noteMark(input);
+          return mark === null ? null : MARK_NAME[mark];
+        })();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -36,9 +54,12 @@ export function VaultNotePane({
           Back
         </Link>
         {note !== null && (
-          <span className="min-w-0 truncate font-mono text-[13px]">
-            {folders !== "" && <span className="text-muted-foreground max-md:hidden">{folders} › </span>}
-            <span className="text-foreground">{file}</span>
+          <span className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[13px]">
+            <span className="min-w-0 truncate text-muted-foreground max-md:hidden">{folders !== "" ? `${folders} › ` : ""}</span>
+            <span className="shrink-0 text-foreground">{file}</span>
+            {markName !== null && (
+              <span className="min-w-0 shrink-[2] truncate font-sans text-[12px] text-muted-foreground">{markName}</span>
+            )}
           </span>
         )}
       </header>

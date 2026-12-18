@@ -79,6 +79,8 @@ export interface NoteTextView {
   conflictCopy: boolean;
   /** The pending version is marked neverPush: it stays only on this device. */
   neverPush: boolean;
+  /** The problems the format module found in this note's properties (round 1, F10); empty for an unreadable note. */
+  problems: NoteProblem[];
   /** True when the container does not open, or its text is not UTF-8: the text is "" and must not reach an editor as an empty note. */
   unreadable: boolean;
 }
@@ -274,6 +276,7 @@ function unreadableTextView(record: StoredItem): NoteTextView {
     pendingDelete: record.pendingDelete !== null,
     conflictCopy: false,
     neverPush: false,
+    problems: [],
     unreadable: true,
   };
 }
@@ -301,6 +304,7 @@ export async function readNoteText(ctx: ReadContext, vaultId: string, id: string
             pendingDelete: record.pendingDelete !== null,
             conflictCopy: facts.conflictCopy,
             neverPush: record.pending !== null && record.pending.neverPush,
+            problems: facts.problems,
             unreadable: false,
           };
     } catch (error) {

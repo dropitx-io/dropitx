@@ -118,3 +118,11 @@ test("W8: note-reader.tsx holds an img component and the confirm call, and no hr
   assert.match(text, /window\.confirm\(/, "a link opens only after a confirm");
   assert.doesNotMatch(text, /href\s*=/, "no href= anywhere in the reader");
 });
+
+test("W9: the sync hook makes one runner per client and starts the new one with a full request", () => {
+  const text = readFileSync(fileURLToPath(new URL("use-vault-sync.tsx", import.meta.url)), "utf8");
+  assert.match(text, /madeForRef/, "a ref holds the client the runner was made for");
+  assert.match(text, /madeForRef\.current\s*!==\s*clientRef\.current/, "the hook compares the runner's client with the current one");
+  assert.match(text, /runnerRef\.current\.dispose\(\)/, "the old runner is disposed when the client is another object");
+  assert.match(text, /madeForRef\.current\s*=\s*clientRef\.current/, "the new runner is bound to its client");
+});

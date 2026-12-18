@@ -23,12 +23,12 @@ interface Row {
   folder: FolderNode | null;
 }
 
-function buildRows(root: FolderNode, expanded: ReadonlySet<string>): Row[] {
+function buildRows(root: FolderNode, closed: ReadonlySet<string>): Row[] {
   const rows: Row[] = [{ key: ":all", label: "All notes", path: null, count: countNotes(root), depth: 0, folder: null }];
   const walk = (node: FolderNode, depth: number): void => {
     for (const folder of node.folders) {
       rows.push({ key: `:f:${folder.path}`, label: folder.name, path: folder.path, count: countNotes(folder), depth, folder });
-      if (expanded.has(folder.path)) walk(folder, depth + 1);
+      if (!closed.has(folder.path)) walk(folder, depth + 1);
     }
   };
   walk(root, 1);
@@ -48,19 +48,11 @@ const rowClass = (selected: boolean) =>
  * left closes a folder, Home and End jump, Enter shows the folder.
  */
 export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreeProps) {
-  const expanded = useMemo(() => {
-    const all = new Set<string>();
-    const walk = (node: FolderNode): void => {
-      for (const folder of node.folders) {
-        all.add(folder.path);
-        walk(folder);
-      }
-    };
-    walk(root);
-    return all;
-  }, [root]);
-  const [open, setOpen] = useState<Set<string>>(expanded);
-  const rows = useMemo(() => buildRows(root, open), [root, open]);
+  // Every folder is open by default (round 1, F9): the state holds the
+  // closed ones, so a folder that arrives by a later sync starts open.
+  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const rows = useMemo(() => buildRows(root, closed), [root, closed]);
+  const isOpen = (path: string): boolean => !closed.has(path);
 
   const focusRow = (key: string): void => {
     const node = document.querySelector<HTMLElement>(`[data-row="${CSS.escape(key)}"]`);
@@ -69,22 +61,17 @@ export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreePro
 
   const select = (row: Row): void => {
     onSelect(row.path);
-    if (row.folder !== null && !open.has(row.folder.path)) {
-      const next = new Set(open);
-      next.add(row.folder.path);
-      setOpen(next);
-    }
   };
 
   const onRowKey = (row: Row, index: number, event: React.KeyboardEvent): void => {
     if (row.folder !== null && (event.key === "ArrowRight" || event.key === "ArrowLeft")) {
       event.preventDefault();
-      const isOpen = open.has(row.folder.path);
-      const next = new Set(open);
-      if (event.key === "ArrowRight" && !isOpen) next.add(row.folder.path);
-      else if (event.key === "ArrowLeft" && isOpen) next.delete(row.folder.path);
+      const open = !closed.has(row.folder.path);
+      const next = new Set(closed);
+      if (event.key === "ArrowRight" && !open) next.delete(row.folder.path);
+      else if (event.key === "ArrowLeft" && open) next.add(row.folder.path);
       else return;
-      setOpen(next);
+      setClosed(next);
       return;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -109,14 +96,14 @@ export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreePro
     <div role="tree" aria-label="Folders" className="grid gap-0.5">
       {rows.map((row, index) => {
         const isSelected = selected === row.path;
-        const isOpen = row.folder !== null && open.has(row.folder.path);
+        const open = row.folder !== null && isOpen(row.folder.path);
         return (
           <div
             key={row.key}
             data-row={row.key}
             role="treeitem"
             aria-selected={isSelected}
-            aria-expanded={row.folder !== null ? isOpen : undefined}
+            aria-expanded={row.folder !== null ? open : undefined}
             tabIndex={isSelected ? 0 : -1}
             style={{ paddingInlineStart: `${row.depth * 16 + 8}px` }}
             className={rowClass(isSelected)}
@@ -127,17 +114,18 @@ export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreePro
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label={`${isOpen ? "Close" : "Open"} ${row.label}`}
+                aria-label={`${open ? "Close" : "Open"} ${row.label}`}
                 className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
                 onClick={(event) => {
                   event.stopPropagation();
-                  const next = new Set(open);
-                  if (isOpen) next.delete(row.folder?.path ?? "");
-                  else next.add(row.folder?.path ?? "");
-                  setOpen(next);
+                  const path = row.folder?.path ?? "";
+                  const next = new Set(closed);
+                  if (open) next.add(path);
+                  else next.delete(path);
+                  setClosed(next);
                 }}
               >
-                <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} strokeWidth={1.5} aria-hidden />
+                <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} strokeWidth={1.5} aria-hidden />
               </button>
             ) : (
               <span className="grid size-5 shrink-0 place-items-center">
