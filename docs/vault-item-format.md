@@ -1,6 +1,6 @@
 # Vault item format, version 1
 
-Status: fixed contract for Stage 2 (17 Dec 2026; third draft the same night, after two security reviews). Owner of changes: the dropitx maintainers. A rule here changes only as section 12 allows.
+Status: fixed contract for Stage 2 (17 Dec 2026; sixth draft on 18 Dec 2026, after two security reviews and tests with two to four devices). Owner of changes: the dropitx maintainers. A rule here changes only as section 12 allows.
 
 Two code bases write and read this format and must agree item for item: `dropitx-io/dropitx` (web, `lib/vault/`) and `dropitx-io/dropitx-cli` (CLI and MCP tools). The server never reads it. It stores what this format produces and nothing else.
 
@@ -209,6 +209,15 @@ An edit saves only what the editor shows the user. A first save after a row abov
 
 **Versions.** Every save is a new version: a new data key, a new container, a save count one higher, and one push with `expected_revision` set to the revision the save started from (API.md). The server answers with the new revision, or with 409 `revision_conflict` and the item as it is now.
 
+**The version a save was written on.** A save is written on the version its author read. So a save carries the text of that version, and a client compares it with the version the device holds when the save comes in. Texts are compared line for line with the `dx-save-count` line left out (as under "Conflicts" below).
+
+- **The device holds that text.** Nothing changed for the save. The save goes on as usual.
+- **The device holds another text**, because it pulled or answered a version while the save was being written. The version the device holds keeps the note, and the text of the save becomes a conflict copy by the rules under "Conflicts" below: a new id, the name of a conflict copy, `dx-conflict-copy-of`, and save count 1. The save does not change the note.
+- **The text of the save is the text the device holds.** There is nothing to save: the note stays as it is and no copy is made.
+- **The device holds no version of the note**, because it was deleted on another device. The save is an edit made after the delete, and "Deletes" below holds.
+
+A save that carries no text is a save written on the version the device holds.
+
 **The save count.** `dx-save-count` is in the front matter of every version, the first one too. A DropItX editor creates a note with `path` and `dx-save-count: 1`, and every save adds one. The count is written in base 10 with no sign, no leading zero, no underscore, no point and no exponent, and it is at most 9,007,199,254,740,991. So the count never goes down for the versions one device has synced. By the count alone a client tells an old version from a new one only among versions it has seen: see "Versions that did not see each other" below.
 
 A client remembers, for each id, the highest count among the versions it has synced: the ones it pulled from the server and accepted, and the ones it pushed and the server accepted. For each id it keeps three things on disk: that highest count, the SHA-256 of the container that has it, and the container of the last version it synced, as ciphertext. None of the three is plaintext. An item handed back at a revision the client has already synced is not a change.
@@ -229,7 +238,7 @@ A refused version is never shown or merged, in a pull and in a 409 body alike. W
 
 What a bad server can still do with this: it can bring a deleted note back with another container of that note (not the one the device had before the delete, and none the device answered), and it can make a device keep an old container of a live note as a conflict copy. It can never make a device drop or replace the text that device holds.
 
-**Deletes.** A delete is a tombstone (API `DELETE` with `expected_revision`). A tombstone carries no proof: it is a flag the server sets, with no blob and no save count. So a client does not erase on its word alone. A client that holds a version of the item keeps the last container of that item, as ciphertext, for 30 days in a trash, and the user can bring the note back from there. Bringing it back is a new version with the next count, pushed with the tombstone's revision as `expected_revision` (the API restores the item). When another live note on this device has the path of the trash copy, the restored note gets the next free path (section 5). When the note is back on this device already, because another device brought it back, the trash copy does not replace it: the trash copy becomes a conflict copy with a new id and the name of a conflict copy. After 30 days the trash copy is gone.
+**Deletes.** A delete is a tombstone (API `DELETE` with `expected_revision`). A tombstone carries no proof: it is a flag the server sets, with no blob and no save count. So a client does not erase on its word alone. A client that holds a version of the item keeps the last container of that item, as ciphertext, for 30 days in a trash, and the user can bring the note back from there. Before the delete reaches the server, the user can take it back: the note is then as it was before the delete, and an edit that was not pushed is back too. Bringing a note back from the trash is a new version with the next count, pushed with the tombstone's revision as `expected_revision` (the API restores the item). When another live note on this device has the path of the trash copy, the restored note gets the next free path (section 5). When the note is back on this device already, because another device brought it back, the trash copy does not replace it: the trash copy becomes a conflict copy with a new id and the name of a conflict copy. After 30 days the trash copy is gone.
 
 A refused version and a replay are not a changed version: a delete this device made and has not pushed yet stays, and it is sent with the revision the server reports. A delete that meets a changed version does not delete. The changed version stays, and the device that deleted sees the note again. This holds in both orders:
 
@@ -313,6 +322,8 @@ A DropItX client must never:
 Version 1, 17 Dec 2026: the first version, its second draft the same day after the first security review, and its third draft after the second review. The second draft closes what the first review found: the save count now refuses every replay, a delete keeps a trash copy, a zip is limited by what is really read, the front matter is bounded before the parser, and the body has its own rules. The third draft gives the refusal and the conflict copy an end (one answer per refused container, a replace only from revision 1, a copy only once, nothing pushed for a deleted note), says what a client keeps for each id, and closes nine small lines. The fourth draft (18 Dec 2026) follows a test with two, three and four devices that edit, delete and restore while offline: a valid version in a container a device never saw is a concurrent edit and not a replay, so it is never dropped (section 9); a note can come back after a delete; a trash copy never replaces a note that is back; and a restore, or an edit made after a delete, takes the next free path when another live note has its path.
 
 The fifth draft (18 Dec 2026) follows two ways the CLI work found for a device to lose text under the fourth draft: a push-over raises the save count of a text that did not change, and a device can take a text for newer because its count is higher. A save count cannot tell which text is newer. So version 1 merges nothing: a device compares texts, a conflict always makes a copy, a push-over is not a change for an edit, and nothing is dropped silently (section 9). A line merge can come back when an optional key holds the hash of the text a save started from.
+
+The sixth draft (18 Dec 2026) follows a test of the web engine with a user's call made during a sync. A save written on a version the device no longer held could replace a newer version with no copy, and taking a delete back could drop an edit that was not pushed. Section 9 now says which version a save is written on, and what taking a delete back gives back.
 
 A new optional key with the `dx-` prefix, a new client limit, or a clearer wording can be added in place, with a line here and its date. Any other change is version 2. A reader written for version 1 must still read every note written before the change.
 
