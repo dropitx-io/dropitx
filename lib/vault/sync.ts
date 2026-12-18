@@ -4,9 +4,12 @@
  * offline queue, the write limit and the account guard.
  *
  * The engine holds no plaintext between two public calls: a text lives from
- * its decrypt to its seal or its compare, inside one step. Every public call
- * captures the account guard once, checks it after every await, and stops
- * when the key locked. Answers carry codes, numbers and ids only.
+ * its decrypt to its seal or its compare, inside one step. One public call
+ * runs at a time for each vault: a call made while another call of the same
+ * vault runs waits for it, so a sync step can never overwrite a user's call.
+ * Every public call captures the account guard once, checks it after every
+ * await, and stops when the key locked. Answers carry codes, numbers and ids
+ * only.
  */
 
 import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
@@ -347,8 +350,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   // --- call frame ----------------------------------------------------------
 
-  async function run<T>(fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
-    const guard = session.capture();
+  /**
+   * One public call of the engine. The guard comes in captured: a queued call
+   * captured it when it was made, and the check runs first when its wait ends.
+   */
+  async function run<T>(guard: unknown, fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
     const check: Check = () => {
       try {
         session.assert(guard);
@@ -1582,10 +1588,45 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return { name: null, name_dek_wrapped: null };
   }
 
+  // --- one public call at a time for each vault ------------------------------
+
+  /**
+   * One public call at a time for each vault: a call made while another call
+   * of the same vault runs waits for it (ok or not ok) and starts after it,
+   * in the order the calls were made. A call for another vault does not wait,
+   * and `syncVaultList` and `createVault` take no vault, so they never wait.
+   * No public call calls another public call (a search of `engine.` in this
+   * file finds none), so a call that holds a vault never waits for one. The
+   * map holds one settled tail per vault and its entry is dropped as soon as
+   * nothing waits for it any more, so it never grows for ever.
+   */
+  const vaultChains = new Map<string, Promise<unknown>>();
+
+  function queued<T>(vaultId: string, fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
+    // The account guard is captured when the call is made, not when it starts:
+    // when the wait ends, run checks it first and answers account-changed or
+    // locked without writing anything.
+    const guard = session.capture();
+    const ahead = vaultChains.get(vaultId);
+    const answer = (ahead ?? Promise.resolve()).then(
+      () => {},
+      () => {},
+    ).then(() => run(guard, fn));
+    const settled = answer.then(
+      () => {},
+      () => {},
+    );
+    vaultChains.set(vaultId, settled);
+    void settled.then(() => {
+      if (vaultChains.get(vaultId) === settled) vaultChains.delete(vaultId);
+    });
+    return answer;
+  }
+
   // --- the public calls -------------------------------------------------------
 
   return {
-    syncVaultList: () => run(async (check) => {
+    syncVaultList: () => run(session.capture(), async (check) => {
       const answer = await transport.listVaults();
       check();
       if (!answer.ok) {
@@ -1624,7 +1665,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { added, gone };
     }),
 
-    createVault: (name) => run(async (check) => {
+    createVault: (name) => run(session.capture(), async (check) => {
       let body = nullNameBody();
       let storedName: { blob: Uint8Array; dekWrapped: string } | null = null;
       if (name !== null) {
@@ -1657,7 +1698,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return record;
     }),
 
-    renameVault: (vaultId, name) => run(async (check) => {
+    renameVault: (vaultId, name) => queued(vaultId, async (check) => {
       let body = nullNameBody();
       let storedName: { blob: Uint8Array; dekWrapped: string } | null = null;
       if (name !== null) {
@@ -1692,7 +1733,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return record;
     }),
 
-    deleteVault: (vaultId) => run(async (check) => {
+    deleteVault: (vaultId) => queued(vaultId, async (check) => {
       const answer = await transport.deleteVault(vaultId);
       check();
       if (answer.ok) {
@@ -1713,7 +1754,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return null; // stopForRefusal never returns
     }),
 
-    syncVault: (vaultId) => run(async (check) => {
+    syncVault: (vaultId) => queued(vaultId, async (check) => {
       await checkPaused();
       check();
       const report = blankReport();
@@ -1728,7 +1769,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { ...report, code: "ok" as SyncCode, pausedUntil: null };
     }),
 
-    pullVault: (vaultId) => run(async (check) => {
+    pullVault: (vaultId) => queued(vaultId, async (check) => {
       await checkPaused();
       check();
       const report = blankReport();
@@ -1737,7 +1778,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { ...report, code: "ok" as SyncCode, pushed: 0, pausedUntil: null };
     }),
 
-    pushVault: (vaultId) => run(async (check) => {
+    pushVault: (vaultId) => queued(vaultId, async (check) => {
       await checkPaused();
       check();
       const report = blankReport();
@@ -1746,7 +1787,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { ...report, code: "ok" as SyncCode, pulled: 0, pausedUntil: null };
     }),
 
-    createNote: (vaultId, text) => run(async (check) => {
+    createNote: (vaultId, text) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
       const id = newId();
@@ -1772,7 +1813,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { id };
     }),
 
-    saveNote: (vaultId, id, text) => run(async (check) => {
+    saveNote: (vaultId, id, text) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
@@ -1803,7 +1844,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return null;
     }),
 
-    deleteNote: (vaultId, id) => run(async (check) => {
+    deleteNote: (vaultId, id) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
@@ -1839,7 +1880,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return null;
     }),
 
-    restoreFromTrash: (vaultId, entryId) => run(async (check) => {
+    restoreFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
       const entries = await store.listTrash(vaultId);
