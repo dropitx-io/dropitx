@@ -25,9 +25,9 @@ import { textFitsContainer } from "./container.ts";
 import { isMarkdownMime } from "../mime.ts";
 
 export interface VaultCrypto {
-  seal(plaintext: Uint8Array, meta: { v: 1; name: string; mime: "text/markdown" | "text/plain"; kind: "text" }): Promise<{ blob: Uint8Array; dekWrapped: string }>;
+  seal(plaintext: Uint8Array, meta: { v: 1; id?: string; name: string; mime: "text/markdown" | "text/plain"; kind: "text" }): Promise<{ blob: Uint8Array; dekWrapped: string }>;
   /** Throws when the version does not open. */
-  open(blob: Uint8Array, dekWrapped: string): Promise<{ meta: { v: number; name: string; mime: string; kind: string }; plaintext: Uint8Array }>;
+  open(blob: Uint8Array, dekWrapped: string): Promise<{ meta: { v: number; id?: string; name: string; mime: string; kind: string }; plaintext: Uint8Array }>;
 }
 
 export interface SyncSession {
@@ -127,12 +127,17 @@ export type SaveResult =
 export type RestoreResult =
   | { kind: "cancelled" }
   | { kind: "restored"; path: string }
+  | { kind: "already-there" }
   | { kind: "conflict-copy"; copyId: string };
 
 const TRASH_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const PULL_PAGE = 200;
 const MAX_ANSWERED = 128;
 const MAX_PUSH_ATTEMPTS = 3;
+/** r7 line 245: at most one conflict copy of the other versions of one id in a run, and at most ten in all. */
+const MAX_COPIES_TOTAL = 10;
+/** r7 line 245: at most 100 versions aside in one vault. */
+const MAX_ASIDES = 100;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -265,6 +270,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       highestCount: null,
       highestCountDigest: null,
       pending: null,
+      copiesMade: 0,
       pendingDelete: null,
       aside: null,
       marks: [],
@@ -284,14 +290,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return value;
   }
 
-  /** The meta of the note text's own front matter path. */
-  function noteMeta(text: string): { v: 1; name: string; mime: "text/markdown"; kind: "text" } {
+  /** The meta of the note text's own front matter path, with the item's id (r7 section 3). */
+  function noteMeta(text: string, id: string): { v: 1; id: string; name: string; mime: "text/markdown"; kind: "text" } {
     const line = findKeyLine(text, "path");
-    return { v: 1, name: line === null ? "" : keyLineValue(line.raw), mime: "text/markdown", kind: "text" };
+    return { v: 1, id, name: line === null ? "" : keyLineValue(line.raw), mime: "text/markdown", kind: "text" };
   }
 
-  async function sealNoteText(text: string): Promise<{ blob: Uint8Array; dekWrapped: string }> {
-    return crypto.seal(utf8Encode(text), noteMeta(text));
+  async function sealNoteText(text: string, id: string): Promise<{ blob: Uint8Array; dekWrapped: string }> {
+    return crypto.seal(utf8Encode(text), noteMeta(text, id));
   }
 
   /** The count written in a container's text, 0 when it cannot be read. */
@@ -472,12 +478,48 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   async function writeDecision(check: Check, vaultId: string, decision: Decision): Promise<void> {
     const change: VaultCommit = { vaultId };
-    if (decision.records.length > 0) change.items = decision.records;
+    const items = await capAsides(check, vaultId, decision.records);
+    if (items.length > 0) change.items = items;
     if (decision.removedIds.length > 0) change.removedItems = decision.removedIds;
     if (decision.trash.length > 0) change.trash = decision.trash;
     if (decision.removedTrash.length > 0) change.removedTrash = decision.removedTrash;
     await store.commit(change);
     check();
+  }
+
+  /**
+   * r7 line 245: at most 100 versions aside in one vault. Run where a commit
+   * writes asides: when the vault would then hold more than 100 records with
+   * an aside, the one kept first (the smallest keptAt; the smaller id breaks a
+   * tie) loses its aside. Its mark stays. The state of this run's records that
+   * the commit carries is overlayed on the store's, so asides kept in the same
+   * run count too.
+   */
+  async function capAsides(check: Check, vaultId: string, records: StoredItem[]): Promise<StoredItem[]> {
+    const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
+    const byId = new Map<string, StoredItem>();
+    for (const item of records) byId.set(item.id, item);
+    const stored = await store.listItems(vaultId);
+    check();
+    for (const item of stored) {
+      if (byId.has(item.id)) continue;
+      if (item.aside !== null) holding.push({ id: item.id, keptAt: item.aside.keptAt ?? 0, record: null });
+    }
+    for (const item of byId.values()) {
+      if (item.aside !== null) holding.push({ id: item.id, keptAt: item.aside.keptAt ?? 0, record: item });
+    }
+    if (holding.length <= MAX_ASIDES) return records;
+    holding.sort((a, b) => (a.keptAt !== b.keptAt ? a.keptAt - b.keptAt : a.id < b.id ? -1 : 1));
+    const loser = holding[0];
+    if (loser.record !== null) {
+      loser.record.aside = null;
+      return records;
+    }
+    const storedLoser = stored.find((one) => one.id === loser.id);
+    if (storedLoser === undefined) return records;
+    storedLoser.aside = null;
+    storedLoser.updatedAt = now();
+    return [...records, storedLoser];
   }
 
   /**
@@ -563,9 +605,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * save that was written on another text.
    */
   async function sealConflictCopyRecord(check: Check, vaultId: string, noteId: string, copy: { text: string; path: string }): Promise<StoredItem> {
-    const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const copyId = newId();
+    const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
-    const copyRecord = freshRecord(vaultId, newId());
+    const copyRecord = freshRecord(vaultId, copyId);
     copyRecord.pending = {
       blob: sealed.blob,
       dekWrapped: sealed.dekWrapped,
@@ -606,7 +649,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const withPath = await pathAwayFromOthers(check, vaultId, record.id, withCount);
         check();
         if (withPath === null) throw new Stop("internal");
-        const sealed = await sealNoteText(withPath);
+        const sealed = await sealNoteText(withPath, record.id);
         check();
         record.pending = {
           blob: sealed.blob,
@@ -755,7 +798,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const count = Math.max(record.highestCount ?? 0, record.pending?.count ?? 0) + 1;
           const withCount = setSaveCountLine(text, count);
           if (withCount === null) throw new Error("no save count line");
-          const sealed = await sealNoteText(withCount);
+          const sealed = await sealNoteText(withCount, record.id);
           check();
           record.pending = {
             blob: sealed.blob,
@@ -782,9 +825,34 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       digest,
       revision: remote.revision,
       seq: remote.seq,
+      keptAt: now(),
     };
     record.server = remoteMeta(remote);
     addMark(record, "refused-aside");
+    decision.records.push(record);
+    decision.changed = true;
+    return decision;
+  }
+
+  /**
+   * r7 section 9, "A container of another note": a version from the server
+   * whose meta has no `id`, or an `id` that is not the id it came under, is
+   * not a version of the item. It gets nothing, as a replay: never shown,
+   * kept aside or answered, no copy. A note the device holds is marked; when
+   * the device never held the id, no record is written at all.
+   */
+  function anotherNoteArrived(record: StoredItem, remote: ItemDto): Decision {
+    const decision = emptyDecision();
+    const held = record.base !== null || record.pending !== null || record.pendingDelete !== null
+      || record.server !== null || record.aside !== null
+      || record.marks.length > 0 || record.answered.length > 0;
+    if (!held) return decision;
+    addMark(record, "another-note");
+    // The bookkeeping of a replay (contract section 9): the revision the
+    // server reports is remembered, so the device's own next push uses it.
+    if (record.pending !== null) aimPending(record, remote.revision);
+    else if (record.pendingDelete !== null) record.pendingDelete = { ...record.pendingDelete, atRevision: remote.revision };
+    else moveServerMeta(record, remote);
     decision.records.push(record);
     decision.changed = true;
     return decision;
@@ -800,7 +868,25 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function keepOwn(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, remoteText: string, report: Report): Promise<Decision> {
     const decision = await refuseRemote(check, vaultId, record, remote, digest);
     check();
-    if (decision.records[0] === undefined || record.aside !== null) return decision; // already answered or kept aside
+    if (decision.records[0] === undefined) return decision;
+    // r7 line 245: at most one conflict copy of the other versions of one id
+    // in a run, and at most ten in all. Beyond a bound no copy is made or
+    // pushed: the other version is kept aside, marked — a version kept aside
+    // before is replaced by this one. The device's own answer (the re-save of
+    // refuseRemote above) is still made and pushed.
+    const total = record.copiesMade ?? 0;
+    if (runCopiesOf(vaultId).has(record.id) || total >= MAX_COPIES_TOTAL) {
+      record.aside = {
+        blob: copyBytes(remote.blob ?? new Uint8Array()),
+        dekWrapped: remote.dek_wrapped ?? "",
+        digest,
+        revision: remote.revision,
+        seq: remote.seq,
+        keptAt: now(),
+      };
+      addMark(record, "refused-aside");
+      return decision;
+    }
     const livePaths = await pathsOf(vaultId);
     check();
     const copy = makeConflictCopyText(remoteText, record.id, now(), livePaths);
@@ -812,13 +898,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         digest,
         revision: remote.revision,
         seq: remote.seq,
+        keptAt: now(),
       };
       addMark(record, "refused-aside");
       return decision;
     }
-    const sealedCopy = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const copyId = newId();
+    const sealedCopy = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
-    const copyRecord = freshRecord(vaultId, newId());
+    const copyRecord = freshRecord(vaultId, copyId);
     copyRecord.pending = {
       blob: sealedCopy.blob,
       dekWrapped: sealedCopy.dekWrapped,
@@ -830,6 +918,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     };
     decision.records.push(copyRecord);
     decision.copyId = copyRecord.id;
+    record.copiesMade = total + 1;
+    runCopiesOf(vaultId).add(record.id);
     report.conflictCopies += 1;
     return decision;
   }
@@ -843,7 +933,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * its count, the container the device had before the delete is never taken
    * back, the trash copy stays, and a pending here becomes a conflict copy.
    */
-  async function rebirth(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, pendingText: string | null, report: Report): Promise<Decision> {
+  async function rebirth(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, pendingText: string | null, remoteText: string, report: Report): Promise<Decision> {
     const decision = emptyDecision();
     decision.records.push(record);
     decision.changed = true;
@@ -877,6 +967,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.highestCountDigest = digest;
     };
     if (record.pending !== null && pendingText !== null) {
+      if (sameTextWithoutCount(pendingText, remoteText)) {
+        // r7 line 244: the same text is one note again. The version from the
+        // server is the note, the pending goes: no copy, nothing to push.
+        take();
+        record.pending = null;
+        record.updatedAt = now();
+        return decision;
+      }
       const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
       check();
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
@@ -902,8 +1000,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const digest = await sha256hex(check, remoteBlob);
     check();
 
-    // B0: not a change.
+    // B0: not a change. The skip compares revisions of the item — and a
+    // container of another note is not a version of the item (r7 section 3),
+    // so the id is checked first on the row the pull hands back.
     if (holdsBase(record) && remote.revision <= record.server.revision) {
+      let handedBack: Awaited<ReturnType<VaultCrypto["open"]>> | null = null;
+      try {
+        handedBack = await openContainer(crypto.open, remoteBlob, remoteDek);
+        check();
+      } catch (error) {
+        if (error instanceof Stop || error instanceof AccountMoved) throw error;
+      }
+      if (handedBack !== null && handedBack.meta.id !== remote.id) {
+        return anotherNoteArrived(record, remote);
+      }
       if (aimPending(record, remote.revision)) {
         decision.records.push(record);
         decision.changed = true;
@@ -922,6 +1032,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") {
       return refuseRemote(check, vaultId, record, remote, digest);
+    }
+    // r7 section 3 and section 9, "A container of another note": a meta
+    // without an id, or with another id, is not a version of this item.
+    if (opened.meta.id !== remote.id) {
+      return anotherNoteArrived(record, remote);
     }
     let text: string;
     try {
@@ -958,7 +1073,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
             check();
             pendingText = decodeUtf8(pendingOpen.plaintext);
           }
-          return rebirth(check, vaultId, record, remote, digest, count, pendingText, report);
+          return rebirth(check, vaultId, record, remote, digest, count, pendingText, text, report);
         }
         return refuseRemote(check, vaultId, record, remote, digest); // the container of before the delete, handed back, or one already answered
       }
@@ -971,10 +1086,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
     // B5: a delete that meets a changed version does not delete. Contract
     // section 9: the entry that this delete made is removed in the same commit
-    // that drops the delete (the note is not deleted, so it has no trash copy).
+    // that drops the delete (the note is not deleted, so it has no trash copy),
+    // and the note is marked: not deleted, because it changed on another device.
     if (record.pendingDelete !== null) {
       if (record.pendingDelete.trashEntryId !== undefined) decision.removedTrash.push(record.pendingDelete.trashEntryId);
       record.pendingDelete = null;
+      addMark(record, "not-deleted-changed");
     }
 
     // U2: a pending of this device that does not open goes to the trash; the version is taken as if there were no pending.
@@ -1033,7 +1150,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const newCount = Math.max(record.highestCount ?? 0, record.pending.count, count) + 1;
         const withCount = setSaveCountLine(pendingText, newCount);
         if (withCount === null) throw new Stop("internal");
-        const sealed = await sealNoteText(withCount);
+        const sealed = await sealNoteText(withCount, record.id);
         check();
         record.pending = {
           blob: sealed.blob,
@@ -1064,7 +1181,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.server = remoteMeta(remote);
       return decision;
     }
+    // r7 line 242: a newer version over the last synced state, a tombstone, is
+    // how the note comes back after a delete; the note is then marked.
+    const cameBackAfterDelete = record.server !== null && record.server.deleted;
     takeRemote(record, remote, digest, count);
+    if (cameBackAfterDelete) addMark(record, "back-after-delete");
     return decision;
   }
 
@@ -1140,7 +1261,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         removedTrash.push(...decision.removedTrash);
       }
       const change: VaultCommit = { vaultId, cursor: page.value.cursor };
-      if (records.length > 0) change.items = records;
+      const pageRecords = await capAsides(check, vaultId, records);
+      if (pageRecords.length > 0) change.items = pageRecords;
       if (removedIds.length > 0) change.removedItems = removedIds;
       if (trash.length > 0) change.trash = trash;
       if (removedTrash.length > 0) change.removedTrash = removedTrash;
@@ -1221,7 +1343,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const pendingOpen = await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
       pendingText = decodeUtf8(pendingOpen.plaintext);
-      if (sameTextWithoutCount(decodeUtf8(currentOpen.plaintext), pendingText)) {
+      // r7 section 3 and "A create that gets a 409": a current whose meta has
+      // no id, or another id, is not "the same text as the local one" — the
+      // local text becomes a conflict copy below.
+      const anotherNote = currentOpen.meta.id !== current.item.id;
+      if (!anotherNote && sameTextWithoutCount(decodeUtf8(currentOpen.plaintext), pendingText)) {
         // The push went through and the answer was lost: adopt the item
         // (contract r7: the same text, line for line with the count line left out).
         record.base = { blob: copyBytes(current.item.blob), dekWrapped: current.item.dek_wrapped };
@@ -1338,6 +1464,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       const refusal = result.refusal;
       if (refusal.code === "revision_conflict") {
+        if (attempt === MAX_PUSH_ATTEMPTS) {
+          // r7 line 234: at most three requests to push one item in one run.
+          // The body of the third answer is left for the next run: nothing of
+          // it is applied, and the note is marked.
+          addMark(record, "push-stopped");
+          record.updatedAt = now();
+          await store.commit({ vaultId, items: [record] });
+          check();
+          return copyIds;
+        }
         let current: { kind: "item"; item: ItemDto } | null = refusal.current !== null && refusal.current.kind === "item" ? refusal.current : null;
         if (refusal.current !== null && refusal.current.kind === "meta") {
           // The server could add only the metadata: fetch the item first.
@@ -1516,6 +1652,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       const refusal = result.refusal;
       if (refusal.code === "revision_conflict") {
+        if (attempt === MAX_PUSH_ATTEMPTS) {
+          // r7 line 234: at most three requests in one run. The third answer's
+          // body is left for the next run; the waiting delete stays.
+          addMark(record, "push-stopped");
+          record.updatedAt = now();
+          await store.commit({ vaultId, items: [record] });
+          check();
+          return;
+        }
         let current: { kind: "item"; item: ItemDto } | null = refusal.current !== null && refusal.current.kind === "item" ? refusal.current : null;
         if (refusal.current !== null && refusal.current.kind === "meta") {
           const fetched = await transport.getItem(vaultId, record.id);
@@ -1652,8 +1797,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (!pathMeetsRule7(candidate, prepareRule7Index(live))) return { ok: false, code: "path-rule7" };
     }
 
-    // The size before encrypting (contract rule 5).
-    const metaJson = JSON.stringify({ v: 1, name: candidate, mime: "text/markdown", kind: "text" });
+    // The size before encrypting (contract rule 5). The meta carries the id,
+    // as every sealed note container does (r7 section 3).
+    const metaJson = JSON.stringify({ v: 1, id, name: candidate, mime: "text/markdown", kind: "text" });
     if (!textFitsContainer(utf8Encode(metaJson).byteLength, bytes.byteLength)) return { ok: false, code: "too-large" };
 
     return { ok: true, text: normalized, path: candidate };
@@ -1698,6 +1844,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    */
   const vaultChains = new Map<string, Promise<unknown>>();
 
+  /**
+   * r7 line 245: the ids that got a keepOwn conflict copy in the run that is
+   * running now (one copy per id per run), per vault. A run drops its set
+   * when the run's public call starts; the calls of one vault never overlap.
+   */
+  const runCopiesByVault = new Map<string, Set<string>>();
+
+  function runCopiesOf(vaultId: string): Set<string> {
+    let set = runCopiesByVault.get(vaultId);
+    if (set === undefined) {
+      set = new Set();
+      runCopiesByVault.set(vaultId, set);
+    }
+    return set;
+  }
+
   function queued<T>(vaultId: string, fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
     // The account guard is captured when the call is made, not when it starts:
     // when the wait ends, run checks it first and answers account-changed or
@@ -1711,7 +1873,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const answer = locks !== undefined && lockScope !== undefined
       ? turn.then(() => locks.request(`dropitx-vault:${lockScope}:${vaultId}`, () => run(guard, fn)))
       : turn.then(() => run(guard, fn));
-    const settled = answer.then(
+    const guarded = answer.catch((error): SyncOutcome<T> => {
+      // r7: a lock manager that rejects answers internal. Nothing of the call
+      // ran, so nothing is written, and the caller never sees a throw.
+      // `run` never rejects, so every rejection here is the lock manager's.
+      void error;
+      return { ok: false, code: "internal" };
+    });
+    const settled = guarded.then(
       () => {},
       () => {},
     );
@@ -1719,7 +1888,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     void settled.then(() => {
       if (vaultChains.get(vaultId) === settled) vaultChains.delete(vaultId);
     });
-    return answer;
+    return guarded;
   }
 
   // --- the public calls -------------------------------------------------------
@@ -1854,6 +2023,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     syncVault: (vaultId) => queued(vaultId, async (check) => {
+      runCopiesByVault.delete(vaultId); // r7: one keepOwn copy per id per run
       await checkPaused();
       check();
       const report = blankReport();
@@ -1869,6 +2039,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     pullVault: (vaultId) => queued(vaultId, async (check) => {
+      runCopiesByVault.delete(vaultId); // r7: one keepOwn copy per id per run
       await checkPaused();
       check();
       const report = blankReport();
@@ -1878,6 +2049,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     pushVault: (vaultId) => queued(vaultId, async (check) => {
+      runCopiesByVault.delete(vaultId); // r7: one keepOwn copy per id per run
       await checkPaused();
       check();
       const report = blankReport();
@@ -1895,7 +2067,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (!prepared.ok) throw new Stop(prepared.code);
       const withCount = setSaveCountLine(prepared.text, 1);
       if (withCount === null) throw new Stop("invalid-text");
-      const sealed = await sealNoteText(withCount);
+      const sealed = await sealNoteText(withCount, id);
       check();
       const record = freshRecord(vaultId, id);
       record.pending = {
@@ -1929,7 +2101,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const count = Math.max(existing.highestCount ?? 0, existing.pending?.count ?? 0) + 1;
         const withCount = setSaveCountLine(prepared.text, count);
         if (withCount === null) throw new Stop("invalid-text");
-        const sealed = await sealNoteText(withCount);
+        const sealed = await sealNoteText(withCount, existing.id);
         check();
         return {
           blob: sealed.blob,
@@ -1974,13 +2146,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         currentText = null;
       }
       if (currentText !== null) {
+        if (sameTextWithoutCount(prepared.text, currentText)) {
+          // The save's text is the text the device holds (section 9, line 218,
+          // read before line 219): nothing to save. No commit at all.
+          return { kind: "already-there" };
+        }
         if (sameTextWithoutCount(normalizeLineEnds(writtenOn.text), currentText)) {
           // The device still holds the text the save was written on: nothing changed for the save.
           return commitAsToday(await saveAsToday());
-        }
-        if (sameTextWithoutCount(prepared.text, currentText)) {
-          // The save's text is the text the device holds: nothing to save. No commit at all.
-          return { kind: "already-there" };
         }
       }
       // The version the device holds keeps the note, and the text of the save
@@ -2117,7 +2290,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const pathLine = findKeyLine(withPath, "path");
         if (pathLine === null) throw new Stop("internal");
         const path = keyLineValue(pathLine.raw);
-        const sealed = await sealNoteText(withPath);
+        const sealed = await sealNoteText(withPath, entry.itemId);
         check();
         const record: StoredItem = existing ?? freshRecord(vaultId, entry.itemId);
         record.pending = {
@@ -2137,13 +2310,30 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         return { kind: "restored", path };
       }
       // r6: the note is back on this device (another device brought it back). The old version becomes a conflict copy; the note is not touched.
+      // r7 section 9 (Deletes): when the live note has the same text as the
+      // trash copy, line for line with the count line left out, there is
+      // nothing to bring back: the note stays and the trash copy stays.
+      const liveNote = currentContainer(existing);
+      if (liveNote !== null) {
+        try {
+          const liveOpen = await openContainer(crypto.open, liveNote.blob, liveNote.dekWrapped);
+          check();
+          if (sameTextWithoutCount(decodeUtf8(liveOpen.plaintext), text)) {
+            return { kind: "already-there" };
+          }
+        } catch (error) {
+          if (error instanceof Stop || error instanceof AccountMoved) throw error;
+          // the live container does not open: not the same text; the copy path decides
+        }
+      }
       const livePaths = await pathsOf(vaultId);
       check();
       const copy = makeConflictCopyText(setSaveCountLine(text, 1) ?? text, entry.itemId, now(), livePaths);
       if (copy === null) throw new Stop("invalid-text");
-      const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+      const copyId = newId();
+      const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
       check();
-      const copyRecord = freshRecord(vaultId, newId());
+      const copyRecord = freshRecord(vaultId, copyId);
       copyRecord.pending = {
         blob: sealed.blob,
         dekWrapped: sealed.dekWrapped,
