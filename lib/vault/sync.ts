@@ -702,6 +702,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       moveServerMeta(record, remote);
       record.pendingDelete = {
         atRevision: remote.revision,
+        ...(record.pendingDelete.ofPending ? { ofPending: true } : {}),
         ...(record.pendingDelete.trashEntryId !== undefined ? { trashEntryId: record.pendingDelete.trashEntryId } : {}),
       };
       decision.records.push(record);
@@ -2016,6 +2017,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       const pendingDelete: StoredItem["pendingDelete"] = {
         atRevision: existing.server?.revision ?? 0,
+        // The entry came from the pending (the user's edit that was not
+        // pushed): taking the delete back gives that edit back.
+        ...(existing.pending !== null ? { ofPending: true } : {}),
         ...(entry !== null ? { trashEntryId: entry.entryId } : {}),
       };
       await store.commit({
@@ -2041,9 +2045,29 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // one commit. No version is made and nothing is sent. This check comes
       // before the live check: a record with a waiting delete still holds its base.
       if (existing !== null && existing.pendingDelete !== null && existing.pendingDelete.trashEntryId === entryId) {
+        // When the entry was made from the pending (the user's edit that was
+        // not pushed), the pending is given back from the entry in this same
+        // commit: the note is as it was before the delete, the edit included
+        // (contract section 9). Otherwise the cancel path of today.
+        const record: StoredItem = existing.pendingDelete.ofPending === true
+          ? {
+              ...existing,
+              pending: {
+                blob: entry.blob,
+                dekWrapped: entry.dekWrapped,
+                count: entry.count,
+                pushAtRevision: existing.server?.revision ?? 0,
+                createdAt: entry.deletedAt,
+                copyOf: null,
+                neverPush: false,
+              },
+              pendingDelete: null,
+              updatedAt: now(),
+            }
+          : { ...existing, pendingDelete: null, updatedAt: now() };
         await store.commit({
           vaultId,
-          items: [{ ...existing, pendingDelete: null, updatedAt: now() }],
+          items: [record],
           removedTrash: [entryId],
         });
         check();

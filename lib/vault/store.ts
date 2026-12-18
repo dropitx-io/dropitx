@@ -63,6 +63,12 @@ export interface StoredItem {
      * container at all, so nothing was trashed.
      */
     trashEntryId?: string;
+    /**
+     * True when the trash entry of this delete was made from the pending (the
+     * user's edit that was not pushed): taking the delete back gives that
+     * edit back (contract section 9).
+     */
+    ofPending?: boolean;
   } | null;
   /** A refused version kept aside because this device has no version of its own (contract section 9). */
   aside: { blob: Uint8Array; dekWrapped: string | null; digest: string; revision: number; seq: number } | null;
