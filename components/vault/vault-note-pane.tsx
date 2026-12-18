@@ -56,7 +56,7 @@ export function VaultNotePane({
         {note !== null && (
           <span className="flex min-w-0 flex-1 items-center gap-2 font-mono text-[13px]">
             <span className="min-w-0 truncate text-muted-foreground max-md:hidden">{folders !== "" ? `${folders} › ` : ""}</span>
-            <span className="shrink-0 text-foreground">{file}</span>
+            <span className="min-w-0 truncate text-foreground">{file}</span>
             {markName !== null && (
               <span className="min-w-0 shrink-[2] truncate font-sans text-[12px] text-muted-foreground">{markName}</span>
             )}

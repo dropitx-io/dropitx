@@ -53,6 +53,9 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
   let queue: (string | null)[] = [];
   const known: string[] = [];
   const knownSet = new Set<string>();
+  // The ids of the last ok list answer: a not-found for an id outside it is
+  // an old address, not a fault (round 2, G3).
+  const listedSet = new Set<string>();
   let running = false;
   let stopped = false;
   let pausedUntil: number | null = null;
@@ -123,10 +126,22 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
     // answer, in its order: a vault that left the list is forgotten.
     known.length = 0;
     knownSet.clear();
+    listedSet.clear();
     for (const id of value) {
       knownSet.add(id);
+      listedSet.add(id);
       known.push(id);
     }
+  }
+
+  /** The runner forgets a vault: out of `known` and out of the list answer. */
+  function forget(id: string): void {
+    const knownIndex = known.indexOf(id);
+    if (knownIndex !== -1) {
+      known.splice(knownIndex, 1);
+      knownSet.delete(id);
+    }
+    listedSet.delete(id);
   }
 
   async function startRun(): Promise<void> {
@@ -167,25 +182,31 @@ export function createSyncRunner(options: SyncRunnerOptions): SyncRunner {
         if (disposed) return;
         syncedInRun.add(id);
         if (!answer.ok) {
+          if (answer.code === "vault-gone" || (answer.code === "not-found" && !listedSet.has(id))) {
+            // Not a fault (round 2, G3): the vault was deleted on another
+            // device, or the address is old and the last ok list answer
+            // does not name it. The vault is forgotten and the run goes on
+            // with the next id — no state change from this vault.
+            forget(id);
+            continue;
+          }
+          // The refused vault goes back to the END of the queue: after the
+          // ids of its batch that were not synced and the later entries
+          // (today's order), and after the requests that arrived during
+          // the run. Every other vault is synced before it is tried again.
+          const rest: (string | null)[] = [];
+          for (const remaining of ids.slice(position + 1)) {
+            if (!syncedInRun.has(remaining)) rest.push(remaining);
+          }
+          for (const later of taken.slice(index + 1)) rest.push(later);
+          queue = [...rest, ...queue.filter((entry) => entry !== id)];
           if (answer.code === "not-found") {
-            // The vault is not on the server for this account: dropped and
-            // forgotten. The run ends here with today's state.
-            const knownIndex = known.indexOf(id);
-            if (knownIndex !== -1) {
-              known.splice(knownIndex, 1);
-              knownSet.delete(id);
-            }
+            // The list names this vault, so not-found is a real fault; the
+            // vault itself is forgotten and left out of the queue (round
+            // 2, G1 keeps the others).
+            forget(id);
           } else {
-            // The refused vault goes back to the END of the queue: after the
-            // ids of its batch that were not synced and the later entries
-            // (today's order), and after the requests that arrived during
-            // the run. Every other vault is synced before it is tried again.
-            const rest: (string | null)[] = [];
-            for (const remaining of ids.slice(position + 1)) {
-              if (!syncedInRun.has(remaining)) rest.push(remaining);
-            }
-            for (const later of taken.slice(index + 1)) rest.push(later);
-            queue = [...rest, ...queue.filter((entry) => entry !== id), id];
+            queue.push(id);
           }
           endNotOk(answer.code, answer.pausedUntil);
           return;

@@ -126,3 +126,9 @@ test("W9: the sync hook makes one runner per client and starts the new one with 
   assert.match(text, /runnerRef\.current\.dispose\(\)/, "the old runner is disposed when the client is another object");
   assert.match(text, /madeForRef\.current\s*=\s*clientRef\.current/, "the new runner is bound to its client");
 });
+
+test("W10: the note head's file name can truncate, and no span in the head is shrink-0", () => {
+  const text = readFileSync(fileURLToPath(new URL("vault-note-pane.tsx", import.meta.url)), "utf8");
+  assert.match(text, /className="min-w-0 truncate text-foreground"/, "the file span can truncate");
+  assert.doesNotMatch(text, /span className="[^"]*shrink-0/, "no span in the pane's head is shrink-0");
+});
