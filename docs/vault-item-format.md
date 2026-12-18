@@ -236,12 +236,17 @@ A refused version and a replay are not a changed version: a delete this device m
 - The device learns of the tombstone from a pull or from a 409 body, for an item that has an edit it has not pushed yet. Either way it never drops the edit. It pushes its version again with the tombstone's revision as `expected_revision`, with a count one higher than any count it has seen for the id, and it marks the note: edited here after it was deleted on another device. When another live note on this device has its path, the pushed version gets the next free path.
 - The device sends a delete and gets a 409, because the item changed. It drops the delete and takes the changed version.
 
-**Conflicts.** Two devices can change one item from the same revision while at least one of them is offline. The device that finds the conflict (a 409 on a push, or a pulled change to an item it has edited itself) tries to merge the two texts line by line against the text of the last version it synced, which it decrypts in memory. When it no longer holds that version, there is no base version to merge with. A merge leaves the `dx-save-count` line out and writes the higher of the two counts plus one in its place. Every other line merges like any other.
+**Conflicts.** Two devices can change one item from the same revision while at least one of them is offline. The device that finds the conflict (a 409 on a push, or a pulled change to an item it has edited itself) holds an edit it has not pushed, and the server holds a changed version of the same item. **Nothing is dropped silently.** An edit that is only on the device is never replaced by a version from the server: it is pushed, or it becomes a conflict copy. The container a device had before a delete, or before a note came back, stays in the trash for its 30 days.
 
-- When they changed different lines, the merged text is one note, and the device pushes it.
-- When they changed the same line differently, or there is no base version to merge with, nothing is thrown away. **The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, `dx-conflict-copy-of` set to the id of the item it was split from, and save count 1.
+Version 1 merges nothing. A merge of two texts has to know which text was written after the other, and the save count cannot tell: an answer, and the push of a kept version (above), raise the count of a text that did not change. So a device compares texts, and a conflict always makes a copy. Two versions are the same text when they are equal line for line with the `dx-save-count` line left out.
+
+- **The version from the server is the device's own text.** The push went through and the answer was lost, or another device made the same change. The device takes the version from the server as the note and keeps nothing else.
+- **The version from the server is the text the device's edit started from.** That is the version the device synced last, which it still holds. Only the save count differs: an answer, or a kept version, of a text the device already has. Nothing changed for the edit. The device keeps its edit, saves it once more with a count one higher than any count it has seen for the id, and pushes it with the revision the server reports. No copy is made. When the device no longer holds the version its edit started from, it cannot tell, and the next rule holds.
+- **Otherwise the two versions are different texts. The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, `dx-conflict-copy-of` set to the id of the item it was split from, and save count 1. This holds whether the two versions changed the same line or different lines.
 
 So every device ends with the same two notes, whichever device made the copy.
+
+A later version of this format may add an optional `dx-` key with the hash of the text a save started from. With it, "written after ours" can be proven, and a line merge can be safe again. Until then a client of version 1 merges nothing.
 
 **Name of a conflict copy.** Insert ` (conflict copy <date> <time> UTC)` before `.md`. `<date>` is `YYYY-MM-DD` and `<time>` is `HHMMSS`, read from the clock of the device that makes the copy at the moment it makes it:
 
@@ -288,7 +293,7 @@ A DropItX client must:
 5. Compute the container size before it encrypts.
 6. Follow the path rules, and never create a path that equals the path of a live note after NFC and full case folding.
 7. Open a note that breaks a rule and show what is wrong (section 8), with the one exception of rule 4.
-8. Turn a conflict it cannot merge into a conflict copy, and never drop an edit that was not pushed (section 9).
+8. Turn a conflict into a conflict copy, merge nothing, and never drop an edit that was not pushed (section 9).
 9. Keep the last container of a deleted item in the trash for 30 days (section 9).
 10. Resolve links as section 7 says, and keep an unresolved link as it is written.
 11. Show a conflict copy as one by `dx-conflict-copy-of`. A note without that key is never shown as a conflict copy, whatever its name.
@@ -306,6 +311,8 @@ A DropItX client must never:
 ## 12. Changes to this document
 
 Version 1, 17 Dec 2026: the first version, its second draft the same day after the first security review, and its third draft after the second review. The second draft closes what the first review found: the save count now refuses every replay, a delete keeps a trash copy, a zip is limited by what is really read, the front matter is bounded before the parser, and the body has its own rules. The third draft gives the refusal and the conflict copy an end (one answer per refused container, a replace only from revision 1, a copy only once, nothing pushed for a deleted note), says what a client keeps for each id, and closes nine small lines. The fourth draft (18 Dec 2026) follows a test with two, three and four devices that edit, delete and restore while offline: a valid version in a container a device never saw is a concurrent edit and not a replay, so it is never dropped (section 9); a note can come back after a delete; a trash copy never replaces a note that is back; and a restore, or an edit made after a delete, takes the next free path when another live note has its path.
+
+The fifth draft (18 Dec 2026) follows two ways the CLI work found for a device to lose text under the fourth draft: a push-over raises the save count of a text that did not change, and a device can take a text for newer because its count is higher. A save count cannot tell which text is newer. So version 1 merges nothing: a device compares texts, a conflict always makes a copy, a push-over is not a change for an edit, and nothing is dropped silently (section 9). A line merge can come back when an optional key holds the hash of the text a save started from.
 
 A new optional key with the `dx-` prefix, a new client limit, or a clearer wording can be added in place, with a line here and its date. Any other change is version 2. A reader written for version 1 must still read every note written before the change.
 
