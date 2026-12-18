@@ -14,7 +14,6 @@
 
 import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
 import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, VaultCommit, VaultStore } from "./store.ts";
-import { mergeNoteText } from "./merge.ts";
 import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setPathLine, setSaveCountLine } from "./note-text.ts";
 import { randomUuid } from "./uuid.ts";
 import { utf8Encode } from "../crypto/bytes.ts";
@@ -115,6 +114,23 @@ const MAX_ANSWERED = 128;
 const MAX_PUSH_ATTEMPTS = 3;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+/**
+ * Contract r7, section 9: two versions are the same text when they are equal
+ * line for line with the `dx-save-count` line left out.
+ */
+function linesWithoutSaveCount(text: string): string[] {
+  const lines = text.split("\n");
+  const found = findKeyLine(text, "dx-save-count");
+  if (found !== null) lines.splice(found.line, 1);
+  return lines;
+}
+
+function sameTextWithoutCount(a: string, b: string): boolean {
+  const left = linesWithoutSaveCount(a);
+  const right = linesWithoutSaveCount(b);
+  return left.length === right.length && left.every((line, i) => line === right[i]);
+}
+
 /** A sync stop: the cycle ends, the call answers the code. */
 class Stop extends Error {
   code: SyncCode;
@@ -195,14 +211,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   function copyBytes(bytes: Uint8Array): Uint8Array {
     return new Uint8Array(bytes);
-  }
-
-  function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (a[i] !== b[i]) return false;
-    }
-    return true;
   }
 
   async function sha256hex(check: Check, bytes: Uint8Array): Promise<string> {
@@ -359,7 +367,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   // --- call frame ----------------------------------------------------------
 
   /**
-   * One public call of the engine. The guard comes in captured: a queued call
+   * One public call of the engine: the guard comes in captured. A queued call
    * captured it when it was made, and the check runs first when its wait ends.
    */
   async function run<T>(guard: unknown, fn: (check: Check) => Promise<T>): Promise<SyncOutcome<T>> {
@@ -849,8 +857,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * B. R is a live item. B0 skips a revision this device has already synced;
    * B1 checks the version; then r6 separates a replay (a container this
    * device knows) from a concurrent version (unknown container, lower
-   * count); B3 adopts it; B4 merges against a pending; B5 drops this
-   * device's delete.
+   * count); B3 adopts it; B4 compares texts and never merges (contract r7,
+   * section 9); B5 drops this device's delete.
    */
   async function applyLive(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, report: Report): Promise<Decision> {
     const decision = emptyDecision();
@@ -940,43 +948,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     if (damagedPending !== null) decision.trash.push(damagedPending);
 
     if (record.pending !== null) {
-      // B4
+      // B4 (contract r7, section 9: version 1 merges nothing). The device
+      // compares texts, line for line with the dx-save-count line left out.
       const pendingOpen = await openContainer(crypto.open, record.pending.blob, record.pending.dekWrapped);
       check();
-      if (bytesEqual(pendingOpen.plaintext, opened.plaintext)) {
-        // B4.1: this version is already on the server (an answer was lost).
-        record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
-        record.server = remoteMeta(remote);
-        record.highestCount = record.pending.count;
-        record.highestCountDigest = digest;
-        record.pending = null;
-        return decision;
-      }
       const pendingText = decodeUtf8(pendingOpen.plaintext);
-      if (record.base === null || record.server?.deleted) {
-        // No base version to merge with: the server's version keeps the item.
-        if (record.base !== null) {
-          decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
-          check();
-          record.base = null;
-        }
-        const made = await makeConflictCopy(check, vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
-        check();
-        if (made.copyRecord !== null) decision.records.push(made.copyRecord);
-        decision.copyId = made.copyId;
-        if (made.copyId !== null) report.conflictCopies += 1;
+      if (sameTextWithoutCount(pendingText, text)) {
+        // r7 rule 1: the version from the server is the device's own text (the
+        // push went through and the answer was lost, or another device made the
+        // same change). The device takes it as the note: base and server state
+        // from the server's version, pending null. Not counted as a merge.
+        takeRemote(record, remote, digest, count);
+        record.pending = null;
         return decision;
       }
       let baseText: string | null = null;
-      try {
-        const baseOpen = await openContainer(crypto.open, record.base.blob, record.base.dekWrapped);
-        check();
-        baseText = decodeUtf8(baseOpen.plaintext);
-      } catch (error) {
-        if (error instanceof Stop || error instanceof AccountMoved) throw error;
-        baseText = null; // U1: a base that does not open counts as no base version to merge with
+      if (record.base !== null && !record.server?.deleted) {
+        try {
+          const baseOpen = await openContainer(crypto.open, record.base.blob, record.base.dekWrapped);
+          check();
+          baseText = decodeUtf8(baseOpen.plaintext);
+        } catch (error) {
+          if (error instanceof Stop || error instanceof AccountMoved) throw error;
+          baseText = null; // U1: a base that does not open: the device cannot tell, rule 3 holds
+        }
       }
-      if (baseText === null) {
+      if (record.base === null || record.server?.deleted || baseText === null) {
+        // No base version to compare with: the server's version keeps the item.
         if (record.base !== null) {
           decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
           check();
@@ -989,34 +987,34 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (made.copyId !== null) report.conflictCopies += 1;
         return decision;
       }
-      const outcome = mergeNoteText(baseText, pendingText, text);
-      if (outcome.ok && outcome.kind === "theirs") {
-        takeRemote(record, remote, digest, count);
-        record.pending = null;
-        return decision;
-      }
-      if (outcome.ok && outcome.kind === "ours") {
-        takeRemote(record, remote, digest, count);
-        record.pending = { ...record.pending, pushAtRevision: remote.revision };
-        return decision;
-      }
-      if (outcome.ok && outcome.kind === "merged") {
-        const sealed = await sealNoteText(outcome.text);
+      if (sameTextWithoutCount(text, baseText)) {
+        // r7 rule 2: the version from the server is the text the device's edit
+        // started from (the base; only the save count differs: an answer or a
+        // kept version of a text the device already has). Nothing changed for
+        // the edit. The device keeps its edit and saves it once more with a
+        // count one higher than any count it has seen for the id, and the
+        // pending aims at the revision the server reports. Base and server
+        // state come from the server's version. No copy is made.
+        const newCount = Math.max(record.highestCount ?? 0, record.pending.count, count) + 1;
+        const withCount = setSaveCountLine(pendingText, newCount);
+        if (withCount === null) throw new Stop("internal");
+        const sealed = await sealNoteText(withCount);
         check();
         record.pending = {
           blob: sealed.blob,
           dekWrapped: sealed.dekWrapped,
-          count: outcome.saveCount,
+          count: newCount,
           pushAtRevision: remote.revision,
           createdAt: now(),
           copyOf: record.pending.copyOf,
           neverPush: record.pending.neverPush,
         };
         takeRemote(record, remote, digest, count);
-        report.merged += 1;
         return decision;
       }
-      // A conflict, too complex or internal: the server's version keeps the item.
+      // r7 rule 3: different texts. The version already on the server keeps the
+      // item, and the device's version becomes a conflict copy — always, whether
+      // the two versions changed the same line or different lines.
       const made = await makeConflictCopy(check, vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
       check();
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
@@ -1188,8 +1186,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const pendingOpen = await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
       pendingText = decodeUtf8(pendingOpen.plaintext);
-      if (bytesEqual(currentOpen.plaintext, pendingOpen.plaintext)) {
-        // The push went through and the answer was lost: adopt the item.
+      if (sameTextWithoutCount(decodeUtf8(currentOpen.plaintext), pendingText)) {
+        // The push went through and the answer was lost: adopt the item
+        // (contract r7: the same text, line for line with the count line left out).
         record.base = { blob: copyBytes(current.item.blob), dekWrapped: current.item.dek_wrapped };
         record.server = remoteMeta(current.item);
         record.highestCount = pending.count;
@@ -1649,8 +1648,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * of the same vault runs waits for it (ok or not ok) and starts after it,
    * in the order the calls were made. A call for another vault does not wait,
    * and `syncVaultList` and `createVault` take no vault, so they never wait.
-   * No public call calls another public call (a search of `engine.` in this
-   * file finds none), so a call that holds a vault never waits for one. The
+   * No public call ever calls another public call (a search for `engine`
+   * calls in this file finds none), so a call that holds a vault never waits
+   * for one. The
    * map holds one settled tail per vault and its entry is dropped as soon as
    * nothing waits for it any more, so it never grows for ever.
    */
