@@ -40,9 +40,14 @@ export type {
   NoteTextView,
   TrashView,
 } from "./read.ts";
-export { buildFolderTree } from "./tree.ts";
+export { buildFolderTree, countNotes } from "./tree.ts";
 export type { FolderNode } from "./tree.ts";
 export { openVaultClient } from "./client.ts";
 export type { VaultClient, VaultClientOptions } from "./client.ts";
 export { getClient, dropClient, keepOnlyAccount } from "./client-cache.ts";
 export type { ClientOpener } from "./client-cache.ts";
+export { noteMarks, noteMark, markBanner, MARK_NAME, vaultGate } from "./ui-marks.ts";
+export type { NoteMark, MarkInput, VaultGate, GateClientState } from "./ui-marks.ts";
+export { MARKDOWN_MAX_BYTES, MARKDOWN_MAX_TRIGGERS, canRenderMarkdown } from "./markdown-guard.ts";
+export { createSyncRunner } from "./sync-runner.ts";
+export type { SyncState, SyncRunner, SyncRunnerOptions } from "./sync-runner.ts";

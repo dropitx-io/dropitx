@@ -57,6 +57,10 @@ export interface NoteView {
   marks: SyncMark[];
   pending: boolean;
   pendingDelete: boolean;
+  /** The front matter holds a string `dx-conflict-copy-of`: another device's edit kept as a copy (rule 11). Never read from the name or the title. */
+  conflictCopy: boolean;
+  /** This device's pending version is marked neverPush: it stays only on this device. */
+  neverPush: boolean;
   updatedAt: number;
   unreadable: boolean;
   problems: NoteProblem[];
@@ -71,6 +75,10 @@ export interface NoteTextView {
   marks: SyncMark[];
   pending: boolean;
   pendingDelete: boolean;
+  /** The front matter holds a string `dx-conflict-copy-of` (rule 11). Never read from the name or the title. */
+  conflictCopy: boolean;
+  /** The pending version is marked neverPush: it stays only on this device. */
+  neverPush: boolean;
   /** True when the container does not open, or its text is not UTF-8: the text is "" and must not reach an editor as an empty note. */
   unreadable: boolean;
 }
@@ -105,13 +113,16 @@ function currentContainer(record: StoredItem): { blob: Uint8Array; dekWrapped: s
   return null;
 }
 
-/** The (path, title, tags) of a decoded note text, as the format module reads them. Null when `readNote` cannot read the text (not UTF-8, or no readable note). */
-function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; problems: NoteProblem[] } | null {
+/** The (path, title, tags, conflict copy) of a decoded note text, as the format module reads them. Null when `readNote` cannot read the text (not UTF-8, or no readable note). */
+function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; conflictCopy: boolean; problems: NoteProblem[] } | null {
   const read = readNote(bytes, id);
   if (!read.ok) return null;
   const model: FrontMatterModel | null = read.frontMatter;
   const tags = model === null ? [] : frontMatterTags(modelValue(model, "tags"));
-  return { path: read.shownPath, title: read.title, tags, problems: read.problems };
+  // Rule 11: the key only — a string value under `dx-conflict-copy-of`. Never the name, never the title.
+  const copyValue = model === null ? undefined : modelValue(model, "dx-conflict-copy-of");
+  const conflictCopy = copyValue !== undefined && copyValue.kind === "string";
+  return { path: read.shownPath, title: read.title, tags, conflictCopy, problems: read.problems };
 }
 
 /**
@@ -198,6 +209,8 @@ function unreadableView(record: StoredItem): NoteView {
     marks: [...record.marks],
     pending: record.pending !== null,
     pendingDelete: record.pendingDelete !== null,
+    conflictCopy: false,
+    neverPush: false,
     updatedAt: record.updatedAt,
     unreadable: true,
     problems: [],
@@ -228,6 +241,8 @@ export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgres
               marks: [...record.marks],
               pending: record.pending !== null,
               pendingDelete: record.pendingDelete !== null,
+              conflictCopy: facts.conflictCopy,
+              neverPush: record.pending !== null && record.pending.neverPush,
               updatedAt: record.updatedAt,
               unreadable: false,
               problems: facts.problems,
@@ -257,6 +272,8 @@ function unreadableTextView(record: StoredItem): NoteTextView {
     marks: [...record.marks],
     pending: record.pending !== null,
     pendingDelete: record.pendingDelete !== null,
+    conflictCopy: false,
+    neverPush: false,
     unreadable: true,
   };
 }
@@ -282,6 +299,8 @@ export async function readNoteText(ctx: ReadContext, vaultId: string, id: string
             marks: [...record.marks],
             pending: record.pending !== null,
             pendingDelete: record.pendingDelete !== null,
+            conflictCopy: facts.conflictCopy,
+            neverPush: record.pending !== null && record.pending.neverPush,
             unreadable: false,
           };
     } catch (error) {

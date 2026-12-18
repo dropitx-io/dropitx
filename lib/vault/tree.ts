@@ -53,3 +53,10 @@ export function buildFolderTree(notes: readonly NoteView[]): FolderNode {
   sortNode(root);
   return root;
 }
+
+/** The notes of a folder and of every folder inside it; an empty folder is 0. */
+export function countNotes(node: FolderNode): number {
+  let total = node.notes.length;
+  for (const folder of node.folders) total += countNotes(folder);
+  return total;
+}
