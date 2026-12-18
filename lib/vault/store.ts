@@ -39,6 +39,9 @@ export type SyncMark =
   | "storage-limit"            // the server refused the push: the account has no storage left
   | "not-synced"               // a replace was refused and the server reports no revision to push at
   | "back-after-delete"        // r6: the note was deleted here and another device brought it back with a version this device had not seen
+  | "another-note"             // r7: a container of another note came under this id; it got nothing, as a replay
+  | "push-stopped"             // r7: the third push request of a run got a 409; its body is left for the next run
+  | "not-deleted-changed"      // r7: the delete met a changed version and was dropped; the note is back
   | "unreadable";              // a container of this device does not open; its text is in the trash or the version was skipped
 
 export interface StoredItem {
@@ -54,6 +57,12 @@ export interface StoredItem {
   highestCountDigest: string | null;
   /** The version this device made and has not pushed. The current version of a note on this device is `pending`, else `base`. */
   pending: StoredPending | null;
+  /**
+   * How many conflict copies the sync engine made of the other versions of
+   * this id, in all (contract section 9: at most ten). Only the copies of the
+   * "keep own" rule count. A record stored without it reads as 0.
+   */
+  copiesMade: number;
   /** A delete this device made and has not pushed, with the revision it was made at. */
   pendingDelete: {
     atRevision: number;
@@ -71,7 +80,15 @@ export interface StoredItem {
     ofPending?: boolean;
   } | null;
   /** A refused version kept aside because this device has no version of its own (contract section 9). */
-  aside: { blob: Uint8Array; dekWrapped: string | null; digest: string; revision: number; seq: number } | null;
+  aside: {
+    blob: Uint8Array;
+    dekWrapped: string | null;
+    digest: string;
+    revision: number;
+    seq: number;
+    /** The clock when it was kept (contract section 9, the 100-aside cap). Absent in asides stored before it: reads as 0. */
+    keptAt?: number;
+  } | null;
   marks: SyncMark[];
   /** SHA-256 (hex) of the refused containers this device has answered, oldest first. At most 128: the oldest leave. */
   answered: string[];
