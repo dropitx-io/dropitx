@@ -576,6 +576,23 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * r8 line 245: the text the device holds now — its pending, else its base —
+   * or null when it holds neither or what it holds does not open.
+   */
+  async function heldTextOf(check: Check, record: StoredItem): Promise<string | null> {
+    const source = record.pending ?? record.base;
+    if (source === null) return null;
+    try {
+      const opened = await openContainer(crypto.open, source.blob, source.dekWrapped);
+      check();
+      return decodeUtf8(opened.plaintext);
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
+      return null;
+    }
+  }
+
+  /**
    * The conflict copy of B4 and of a create that got a 409: the server's
    * version keeps the item, the local version becomes a copy with a new id.
    * When no copy can be named, the pending stays with neverPush and the mark
@@ -1000,20 +1017,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const digest = await sha256hex(check, remoteBlob);
     check();
 
-    // B0: not a change. The skip compares revisions of the item — and a
-    // container of another note is not a version of the item (r7 section 3),
-    // so the id is checked first on the row the pull hands back.
+    // B0: not a change.
     if (holdsBase(record) && remote.revision <= record.server.revision) {
-      let handedBack: Awaited<ReturnType<VaultCrypto["open"]>> | null = null;
-      try {
-        handedBack = await openContainer(crypto.open, remoteBlob, remoteDek);
-        check();
-      } catch (error) {
-        if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      }
-      if (handedBack !== null && handedBack.meta.id !== remote.id) {
-        return anotherNoteArrived(record, remote);
-      }
       if (aimPending(record, remote.revision)) {
         decision.records.push(record);
         decision.changed = true;
@@ -1078,6 +1083,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         return refuseRemote(check, vaultId, record, remote, digest); // the container of before the delete, handed back, or one already answered
       }
       if (!older || known) return refuseRemote(check, vaultId, record, remote, digest); // a replay
+      // r8 line 245: a concurrent version with the same text is this device's
+      // own text. The device saves nothing, makes no copy and adds no mark,
+      // and keeps its note as it is (a pending edit stays, with its count).
+      // The bookkeeping is that of a replay: a pending aims at the revision
+      // the server reports, else the server meta moves; the record is written
+      // and pulled counts it. A held version that does not open is another
+      // text: keepOwn as before.
+      const heldText = await heldTextOf(check, record);
+      if (heldText !== null && sameTextWithoutCount(heldText, text)) {
+        if (record.pending !== null) aimPending(record, remote.revision);
+        else moveServerMeta(record, remote);
+        decision.records.push(record);
+        decision.changed = true;
+        return decision;
+      }
       return keepOwn(check, vaultId, record, remote, digest, text, report); // a concurrent version from a device that saw less
     }
 
