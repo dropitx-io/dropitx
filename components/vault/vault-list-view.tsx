@@ -1,0 +1,38 @@
+"use client";
+
+import { Library } from "lucide-react";
+import type { VaultView } from "@/lib/vault/read";
+import { VaultList } from "@/components/vault/vault-list";
+
+/** The vault list page: a normal padded page in the sheet. */
+export function VaultListView({
+  vaults,
+  onCreate,
+  onRename,
+}: {
+  vaults: VaultView[];
+  onCreate(): void;
+  onRename(vault: VaultView): void;
+}) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
+      <h1 className="text-2xl font-semibold tracking-[-0.01em] text-card-foreground max-sm:text-[22px]">Vaults</h1>
+      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <p className="text-sm text-muted-foreground">
+          Each vault is a separate box of notes. You have {vaults.length} {vaults.length === 1 ? "vault" : "vaults"}.
+        </p>
+        <button
+          type="button"
+          onClick={onCreate}
+          className="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3.5 text-sm font-medium text-primary-foreground"
+        >
+          <Library className="size-4" strokeWidth={1.5} aria-hidden />
+          New vault
+        </button>
+      </div>
+      <div className="mt-5">
+        <VaultList vaults={vaults} onRename={onRename} />
+      </div>
+    </div>
+  );
+}
