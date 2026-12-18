@@ -23,3 +23,24 @@ export * from "./transport-http.ts";
 export * from "./sync.ts";
 export { scanBody } from "./text-scan.ts";
 export type { BodyScan, BacktickRun, Range as ScanRange } from "./text-scan.ts";
+export { createAppVaultCrypto, createAppSyncSession } from "./app-adapters.ts";
+export {
+  ReadStopped,
+  readVaultViews,
+  readNoteViews,
+  readNoteText,
+  readTrashViews,
+} from "./read.ts";
+export type {
+  ReadStop,
+  ReadResult,
+  ReadContext,
+  VaultView,
+  NoteView,
+  NoteTextView,
+  TrashView,
+} from "./read.ts";
+export { buildFolderTree } from "./tree.ts";
+export type { FolderNode } from "./tree.ts";
+export { openVaultClient } from "./client.ts";
+export type { VaultClient, VaultClientOptions } from "./client.ts";
