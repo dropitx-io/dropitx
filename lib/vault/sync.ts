@@ -144,6 +144,26 @@ async function openContainer(open: VaultCrypto["open"], blob: Uint8Array, dekWra
   }
 }
 
+/**
+ * Every seal of a container goes through here, with the same catch as
+ * `openContainer`: the app's `sealItem` throws INVALID_STATE when the key
+ * locks or the account moves while it works, and that must surface as
+ * `locked` or `account-changed`, never as an "internal" error — and nothing
+ * is committed after it.
+ */
+async function sealContainer(
+  seal: VaultCrypto["seal"],
+  plaintext: Uint8Array,
+  meta: Parameters<VaultCrypto["seal"]>[1],
+): Promise<Awaited<ReturnType<VaultCrypto["seal"]>>> {
+  try {
+    return await seal(plaintext, meta);
+  } catch (error) {
+    activeCheck();
+    throw error;
+  }
+}
+
 interface Report {
   pulled: number;
   merged: number;
@@ -249,7 +269,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   async function sealNoteText(text: string): Promise<{ blob: Uint8Array; dekWrapped: string }> {
-    return crypto.seal(utf8Encode(text), noteMeta(text));
+    return sealContainer(crypto.seal, utf8Encode(text), noteMeta(text));
   }
 
   /** The count written in a container's text, 0 when it cannot be read. */
@@ -494,7 +514,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     record.pending = null;
     take();
-    const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const sealed = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
     const copyRecord = freshRecord(vaultId, newId());
     copyRecord.pending = {
@@ -731,7 +751,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       addMark(record, "refused-aside");
       return decision;
     }
-    const sealedCopy = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+    const sealedCopy = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
     const copyRecord = freshRecord(vaultId, newId());
     copyRecord.pending = {
@@ -1569,7 +1589,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   async function sealVaultName(name: string, check: Check): Promise<{ body: { name: string | null; name_dek_wrapped: string | null }; stored: { blob: Uint8Array; dekWrapped: string } | null }> {
     if (!isValidVaultName(name)) throw new Stop("invalid-name");
-    const sealed = await crypto.seal(utf8Encode(name), { v: 1, name: "vault", mime: "text/plain", kind: "text" });
+    const sealed = await sealContainer(crypto.seal, utf8Encode(name), { v: 1, name: "vault", mime: "text/plain", kind: "text" });
     check();
     if (sealed.blob.byteLength > 4096) throw new Stop("too-large");
     return {
@@ -1892,7 +1912,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       const copy = makeConflictCopyText(setSaveCountLine(text, 1) ?? text, entry.itemId, now(), livePaths);
       if (copy === null) throw new Stop("invalid-text");
-      const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
+      const sealed = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
       check();
       const copyRecord = freshRecord(vaultId, newId());
       copyRecord.pending = {
