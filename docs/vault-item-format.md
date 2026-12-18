@@ -1,6 +1,6 @@
 # Vault item format, version 1
 
-Status: fixed contract for Stage 2 (17 Dec 2026; second draft the same day, after its first security review). Owner of changes: the dropitx maintainers. A rule here changes only as section 12 allows.
+Status: fixed contract for Stage 2 (17 Dec 2026; third draft the same night, after two security reviews). Owner of changes: the dropitx maintainers. A rule here changes only as section 12 allows.
 
 Two code bases write and read this format and must agree item for item: `dropitx-io/dropitx` (web, `lib/vault/`) and `dropitx-io/dropitx-cli` (CLI and MCP tools). The server never reads it. It stores what this format produces and nothing else.
 
@@ -72,12 +72,12 @@ Status: #project/alpha #wip
 ```
 
 - **Encoding.** UTF-8 without a BOM, line ends LF. A client decodes a file as UTF-8 with errors turned on: it never puts a replacement character in place of a bad byte. A file that starts with U+FEFF has that mark removed before the block is looked for at byte 0. When a DropItX editor saves, it turns CRLF and a lone CR into LF. It changes nothing else in the text, and it never normalizes the Unicode form of the body.
-- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, a key that appears twice, or an anchor or an alias (`&`, `*`) makes the front matter invalid (section 8). DropItX never writes an anchor.
-- **Reading the block safely.** A client finds the end of the block within its first 65,536 bytes before it calls a YAML parser, and hands the parser no more than that. It refuses an anchor or an alias when it meets the `&` or `*` token, before any value is built (a library's own alias limit counts as the same check), and it refuses a value nested deeper than 32 levels. Any error a parser throws makes the block one that could not be read (section 8). One bad note never stops a pull or an import.
+- **YAML.** The front matter is YAML 1.2 with the core schema only. A client reads it with a YAML parser and never evaluates anything in it. A tag outside the core schema, a `%YAML` or `%TAG` directive, a key that appears twice or is not a string, or an anchor or an alias (`&`, `*`) makes the front matter invalid (section 8). DropItX never writes an anchor.
+- **Reading the block safely.** A client finds the end of the block within its first 65,536 bytes before it calls a YAML parser, and hands the parser no more than that. It refuses an anchor or an alias when it meets the `&` or `*` token, before any value is built (the limit of a library counts only when it refuses every alias), and it refuses a value nested deeper than 32 levels. Any error a parser throws makes the block one that could not be read (section 8). One bad note never stops a pull or an import.
 - **Size.** The front matter block is at most 65,536 bytes.
 - **Reserved keys.** DropItX writes and reads three keys: `path`, `title` and `tags` (section 5 and section 6). Keys that start with `dx-` belong to this format. Version 1 keeps every `dx-` key it finds and writes two of them: `dx-save-count` and `dx-conflict-copy-of` (section 9). Other `dx-` keys are free for later versions. An import drops every `dx-` key it does not write itself (section 10).
 - **User properties.** Every other key is a property the user set (section 6).
-- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the `dx-` keys the note has, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML reads it back as that same string, and double-quoted otherwise.
+- **How a client writes the front matter.** A block mapping, one key per line, in this order: `path`, `title` when it is set, `tags` when it is set, then the `dx-` keys the note has, then the user properties in their stored order. `tags` is written in flow style, as above. A string is written plain only when YAML 1.2 and YAML 1.1 both read it back as that same string, and double-quoted otherwise. So `2026-12-17`, `yes` and `0x10` are written as strings in double quotes.
 - **A new note** is never an empty container. A DropItX editor creates it with its front matter: the path and `dx-save-count: 1`, and nothing more until the user writes.
 - **Invisible characters.** When a client shows a character of the Unicode category `Cc` or `Cf` inside a title, a property, a link label or the body, it shows it as a visible escape.
 
@@ -89,15 +89,15 @@ A path is valid when all of these hold:
 
 1. It is not empty. It has no `/` at the start or at the end, and no empty segment.
 2. Each segment is in NFC, is 1 to 255 UTF-8 bytes long, has no whitespace at its ends, does not start with a dot, and is not `.` or `..`.
-3. No segment has a character of the Unicode categories `Cc`, `Cf`, `Cs`, `Zl` or `Zp`: control characters, format characters such as zero-width and bidirectional ones, a lone surrogate, a line or a paragraph separator. No segment has a noncharacter (U+FDD0 to U+FDEF, and U+FFFE or U+FFFF of any plane).
+3. No segment has a character of the Unicode categories `Cc`, `Cf`, `Cs`, `Zl` or `Zp`: control characters, format characters such as zero-width and bidirectional ones, a lone surrogate, a line or a paragraph separator. No segment has a noncharacter (U+FDD0 to U+FDEF, and U+FFFE or U+FFFF of any plane), a variation selector (U+FE00 to U+FE0F, U+E0100 to U+E01EF), U+034F, U+180B to U+180D, or a Hangul filler (U+115F, U+1160, U+3164, U+FFA0).
 4. No segment has any of these: `\ / : * ? " < > | # [ ] ^`. (`/` separates segments. The others break a link, Markdown, or a file name on Windows.)
 5. The last segment ends in `.md` in lowercase and has a name before it. That name, and the part of it before the first dot, is not one of `con`, `prn`, `aux`, `nul`, `com1` to `com9`, `com¹`, `com²`, `com³`, `lpt1` to `lpt9`, `lpt¹`, `lpt²`, `lpt³`, in any mix of cases, because Windows cannot create such a file.
 6. The whole path is at most 1,024 code points.
-7. No segment equals the path of a live note. `a.md` and `a.md/b.md` cannot both exist, because `a.md` would be a file and a folder at once.
+7. No folder of the path is a live note, and no live note is in a folder of the path. In other words: the path of no live note, followed by `/`, is the start of this path, and this path, followed by `/`, is not the start of a live note's path. A client never creates `a.md` and `a.md/b.md`, because `a.md` would be a file and a folder at once.
 
 **Folders** exist only because notes are in them. Version 1 has no folder item. A folder with no note is not part of the vault and is not exported.
 
-**Case and normalization.** Two paths are the same path when they are equal after NFC and after full case folding (Unicode `CaseFolding.txt`, statuses C and F; Python's `str.casefold()`). So `straße.md` and `strasse.md` are one path, and so are `fi.md` and `ﬁ.md`. A client that knows a live note never creates another note with the same path. Before an export writes a file, a client checks that two live notes do not fold to the same file name. When they do (a vault made before this rule, or by another client), the later one gets ` 2` (section 8). So an export is safe on macOS and on Windows, which do not tell such names apart.
+**Case and normalization.** Two paths are the same path when they are equal after NFC and after full case folding (Unicode `CaseFolding.txt`, statuses C and F; Python's `str.casefold()`). The table `lib/vault/fold-table.generated.ts` in the web repository, made from Unicode 16.0, is the reference for both code bases. So `straße.md` and `strasse.md` are one path, and so are `fi.md` and `ﬁ.md`. A client that knows a live note never creates another note with the same path. Before an export writes a file, a client checks that two live notes do not fold to the same file name. When they do (a vault made before this rule, or by another client), the later one gets ` 2` (section 8). So an export is safe on macOS and on Windows, which do not tell such names apart.
 
 | Path | Valid | Why |
 |---|---|---|
@@ -113,10 +113,12 @@ A path is valid when all of these hold:
 | `notes/plan.markdown` | no | it does not end in `.md` |
 | `aux.md`, `nul.x.md` | no | a Windows device name |
 | `a.md/b.md` in a vault that has `a.md` | no | rule 7 |
+| `a.md` in a vault that has `a.md/b.md` | no | rule 7 |
+| `notes/plan.md` in a vault that has `plan.md` | yes | the same file name in another folder is another path |
 
 ## 6. Title, tags and properties
 
-**Title.** `title` is optional: a string of at most 255 code points, on one line, with no whitespace at its ends, with no character of the categories `Cc`, `Cf`, `Cs`, `Zl` and `Zp`, and with no noncharacter (section 5, rule 3). When it is missing, empty, not a string, or breaks one of these rules, the title is the last segment of the path without `.md`. A title does not have to be unique. A rename does not change it. Version 1 does not resolve links by it.
+**Title.** `title` is optional: a string of at most 255 code points, on one line, with no whitespace at its ends, with no character that rule 3 of section 5 forbids in a path. When it is missing, empty, not a string, or breaks one of these rules, the title is the last segment of the path without `.md`. A title does not have to be unique. A rename does not change it. Version 1 does not resolve links by it.
 
 **Tags in the front matter.** `tags` is a list of strings. A single string is read as a list of one. A valid tag:
 
@@ -127,7 +129,7 @@ A path is valid when all of these hold:
 
 A client keeps at most 100 tags in the list and removes duplicates. Two tags are the same tag when they are equal after NFC and after full case folding (section 5). A tag with a `/` is nested: a search for `project` also matches `project/alpha`.
 
-**Tags in the body.** A `#tag` in the body is a tag of the note too. The `#` must be at the start of a line or right after whitespace. The tag ends at the first character outside the set above. A `#` inside a code block, an inline code span or the front matter is not a tag, and `\#` is not a tag. A client reads body tags into its index and never copies them into the front matter: the text is the user's. It indexes at most 1,000 body tags of one note. The rest stay text.
+**Tags in the body.** A `#tag` in the body is a tag of the note too. The `#` must be at the start of a line or right after whitespace. The tag ends at the first character outside the set above. A `#` inside a code block, an inline code span or the front matter is not a tag, and `\#` is not a tag. A client reads body tags into its index and never copies them into the front matter: the text is the user's. It finds them by the pass of section 7, outside code, and it indexes at most 1,000 body tags of one note. The rest stay text.
 
 ```markdown
 Status: #project/alpha #wip. Not tags: #2026, a#b, \#x.
@@ -150,7 +152,7 @@ A link is a wikilink. Version 1 reads these forms:
 | `[[projects/alpha/plan#Monday|the plan]]` | all parts together |
 | `![[plan]]` | an embed. Version 1 counts it as a link and shows it as one |
 
-**Where a link ends.** A link ends at the first `]]`. A `[[` with no `]]` after it is text. A target is at most 1,024 code points. A longer one is text.
+**Where a link ends.** A link ends at the first `]]` before the next blank line. A `[[` with no such `]]` is text. A target is at most 1,024 code points. A longer one is text.
 
 **Resolution.** The target is the text between `[[` and the first `|` or `#`, with the whitespace at its ends removed, and with one trailing `.md` removed. A client walks these steps and stops at the first one that matches:
 
@@ -162,7 +164,22 @@ A link is a wikilink. Version 1 reads these forms:
 
 A link is unresolved when no note matches (a missing note) or when two live notes match (an ambiguous link). An ambiguous link can happen only when two items claim one path or one name (section 8). Version 1 never guesses. It shows the link as unresolved and keeps the text as the user wrote it. The heading and the block part are not checked in version 1. A link label is text to show and nothing else.
 
-**Where links count.** `[[` inside a code block or an inline code span is not a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. Code blocks and code spans are those of CommonMark with GFM, and a client finds links in the same Markdown tree that it renders. A Markdown link such as `[text](plan.md)` stays text in version 1. A client indexes at most 1,000 links of one note. The rest stay text.
+**Where links count.** A client finds links and body tags with one pass of its own over the body, and the pass never calls a Markdown parser: a hostile body can make a parser slow, or make it throw. Its time grows in proportion to the length of the body. `[[` inside a code block or a code span is not a link. Everything else is text, raw HTML included: a link inside raw HTML is a link. An odd number of backslashes right before `[[` turns the link off, as in CommonMark. An even number leaves it on. A Markdown link such as `[text](plan.md)` stays text in version 1. A client indexes at most 1,000 links of one note. The rest stay text.
+
+**How the pass reads a body.** The pass reads the body line by line. It follows CommonMark with GFM for code blocks and code spans:
+
+1. **Columns.** Indent is counted in columns from the start of the line. A tab moves to the next multiple of four.
+2. **Quote marks.** Before a line is read, its block quote marks are removed: at each level, up to three columns, one `>`, and one space when one follows. A blank line (a line with nothing but whitespace) ends every open quote, and a code block opened in one.
+3. **List items.** A line starts a list item when it holds `-`, `*` or `+`, or one to nine digits and `.` or `)`, and then a space or the end of the line, with less than four columns of indent. The item's column is where its content starts: the end of the marker plus one to four spaces. With no space after the marker, or five or more, it is one space past the marker. Items nest. A line that would interrupt an open paragraph starts an item only when something follows the marker on the line, and, for digits, only when the number is 1; otherwise the line is text of the paragraph. An item with nothing on its marker line ends at the next blank line. Every item ends at the first non-blank line that starts left of its column and does not continue its paragraph (rule 6).
+4. **Fenced code.** A line opens a fence when it starts with three or more backticks or tildes, less than four columns past its item's column, and a backtick fence has no backtick in the rest of the line. The fence ends at a line that holds a run of the same character, as long or longer, and nothing else; at the end of the item or quote it was opened in; or at the end of the body.
+5. **Indented code.** A non-blank line that starts four or more columns past its item's column is code when no paragraph is open. A paragraph is open after a line of text. A blank line, a fence, a heading (a line that starts with one to six `#` and a space, or a line of only `=` or only `-` under an open paragraph), a line of three or more `*`, `-` or `_` with nothing else, and a line of indented code close it. The block runs through blank lines until a line that starts less than four columns past the item's column, or the item or quote ends.
+6. **Continuation lines.** A non-blank line that starts left of an open item or quote continues the paragraph of that item or quote when a paragraph is open there and the line starts no fence, heading, thematic break, list item or quote. Such a line is text. In every other case the item or quote ends at that line, and so does a code block opened in it.
+7. **Code spans.** In the text lines, a run of backticks that no backslash escapes (an odd number of backslashes right before it) opens a span, and the next run of the same length in the same paragraph closes it. The opening run and the closing run must be outside code blocks. After a span, the pass continues after its closing run. A run with no closing run is text.
+8. **Links and tags** are then read in the text that is left, by the rules of this section and of section 6.
+
+The pass does not read tables, HTML blocks or link reference definitions. Where one of those decides whether a line is code, the pass reads the line by the eight rules above.
+
+**The corpus.** The notes in `lib/vault/corpus-links-expected.json` in the web repository, with their links and tags, are part of this format: a client finds exactly those links and tags for those notes. A new note is added there with a line in section 12.
 
 **Backlinks** are the reverse of the link index, built on the device. No item stores a backlink.
 
@@ -170,20 +187,21 @@ A link is unresolved when no note matches (a missing note) or when two live note
 
 ## 8. Reading a note that breaks a rule
 
-A note with bad metadata is still the user's text. A DropItX client opens it, shows what is wrong, and changes nothing until the user saves. One thing is different: a version that fails the save-count check is refused, and is never shown as that note (section 9).
+A note with bad metadata is still the user's text. A DropItX client opens it, shows what is wrong, and changes nothing until the user saves. One thing is different: a version that does not open, or whose `dx-save-count` is missing or has another form, is refused and is never shown as that note (section 9).
 
 | What is wrong | What a client does |
 |---|---|
 | No front matter at byte 0 | Opens the text as the body, under the path `Unsorted/<id>.md`, and marks the note. The first save through a DropItX editor writes a block with that `path` before the body. The body is not changed. |
 | The front matter cannot be read | Opens the body only, ignores the properties, and marks the note. The first save through a DropItX editor writes a new block with `path: Unsorted/<id>.md`, then a line that says the next lines were not read, then the block it could not read, unchanged, and then the body. |
-| `path` is missing, is not a string, or is not valid | Opens the note under `Unsorted/<id>.md` and marks it. The other keys stay properties. The first save through a DropItX editor writes that `path` in place of the old one. |
+| `path` is missing, is not a string, or breaks a rule of section 5 other than rule 7 | Opens the note under `Unsorted/<id>.md` and marks it. The other keys stay properties. The first save through a DropItX editor writes that `path` in place of the old one. |
+| Two live notes break rule 7 of section 5 (`a.md` and `a.md/b.md`, made on two devices offline) | Opens both and marks both, and changes neither. An export writes the outer note at its path and the inner one under a folder named after the outer note with ` 2` before `.md` (`a.md 2/b.md`). |
 | `dx-save-count` is missing or has another form | The version is refused (section 9). |
 | The `name` in the meta and the front matter `path` differ | The front matter `path` wins when it is valid, and the `name` in the meta is ignored. The note is marked. |
 | Two live items have the same path | Opens both and marks both. Links to that path are ambiguous. An export writes the item with the lowest `seq` at the path, the next one with ` 2` before `.md`, the third with ` 3`, and so on (section 10). |
 | `title` is missing or is not valid | The title is the last segment without `.md`. |
 | A tag is not valid | That tag is left out of the index. The text is not changed. |
 
-"The front matter cannot be read" means: it is not a YAML mapping, the block is over 65,536 bytes or has no end, it has a tag outside the core schema, a key twice, an anchor or an alias, a value more than 32 levels deep, or the parser throws an error (section 4). When the block has no end, the whole text is the body.
+"The front matter cannot be read" means: it is not a YAML mapping, the block is over 65,536 bytes or has no end, it has a tag outside the core schema, a directive, a key twice or not a string, an anchor or an alias, a value more than 32 levels deep, or the parser throws an error (section 4). When the block has no end, the whole text is the body.
 
 An edit saves only what the editor shows the user. A first save after a row above changes only what that row says.
 
@@ -191,32 +209,44 @@ An edit saves only what the editor shows the user. A first save after a row abov
 
 **Versions.** Every save is a new version: a new data key, a new container, a save count one higher, and one push with `expected_revision` set to the revision the save started from (API.md). The server answers with the new revision, or with 409 `revision_conflict` and the item as it is now.
 
-**The save count.** `dx-save-count` is in the front matter of every version, the first one too. A DropItX editor creates a note with `path` and `dx-save-count: 1`, and every save adds one. The count is written in base 10 with no sign, no leading zero, no underscore, no point and no exponent, and it is at most 9,007,199,254,740,991. So the count never goes down for one item, and a client can tell an old version from a new one without trusting the server.
+**The save count.** `dx-save-count` is in the front matter of every version, the first one too. A DropItX editor creates a note with `path` and `dx-save-count: 1`, and every save adds one. The count is written in base 10 with no sign, no leading zero, no underscore, no point and no exponent, and it is at most 9,007,199,254,740,991. So the count never goes down for the versions one device has synced. By the count alone a client tells an old version from a new one only among versions it has seen: see "Versions that did not see each other" below.
 
-A client remembers, for each id, the highest count among the versions it has synced: the ones it pulled from the server and accepted, and the ones it pushed and the server accepted. It keeps that number on disk. The number is not plaintext.
+A client remembers, for each id, the highest count among the versions it has synced: the ones it pulled from the server and accepted, and the ones it pushed and the server accepted. For each id it keeps three things on disk: that highest count, the SHA-256 of the container that has it, and the container of the last version it synced, as ciphertext. None of the three is plaintext. An item handed back at a revision the client has already synced is not a change.
 
 A version is **refused** when any of these holds:
 
-- its count is lower than that highest count;
-- its count is missing, or has another form than the one above;
-- its count equals that highest count, and its text differs from the version that has that count;
-- it does not open: it does not decrypt, or the keys `v`, `mime` and `kind` of its meta are not those of section 3.
+- it does not open: it does not decrypt, or the keys `v`, `mime` and `kind` of its meta are not those of section 3;
+- its text cannot be read as a note (section 8), or its `dx-save-count` is missing or has another form than the one above.
 
-A refused version is never shown or merged, in a pull and in a 409 body alike. When the client has a version of its own for the id, it keeps that version and marks the note. It then saves that version once more with the next count, and pushes it with the revision the server now reports as `expected_revision`. It does this once, and never in a loop. When the client has no version of its own for the id, it keeps the refused version aside under `Unsorted/<id>.md`, marked, and sends nothing.
+A refused version is never shown or merged, in a pull and in a 409 body alike. When the client has a version of its own for the id, it keeps that version and marks the note. It then saves that version once more, with a count one higher than any count it has seen for the id, and pushes it with the revision the server reports as `expected_revision`. That push, the push after a tombstone and a restore from the trash are replaces. A client sends one only when the revision the server reports is 1 or more; with 0 or no revision it sends nothing and marks the note. A client answers each refused container once: it keeps the SHA-256 of every refused container it has answered for that id, and a container it has already answered gets nothing. The note stays marked. This rule never pushes for an id whose last synced state on this device is a tombstone: a refused version of it is ignored, the trash copy stays in the trash, and the note is marked. When the client has no version of its own for the id, it keeps the refused version aside under `Unsorted/<id>.md`, marked, and sends nothing.
 
-**Deletes.** A delete is a tombstone (API `DELETE` with `expected_revision`). A tombstone carries no proof: it is a flag the server sets, with no blob and no save count. So a client does not erase on its word alone. A client that holds a version of the item keeps the last container of that item, as ciphertext, for 30 days in a trash, and the user can bring the note back from there. Bringing it back is a new version with the next count, pushed with the tombstone's revision as `expected_revision` (the API restores the item). After 30 days the trash copy is gone.
+**A replay.** A container that a device has already synced for an id (the one that has the highest count, or one it has answered) and that comes back at another revision is a replay. It gets nothing: it is never shown or merged, the note stays marked, and the device only remembers the revision the server reports, so that its own next push uses it. A client keeps the SHA-256 of a bounded number of containers per id for this (at least the last 128).
 
-A delete that meets a changed version does not delete. The changed version stays, and the device that deleted sees the note again. This holds in both orders:
+**Versions that did not see each other.** Each device counts what it has seen. A device that was offline while a note was changed and then deleted, restored or answered on another device has not seen those versions. So a version it writes afterwards (an edit made after the delete, a restore from the trash, an answer) has a count of its own, which can be lower than a count another device has seen, or equal to it in another container. Such a version is a concurrent edit, not a replay. So a valid version in a container this device has never synced for the id is never refused for its count, in a pull and in a 409 body alike. Nothing of it is dropped, and it never replaces a text this device holds:
 
-- The device pulls a tombstone for an item that has an edit it has not pushed yet. It never drops the edit. It pushes its version again with the tombstone's revision as `expected_revision`, with a count one higher than any count it has seen for the id, and it marks the note: edited here after it was deleted on another device.
+- **After a delete, the note can come back.** For an id whose last synced state on this device is a tombstone, a valid version in an unknown container brings the note back. The device takes that version as the note and counts on from its count. The container the device had before the delete is remembered as answered, so it is never taken back by itself. The trash copy stays in the trash for its 30 days. The note is marked: back after a delete. An edit this device made after the delete and has not pushed yet becomes a conflict copy; the version from the server keeps the note.
+- **On a note this device holds, its own text stays.** The same version for an id this device holds does not replace the device's text. The device saves that text once more, with a count one higher than any count it has seen for the id, and pushes it with the revision the server reports. The other version's text becomes a conflict copy, once per container. The note is marked. When no copy can be named, the other version is kept aside under `Unsorted/<id>.md`, marked, and nothing is sent for it.
+
+What a bad server can still do with this: it can bring a deleted note back with another container of that note (not the one the device had before the delete, and none the device answered), and it can make a device keep an old container of a live note as a conflict copy. It can never make a device drop or replace the text that device holds.
+
+**Deletes.** A delete is a tombstone (API `DELETE` with `expected_revision`). A tombstone carries no proof: it is a flag the server sets, with no blob and no save count. So a client does not erase on its word alone. A client that holds a version of the item keeps the last container of that item, as ciphertext, for 30 days in a trash, and the user can bring the note back from there. Bringing it back is a new version with the next count, pushed with the tombstone's revision as `expected_revision` (the API restores the item). When another live note on this device has the path of the trash copy, the restored note gets the next free path (section 5). When the note is back on this device already, because another device brought it back, the trash copy does not replace it: the trash copy becomes a conflict copy with a new id and the name of a conflict copy. After 30 days the trash copy is gone.
+
+A refused version and a replay are not a changed version: a delete this device made and has not pushed yet stays, and it is sent with the revision the server reports. A delete that meets a changed version does not delete. The changed version stays, and the device that deleted sees the note again. This holds in both orders:
+
+- The device learns of the tombstone from a pull or from a 409 body, for an item that has an edit it has not pushed yet. Either way it never drops the edit. It pushes its version again with the tombstone's revision as `expected_revision`, with a count one higher than any count it has seen for the id, and it marks the note: edited here after it was deleted on another device. When another live note on this device has its path, the pushed version gets the next free path.
 - The device sends a delete and gets a 409, because the item changed. It drops the delete and takes the changed version.
 
-**Conflicts.** Two devices can change one item from the same revision while at least one of them is offline. The device that finds the conflict (a 409 on a push, or a pulled change to an item it has edited itself) tries to merge the two texts line by line against the version both started from. A merge leaves the `dx-save-count` line out and writes the higher of the two counts plus one in its place. Every other line merges like any other.
+**Conflicts.** Two devices can change one item from the same revision while at least one of them is offline. The device that finds the conflict (a 409 on a push, or a pulled change to an item it has edited itself) holds an edit it has not pushed, and the server holds a changed version of the same item. **Nothing is dropped silently.** An edit that is only on the device is never replaced by a version from the server: it is pushed, or it becomes a conflict copy. The container a device had before a delete, or before a note came back, stays in the trash for its 30 days.
 
-- When they changed different lines, the merged text is one note, and the device pushes it.
-- When they changed the same line differently, or there is no base version to merge with, nothing is thrown away. **The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, `dx-conflict-copy-of` set to the id of the item it was split from, and save count 1.
+Version 1 merges nothing. A merge of two texts has to know which text was written after the other, and the save count cannot tell: an answer, and the push of a kept version (above), raise the count of a text that did not change. So a device compares texts, and a conflict always makes a copy. Two versions are the same text when they are equal line for line with the `dx-save-count` line left out.
+
+- **The version from the server is the device's own text.** The push went through and the answer was lost, or another device made the same change. The device takes the version from the server as the note and keeps nothing else.
+- **The version from the server is the text the device's edit started from.** That is the version the device synced last, which it still holds. Only the save count differs: an answer, or a kept version, of a text the device already has. Nothing changed for the edit. The device keeps its edit, saves it once more with a count one higher than any count it has seen for the id, and pushes it with the revision the server reports. No copy is made. When the device no longer holds the version its edit started from, it cannot tell, and the next rule holds.
+- **Otherwise the two versions are different texts. The version already on the server keeps the item: its id and its path.** **The version that was only local becomes a conflict copy**: a new item with a new id, the text of the local version, the same tags and properties, `dx-conflict-copy-of` set to the id of the item it was split from, and save count 1. This holds whether the two versions changed the same line or different lines.
 
 So every device ends with the same two notes, whichever device made the copy.
+
+A later version of this format may add an optional `dx-` key with the hash of the text a save started from. With it, "written after ours" can be proven, and a line merge can be safe again. Until then a client of version 1 merges nothing.
 
 **Name of a conflict copy.** Insert ` (conflict copy <date> <time> UTC)` before `.md`. `<date>` is `YYYY-MM-DD` and `<time>` is `HHMMSS`, read from the clock of the device that makes the copy at the moment it makes it:
 
@@ -224,7 +254,7 @@ So every device ends with the same two notes, whichever device made the copy.
 
 When that path is taken (section 5), add ` 2`, ` 3` and so on after `UTC`. When the note had a title, the copy's title gets ` (conflict copy)` at its end.
 
-**A create that gets a 409.** The id already exists on the server. When the item in the 409 body has the same text as the local one, the push went through and the answer was lost: the client adopts that item and keeps nothing else. Otherwise the same local state was restored twice, or another device holds that id: the client keeps its text as a conflict copy with a new id.
+**A create that gets a 409.** The id already exists on the server. When the item in the 409 body has the same text as the local one, the push went through and the answer was lost: the client adopts that item and keeps nothing else. Otherwise the same local state was restored twice, or another device holds that id: the client keeps its text as a conflict copy with a new id. A conflict copy is made once. When the create of the copy also gets a 409, the client stops, keeps the copy as a note that is not pushed, and marks it.
 
 ## 10. Folder form: export and import
 
@@ -244,10 +274,11 @@ An export is a zip of Markdown files. It opens into the folder tree of the vault
 - An entry name is read as UTF-8 the way a file is (section 4). A name that is not valid UTF-8 is skipped. A name that starts with `./` has that part removed before it is checked.
 - An entry is a note when its name is a valid path by section 5 after two steps: each segment is put in NFC, and a name that ends in `.md` or `.markdown`, in any mix of cases, ends in `.md`. Rule 7 is checked against the notes that exist and the notes this import has made so far. When it fails, the entry is skipped and listed. Every other entry is skipped and listed in the result of the import: images, names that start with a dot, and so on.
 - The entry's path is the note's path. A `path` in the file's front matter that differs is replaced. A file without front matter gets a block with its `path` before its first line. Line ends become LF.
-- **An import never replaces a note.** When a live note already has that path and the same text, the file is skipped and listed as already there. When a live note has that path with a different text, the imported note gets the next free path: ` 2`, ` 3` and so on before `.md`.
+- A file whose front matter cannot be read is imported as the second row of section 8 says a first save writes it, with `dx-save-count: 1` in the new block.
+- **An import never replaces a note.** The test of the same text is made on the text as it came out of the zip, before any change of this section. When a live note already has that path and the same text, the file is skipped and listed as already there. When a live note has that path with a different text, the imported note gets the next free path: ` 2`, ` 3` and so on before `.md`.
 - A file over the size limit, or whose text is not valid UTF-8, is skipped and listed.
 - An import drops every `dx-` key that it does not write itself. An imported note gets a new id and `dx-save-count: 1`. Ids do not travel with an export.
-- The result of an import lists each created note whose path equals the path of a live note once the characters of the category `Cf` are removed, as similar to that note.
+- The result of an import lists each created note whose path equals the path of a live note once the characters of the category `Cf` and the characters that rule 3 of section 5 names are removed, as similar to that note.
 
 **Round trip.** An export that is imported into an empty vault gives the same paths, the same bodies and the same user properties. Only the `dx-` keys start again, and a note without valid front matter comes back with its `path` set.
 
@@ -262,23 +293,26 @@ A DropItX client must:
 5. Compute the container size before it encrypts.
 6. Follow the path rules, and never create a path that equals the path of a live note after NFC and full case folding.
 7. Open a note that breaks a rule and show what is wrong (section 8), with the one exception of rule 4.
-8. Turn a conflict it cannot merge into a conflict copy, and never drop an edit that was not pushed (section 9).
+8. Turn a conflict into a conflict copy, merge nothing, and never drop an edit that was not pushed (section 9).
 9. Keep the last container of a deleted item in the trash for 30 days (section 9).
 10. Resolve links as section 7 says, and keep an unresolved link as it is written.
-11. Show a conflict copy as one: by `dx-conflict-copy-of`, and then by its name.
+11. Show a conflict copy as one by `dx-conflict-copy-of`. A note without that key is never shown as a conflict copy, whatever its name.
 12. Read the front matter as section 4 says: bounded before the parser, no anchor or alias, at most 32 levels deep, so that one bad note never stops a pull or an import.
-13. On import, read entry by entry, count the bytes it really decompresses, decompress with a hard stop, and never replace a note (section 10).
+13. Find links and body tags with a pass of its own that never waits for a Markdown parser (section 7).
+14. On import, read entry by entry, count the bytes it really decompresses, decompress with a hard stop, and never replace a note (section 10).
 
 A DropItX client must never:
 
-14. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
-15. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked. They also never go into the tab title, the URL, a worker's cache or storage, or an error reporter. A lock clears them from every page, dialog and worker.
-16. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network. The body is Markdown rendered as text, and raw HTML is never rendered. An image in the body never causes a request: no remote image is fetched. A link in the body opens only on a click by the user on the rendered link, after a confirm, and only with the `http` and `https` schemes. Every other scheme stays text.
-17. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. An error message that quotes a note is not logged either: a client logs the code of an error and its line and column, never the message of the parser. Text that a command prints because the user asked for that note is output, not a log.
+15. Send to the server anything but a container, a wrapped key, an id, a revision or a cursor. Never a path, a title, a tag, a property, a link, a search term, an index or a preview.
+16. Store plaintext at rest. A device keeps ciphertext in its cache. Decrypted notes and everything built from them live in memory, and only while the vault is unlocked. They also never go into the tab title, the URL, a worker's cache or storage, or an error reporter. A lock clears them from every page, dialog and worker.
+17. Execute, render as HTML, or fetch anything because a note says so. The front matter, a path, a title, a tag and a link label are text. A `[[link]]` never loads a resource from the network. The body is Markdown rendered as text, and raw HTML is never rendered. An image in the body never causes a request: no remote image is fetched. A link in the body opens only on a click by the user on the rendered link, after a confirm, and only with the `http` and `https` schemes. Every other scheme stays text.
+18. Write a path, a title, a tag, a property or note text to a log. A log line may hold ids, revisions, sizes, counts and error codes. An error message that quotes a note is not logged either: a client logs the code of an error and its line and column, never the message of the parser. Text that a command prints because the user asked for that note is output, not a log.
 
 ## 12. Changes to this document
 
-Version 1, 17 Dec 2026: the first version, and its second draft the same day after the first security review. The second draft closes what that review found: the save count now refuses every replay, a delete keeps a trash copy, a zip is limited by what is really read, the front matter is bounded before the parser, and the body has its own rules.
+Version 1, 17 Dec 2026: the first version, its second draft the same day after the first security review, and its third draft after the second review. The second draft closes what the first review found: the save count now refuses every replay, a delete keeps a trash copy, a zip is limited by what is really read, the front matter is bounded before the parser, and the body has its own rules. The third draft gives the refusal and the conflict copy an end (one answer per refused container, a replace only from revision 1, a copy only once, nothing pushed for a deleted note), says what a client keeps for each id, and closes nine small lines. The fourth draft (18 Dec 2026) follows a test with two, three and four devices that edit, delete and restore while offline: a valid version in a container a device never saw is a concurrent edit and not a replay, so it is never dropped (section 9); a note can come back after a delete; a trash copy never replaces a note that is back; and a restore, or an edit made after a delete, takes the next free path when another live note has its path.
+
+The fifth draft (18 Dec 2026) follows two ways the CLI work found for a device to lose text under the fourth draft: a push-over raises the save count of a text that did not change, and a device can take a text for newer because its count is higher. A save count cannot tell which text is newer. So version 1 merges nothing: a device compares texts, a conflict always makes a copy, a push-over is not a change for an edit, and nothing is dropped silently (section 9). A line merge can come back when an optional key holds the hash of the text a save started from.
 
 A new optional key with the `dx-` prefix, a new client limit, or a clearer wording can be added in place, with a line here and its date. Any other change is version 2. A reader written for version 1 must still read every note written before the change.
 
