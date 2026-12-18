@@ -95,7 +95,7 @@ container  = H || for each chunk: u32be(12 + len(chunk_i) + 16) || iv_i || ct_i
 
 - `chunk_size` is 1,048,576 in product code. Smaller values (down to 1,024) exist for tests and small-memory callers; the reader accepts 1,024 to 1,048,576.
 - The clear header carries structure only: version, chunk size, total length. Names, types and content are inside the encrypted plaintext.
-- `meta` is JSON with exactly these keys: `{"v":1,"name":"<string>","mime":"<type/subtype>","kind":"text"|"binary"}`. `name` is the file name or document title shown after unlocking (0 to 1,024 code points). `mime` is lower-case and matches `^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$`. Readers ignore unknown keys and reject anything else.
+- `meta` is JSON with exactly these keys: `{"v":1,"id":"<id>","name":"<string>","mime":"<type/subtype>","kind":"text"|"binary"}` — with one key optional: `id` may be absent. When it is present it is the id of the item (vault-item-format section 2): a string of 1 to 64 characters, each a digit, a lower-case ASCII letter or `-`; anything else is `BAD_FORMAT`. A version that carries no `id`, or an `id` that is not the id it came under, is not a version of that item. `name` is the file name or document title shown after unlocking (0 to 1,024 code points). `mime` is lower-case and matches `^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$`. Readers ignore unknown keys and reject anything else.
 
 **Reading, in this order, before any cryptography or large allocation:**
 1. Length at least 16 + 4 + 12 + 16, and magic `DXE1`. Otherwise `UNSUPPORTED_VERSION` (magic differs) or `BAD_FORMAT`.
@@ -150,7 +150,7 @@ newRecoveryWrap(masterKey: Uint8Array, salt: Uint8Array, rng?: Rng): Promise<{ r
 
 interface AccountMaterial { salt; recoveryCode; masterKey; mkWrappedPass; mkWrappedRecovery }  // all Uint8Array except recoveryCode: string. The raw recovery secret is not returned: the code is derived from it and it is wiped. createAccount wipes its intermediates (PMK, both KEKs, the recovery secret) on success and on error
 
-interface ItemMeta { v: 1; name: string; mime: string; kind: "text" | "binary" }
+interface ItemMeta { v: 1; id?: string; name: string; mime: string; kind: "text" | "binary" }  // id: optional; when present, 1..64 of [0-9a-z-]
 interface EncryptedItem { container: Uint8Array; dataKey: Uint8Array; meta: ItemMeta }
 
 encryptItem(plaintext: Uint8Array, meta: ItemMeta, rng?: Rng, opts?: { chunkSize?: number; maxPlainSize?: number }): Promise<EncryptedItem>   // TOO_LARGE when plain_len (the 4-byte meta length, the meta and the plaintext) exceeds maxPlainSize (default DEFAULT_MAX_PLAIN): the writer guard equals the reader guard, checked before the body is built

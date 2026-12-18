@@ -29,10 +29,15 @@ const MAGIC = utf8Encode("DXE1");
 
 export interface ItemMeta {
   v: 1;
+  /** The id of the item (vault-item-format section 3). Absent on a vault-name container. */
+  id?: string;
   name: string;
   mime: string;
   kind: "text" | "binary";
 }
+
+/** The id of an item container: 1 to 64 characters, each a digit, a lower-case ASCII letter or `-`. */
+const ITEM_ID_PATTERN = /^[0-9a-z-]{1,64}$/;
 
 export interface EncryptedItem {
   container: Uint8Array;
@@ -54,7 +59,13 @@ export function validateItemMeta(meta: unknown): ItemMeta {
   if (hasLoneSurrogates(record.name)) throw new CryptoError("BAD_FORMAT");
   if (!MIME_PATTERN.test(record.mime)) throw new CryptoError("BAD_FORMAT");
   if (record.kind !== "text" && record.kind !== "binary") throw new CryptoError("BAD_FORMAT");
-  return { v: 1, name: record.name, mime: record.mime, kind: record.kind };
+  if (record.id !== undefined) {
+    if (typeof record.id !== "string" || !ITEM_ID_PATTERN.test(record.id)) throw new CryptoError("BAD_FORMAT");
+  }
+  // Key order is part of the sealed bytes: v, id, name, mime, kind.
+  return record.id === undefined
+    ? { v: 1, name: record.name, mime: record.mime, kind: record.kind }
+    : { v: 1, id: record.id, name: record.name, mime: record.mime, kind: record.kind };
 }
 
 /**
