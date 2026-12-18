@@ -97,10 +97,22 @@ export interface SyncEngine {
   pullVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
   pushVault(vaultId: string): Promise<SyncOutcome<SyncReport>>;
   createNote(vaultId: string, text: string): Promise<SyncOutcome<{ id: string }>>;
-  saveNote(vaultId: string, id: string, text: string): Promise<SyncOutcome<null>>;
+  /**
+   * Saves a new version of the note. `writtenOn.text` is the text of the
+   * version the save was written on: what the editor read before the user
+   * typed (contract section 9, "The version a save was written on"). Without
+   * it the save is written on the version the device holds.
+   */
+  saveNote(vaultId: string, id: string, text: string, writtenOn?: { text: string }): Promise<SyncOutcome<SaveResult>>;
   deleteNote(vaultId: string, id: string): Promise<SyncOutcome<{ trashEntryId: string | null }>>;
   restoreFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<RestoreResult>>;
 }
+
+/** What a save did (contract section 9, "The version a save was written on"). */
+export type SaveResult =
+  | { kind: "saved"; count: number }
+  | { kind: "already-there" }
+  | { kind: "conflict-copy"; copyId: string };
 
 /** What a restore from the trash did (contract section 9). */
 export type RestoreResult =
@@ -529,6 +541,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     record.pending = null;
     take();
+    const copyRecord = await sealConflictCopyRecord(check, vaultId, record.id, copy);
+    return { copyId: copyRecord.id, copyRecord };
+  }
+
+  /**
+   * The record of a conflict copy (contract section 9): a new id whose
+   * pending holds the sealed copy text, count 1, `pushAtRevision` 0,
+   * `copyOf` the note's id. Used by the pull's `makeConflictCopy` and by the
+   * save that was written on another text.
+   */
+  async function sealConflictCopyRecord(check: Check, vaultId: string, noteId: string, copy: { text: string; path: string }): Promise<StoredItem> {
     const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
     const copyRecord = freshRecord(vaultId, newId());
@@ -538,10 +561,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       count: 1,
       pushAtRevision: 0,
       createdAt: now(),
-      copyOf: record.id,
+      copyOf: noteId,
       neverPush: false,
     };
-    return { copyId: copyRecord.id, copyRecord };
+    return copyRecord;
   }
 
   /**
@@ -1867,7 +1890,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { id };
     }),
 
-    saveNote: (vaultId, id, text) => queued(vaultId, async (check) => {
+    saveNote: (vaultId, id, text, writtenOn) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
@@ -1876,30 +1899,80 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const prepared = await prepareSave(vaultId, text, existing, id, check);
       check();
       if (!prepared.ok) throw new Stop(prepared.code);
-      const count = Math.max(existing.highestCount ?? 0, existing.pending?.count ?? 0) + 1;
-      const withCount = setSaveCountLine(prepared.text, count);
-      if (withCount === null) throw new Stop("invalid-text");
-      const sealed = await sealNoteText(withCount);
+
+      // The write of today: the save goes on the record as the device holds
+      // it, at the count one higher than any seen, and it drops a waiting
+      // delete with the entry it made (contract section 9).
+      const saveAsToday = async (): Promise<StoredPending> => {
+        const count = Math.max(existing.highestCount ?? 0, existing.pending?.count ?? 0) + 1;
+        const withCount = setSaveCountLine(prepared.text, count);
+        if (withCount === null) throw new Stop("invalid-text");
+        const sealed = await sealNoteText(withCount);
+        check();
+        return {
+          blob: sealed.blob,
+          dekWrapped: sealed.dekWrapped,
+          count,
+          pushAtRevision: existing.pending?.pushAtRevision ?? existing.server?.revision ?? 0,
+          createdAt: now(),
+          copyOf: existing.pending?.copyOf ?? null,
+          neverPush: false, // a save by the user clears neverPush; a new 409 on the create marks it again
+        };
+      };
+      const commitAsToday = async (pending: StoredPending): Promise<{ kind: "saved"; count: number }> => {
+        const change: VaultCommit = {
+          vaultId,
+          items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
+        };
+        if (existing.pendingDelete !== null && existing.pendingDelete.trashEntryId !== undefined) change.removedTrash = [existing.pendingDelete.trashEntryId];
+        await store.commit(change);
+        check();
+        return { kind: "saved", count: pending.count };
+      };
+
+      // Section 9, "The version a save was written on": a save without the
+      // text it was written on is a save written on the version the device
+      // holds; a device that holds no version has nothing to compare with
+      // (the save is an edit made after a delete).
+      const current = currentContainer(existing);
+      if (writtenOn === undefined || current === null) {
+        return commitAsToday(await saveAsToday());
+      }
+
+      // The text the device holds right now, for the compare. Both sides go
+      // through normalizeLineEnds before the compare. A container that does
+      // not open, or whose bytes are not UTF-8, is another text too.
+      let currentText: string | null;
+      try {
+        const opened = await openContainer(crypto.open, current.blob, current.dekWrapped);
+        check();
+        currentText = normalizeLineEnds(decodeUtf8(opened.plaintext));
+      } catch (error) {
+        if (error instanceof Stop || error instanceof AccountMoved) throw error;
+        currentText = null;
+      }
+      if (currentText !== null) {
+        if (sameTextWithoutCount(normalizeLineEnds(writtenOn.text), currentText)) {
+          // The device still holds the text the save was written on: nothing changed for the save.
+          return commitAsToday(await saveAsToday());
+        }
+        if (sameTextWithoutCount(prepared.text, currentText)) {
+          // The save's text is the text the device holds: nothing to save. No commit at all.
+          return { kind: "already-there" };
+        }
+      }
+      // The version the device holds keeps the note, and the text of the save
+      // becomes a conflict copy. The record of the note is not written: its
+      // pending, its waiting delete, its marks and its trash entry stay as
+      // they are.
+      const livePaths = await pathsOf(vaultId);
       check();
-      const pending: StoredPending = {
-        blob: sealed.blob,
-        dekWrapped: sealed.dekWrapped,
-        count,
-        pushAtRevision: existing.pending?.pushAtRevision ?? existing.server?.revision ?? 0,
-        createdAt: now(),
-        copyOf: existing.pending?.copyOf ?? null,
-        neverPush: false, // a save by the user clears neverPush; a new 409 on the create marks it again
-      };
-      // A save by the user clears the item's marks and drops a waiting delete:
-      // the entry that the delete made is removed in this same commit
-      // (contract section 9).
-      const change: VaultCommit = {
-        vaultId,
-        items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
-      };
-      if (existing.pendingDelete !== null && existing.pendingDelete.trashEntryId !== undefined) change.removedTrash = [existing.pendingDelete.trashEntryId];
-      await store.commit(change);
-      return null;
+      const copy = makeConflictCopyText(prepared.text, existing.id, now(), livePaths);
+      if (copy === null) throw new Stop("internal"); // nothing is written
+      const copyRecord = await sealConflictCopyRecord(check, vaultId, existing.id, copy);
+      await store.commit({ vaultId, items: [copyRecord] });
+      check();
+      return { kind: "conflict-copy", copyId: copyRecord.id };
     }),
 
     deleteNote: (vaultId, id) => queued(vaultId, async (check) => {
