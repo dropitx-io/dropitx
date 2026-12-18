@@ -12,7 +12,7 @@ const SESSION_COOKIE = "session";
 
 // A signed-in user's account key state (and, from the next PR, page ciphertext) is
 // keyed to this response: no cache may hold it (DXE1 design, docs/e2ee-dxe1.md §10).
-const NO_STORE_PATHS = ["/editor", "/dashboard/profile"];
+const NO_STORE_PATHS = ["/editor", "/dashboard/profile", "/vault"];
 
 function isNoStorePath(pathname: string): boolean {
   return NO_STORE_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));

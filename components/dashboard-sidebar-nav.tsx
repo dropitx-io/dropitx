@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChartLine, Link2, SquarePen, Star, Users, type LucideIcon } from "lucide-react";
+import { ChartLine, Library, Link2, SquarePen, Star, Users, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface NavEntry {
@@ -16,6 +16,7 @@ const NAV: NavEntry[] = [
   { href: "/dashboard", label: "Links", icon: Link2, active: (p) => p === "/dashboard" },
   { href: "/dashboard/analytics", label: "Analytics", icon: ChartLine, active: (p) => p.startsWith("/dashboard/analytics") },
   { href: "/editor", label: "Editor", icon: SquarePen, active: (p) => p.startsWith("/editor") },
+  { href: "/vault", label: "Vault", icon: Library, active: (p) => p.startsWith("/vault") },
   { href: "/dashboard/favorites", label: "Favorites", icon: Star, active: (p) => p.startsWith("/dashboard/favorites") },
   {
     href: "/dashboard/teams",

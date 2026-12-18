@@ -11,6 +11,7 @@ import type { ShellUser } from "@/components/app-shell/load-shell-props";
 
 function routeTitle(pathname: string): string {
   if (pathname.startsWith("/editor")) return "Editor";
+  if (pathname.startsWith("/vault")) return "Vault";
   if (pathname.startsWith("/dashboard/analytics")) return "Analytics";
   if (pathname.startsWith("/dashboard/favorites")) return "Favorites";
   if (pathname.startsWith("/dashboard/teams")) return "Teams";
