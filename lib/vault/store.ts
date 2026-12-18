@@ -55,7 +55,15 @@ export interface StoredItem {
   /** The version this device made and has not pushed. The current version of a note on this device is `pending`, else `base`. */
   pending: StoredPending | null;
   /** A delete this device made and has not pushed, with the revision it was made at. */
-  pendingDelete: { atRevision: number } | null;
+  pendingDelete: {
+    atRevision: number;
+    /**
+     * The trash entry this delete made (contract section 9: the last container
+     * goes to the trash when the user deletes). Absent when the device held no
+     * container at all, so nothing was trashed.
+     */
+    trashEntryId?: string;
+  } | null;
   /** A refused version kept aside because this device has no version of its own (contract section 9). */
   aside: { blob: Uint8Array; dekWrapped: string | null; digest: string; revision: number; seq: number } | null;
   marks: SyncMark[];
