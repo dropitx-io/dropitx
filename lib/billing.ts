@@ -156,11 +156,13 @@ export interface ProPriceWords {
 
 /**
  * One price per period whose price reads, in the API's order. A failed call
- * (null) or an answer without a readable price leaves the list empty, and a
- * page then shows no Pro price.
+ * (null), an answer whose `available` is false (the API lists its plans also
+ * before PayPal is configured; the plans alone open nothing), or an answer
+ * without a readable price leaves the list empty, and a page then shows no
+ * Pro price and no checkout button.
  */
 export function proPrices(plans: BillingPlans | null): ProPriceWords[] {
-  if (!plans) return [];
+  if (!plans?.available) return [];
   return BILLING_PERIODS.flatMap((period) => {
     const plan = planFor(plans.plans, period);
     const price = plan ? priceWords(plan.price, plans.currency) : null;
