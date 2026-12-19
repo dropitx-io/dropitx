@@ -2,9 +2,10 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
 import { getSessionUser } from "@/lib/firebase/server";
-import { AccountNotProvisionedError, getProfile, type DashboardProfile } from "@/lib/dashboard-data";
+import { AccountNotProvisionedError, getAccountUsage, getProfile, type DashboardProfile } from "@/lib/dashboard-data";
 import { getPublicProfile, getPublicProfileShares } from "@/lib/public-profile-data";
 import { AccountSetupState } from "@/components/account-setup-state";
+import { BillingBlock } from "@/components/billing/billing-block";
 import { ProfileForm } from "@/components/profile-form";
 import { ApiKeyManager } from "@/components/api-key-manager";
 import { AccountKeyManager } from "@/components/account-key/manager";
@@ -12,6 +13,7 @@ import { SettingsRow } from "@/components/team/settings-row";
 import { TitleRow } from "@/components/analytics/title-row";
 import { ProfilePreview } from "@/components/team/profile-preview";
 import { formatInt } from "@/components/analytics/analytics-format";
+import { showBilling } from "@/lib/feature-flags";
 import { SITE_URL } from "@/lib/site-url";
 import type { ProfileShare, PublicProfile } from "@/types/public-profile";
 
@@ -43,6 +45,10 @@ export default async function ProfilePage() {
   const siteHost = new URL(SITE_URL).host;
   const preview = await loadPreview(profile.username, profile.isPublic);
   const linkCount = preview.profile?.share_count ?? preview.shares.length;
+  // The plan section exists only while the billing switch is on (lib/feature-flags.ts);
+  // with it off this page makes no call for it and is as before.
+  const billingOn = showBilling();
+  const usage = billingOn ? await getAccountUsage() : null;
 
   let finding: ReactNode = "Your public page is hidden. Your links still work for anyone who has them.";
   if (!profile.username) finding = "Choose a username to get a public page.";
@@ -98,6 +104,16 @@ export default async function ProfilePage() {
           <AccountKeyManager />
         </SettingsRow>
       </div>
+      {billingOn && (
+        <div id="plan" className="mt-10 scroll-mt-16">
+          <SettingsRow
+            title="Plan and billing"
+            description="Your plan and your Pro subscription. A subscription is approved, managed and cancelled on PayPal."
+          >
+            <BillingBlock account={usage} />
+          </SettingsRow>
+        </div>
+      )}
     </>
   );
 }
