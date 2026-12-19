@@ -87,12 +87,17 @@ export function manageLink(billing: AccountBilling | null): string | null {
 }
 
 /**
- * What the billing page shows for an account.
+ * What the billing page shows for an account, by its billing object and by
+ * whether its plan is Pro.
  *
  * - `subscribed`: PayPal approved the subscription or it is active, so the
  *   account pays (the API answers `already_subscribed` to a new checkout). The
  *   status block stands in place of the checkout buttons. A subscription still
- *   waiting for approval reads the same when the checkout is closed.
+ *   waiting for approval reads the same when the checkout is closed. An
+ *   account whose plan is Pro reads the same while it has no live
+ *   subscription, with the checkout open or closed: it has Pro already (Pro
+ *   can be given by hand, with nothing at PayPal), and a checkout would make
+ *   it pay twice.
  * - `pending`: a subscription is waiting for the buyer's approval and the
  *   checkout works. Nothing is paid for yet, and the API closes the waiting
  *   subscription when a new one starts, so the buttons are shown again, under
@@ -105,7 +110,9 @@ export function manageLink(billing: AccountBilling | null): string | null {
  */
 export type BillingState = "subscribed" | "pending" | "open" | "ended" | "unavailable";
 
-export function billingState(billing: AccountBilling | null): BillingState {
+/** `planIsPro` is `isProAccount` of the same answer of `GET /api/account`, so that the plan is read together with the subscription. */
+export function billingState(billing: AccountBilling | null, planIsPro = false): BillingState {
+  if (planIsPro && !isLiveStatus(billing?.status ?? "none")) return "subscribed";
   if (!billing) return "unavailable";
   if (billing.status === "approval_pending") return billing.available ? "pending" : "subscribed";
   if (isLiveStatus(billing.status)) return "subscribed";

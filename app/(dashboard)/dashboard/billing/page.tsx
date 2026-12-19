@@ -9,6 +9,7 @@ import {
   BILLING_NOT_OPEN,
   billingState,
   checkoutOptions,
+  isProAccount,
   readAccountBilling,
   statusWords,
   type AccountBilling,
@@ -29,9 +30,11 @@ function LastSubscription({ state, billing }: { state: BillingState; billing: Ac
 /**
  * Plan and billing. The current plan comes from `GET /api/account`: an
  * account whose subscription PayPal approved or has active sees the status
- * block; any other account sees the two checkout buttons with the prices from
- * `GET /api/billing/plans`, when the checkout is open and the prices read. The
- * prices are written in the API only; none is written here.
+ * block, and so does an account whose plan is Pro without a live
+ * subscription (Pro can be given by hand), because a checkout would make it
+ * pay twice; any other account sees the two checkout buttons with the prices
+ * from `GET /api/billing/plans`, when the checkout is open and the prices
+ * read. The prices are written in the API only; none is written here.
  */
 export default async function BillingPage() {
   // With the billing switch off (the default) this page answers not found.
@@ -43,8 +46,10 @@ export default async function BillingPage() {
 
   // Each call stands alone: one failing leaves the page rendering, without the part it feeds.
   const [account, plans] = await Promise.all([getAccountUsage(), getBillingPlans()]);
-  const billing = account ? readAccountBilling(account.billing) : null;
-  const state = billingState(billing);
+  // An answer without a billing object (the API has billing off, or predates it) reads as no subscription on record.
+  const billing = account ? readAccountBilling(account.billing ?? {}) : null;
+  // A Pro account without a live subscription has Pro already: it shows its status block, never the buttons, and would pay twice.
+  const state = billingState(billing, isProAccount(account));
   const options = checkoutOptions(plans);
   const planName = account?.plan_name || (account?.plan === "pro" ? "Pro" : "Free");
 
