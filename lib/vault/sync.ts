@@ -1098,6 +1098,60 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         decision.changed = true;
         return decision;
       }
+      // r9 line 245: the device holds an edit and the version has the text
+      // that edit started from (the base it still holds): the second rule of
+      // Conflicts (line 263) holds, as B4's rule 2 holds on the newer road.
+      // The edit is saved once more with the next count (line 225: one higher
+      // than the highest of the counts seen, the edit's own count and the
+      // count of that version) and aims at the revision the server reports;
+      // base and server state come from the version, whose container is the
+      // one pushed over. No copy, no mark. The container pushed over is
+      // remembered as answered (line 263), so it is a replay when it comes
+      // back at another revision (line 236). A pending or a base that does
+      // not open: the device cannot tell, and keepOwn holds.
+      if (record.pending !== null && record.base !== null) {
+        let pendingText: string | null = null;
+        try {
+          const pendingOpen = await openContainer(crypto.open, record.pending.blob, record.pending.dekWrapped);
+          check();
+          pendingText = decodeUtf8(pendingOpen.plaintext);
+        } catch (error) {
+          if (error instanceof Stop || error instanceof AccountMoved) throw error;
+          pendingText = null; // U1: a pending that does not open: the device cannot tell
+        }
+        if (pendingText !== null) {
+          let baseText: string | null = null;
+          try {
+            const baseOpen = await openContainer(crypto.open, record.base.blob, record.base.dekWrapped);
+            check();
+            baseText = decodeUtf8(baseOpen.plaintext);
+          } catch (error) {
+            if (error instanceof Stop || error instanceof AccountMoved) throw error;
+            baseText = null; // U1: a base that does not open: the device cannot tell
+          }
+          if (baseText !== null && sameTextWithoutCount(text, baseText)) {
+            const newCount = Math.max(record.highestCount ?? 0, record.pending.count, count) + 1;
+            const withCount = setSaveCountLine(pendingText, newCount);
+            if (withCount === null) throw new Stop("internal");
+            const sealed = await sealNoteText(withCount, record.id);
+            check();
+            record.pending = {
+              blob: sealed.blob,
+              dekWrapped: sealed.dekWrapped,
+              count: newCount,
+              pushAtRevision: remote.revision,
+              createdAt: now(),
+              copyOf: record.pending.copyOf,
+              neverPush: record.pending.neverPush,
+            };
+            rememberAnswered(record, digest);
+            takeRemote(record, remote, digest, count);
+            decision.records.push(record);
+            decision.changed = true;
+            return decision;
+          }
+        }
+      }
       return keepOwn(check, vaultId, record, remote, digest, text, report); // a concurrent version from a device that saw less
     }
 
@@ -1181,6 +1235,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           copyOf: record.pending.copyOf,
           neverPush: record.pending.neverPush,
         };
+        // r9 line 263: the container pushed over is remembered as answered,
+        // so it is a replay when it comes back at another revision ("A
+        // replay", line 236).
+        rememberAnswered(record, digest);
         takeRemote(record, remote, digest, count);
         return decision;
       }
