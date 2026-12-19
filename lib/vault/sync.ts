@@ -390,16 +390,63 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * The checks a container must pass before its version can be taken as the
+   * note: it opens; the meta has v 1, a markdown mime and kind text; the
+   * text is UTF-8; the save count is in the form section 9 gives. The `id`
+   * is the id the note's own checks use; the meta's id is returned, not
+   * compared — the road that compares it decides (applyLive's B1 sends a
+   * meta of another id to "a container of another note", not to the refuse
+   * road).
+   */
+  async function containerPassesChecks(check: Check, id: string, blob: Uint8Array, dekWrapped: string | null): Promise<{ ok: true; metaId?: string } | { ok: false }> {
+    if (dekWrapped === null || dekWrapped === "") return { ok: false }; // no key: it cannot open
+    let opened: OpenedContainer;
+    try {
+      opened = await openContainer(crypto.open, blob, dekWrapped);
+      check();
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
+      return { ok: false };
+    }
+    if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") return { ok: false };
+    try {
+      decodeUtf8(opened.plaintext);
+    } catch {
+      return { ok: false };
+    }
+    const read = readNote(opened.plaintext, id);
+    if (!read.ok || read.saveCount === null || !read.saveCount.ok) return { ok: false };
+    return { ok: true, metaId: opened.meta.id };
+  }
+
+  /**
+   * r7a-1: the door of a version kept aside — the checks a version from the
+   * server must pass before it is taken as the note (applyLive's B1, with
+   * the record's id in place of the remote id; line 251: "One that is
+   * refused never goes to the trash"): the checks of containerPassesChecks,
+   * and the id in the meta is the id given.
+   */
+  async function versionPassesDoor(check: Check, itemId: string, blob: Uint8Array, dekWrapped: string | null): Promise<boolean> {
+    const passed = await containerPassesChecks(check, itemId, blob, dekWrapped);
+    return passed.ok && passed.metaId === itemId;
+  }
+
+  /**
    * r7a line 251: a version kept aside that makes room — another version of
    * the same id is kept aside in its place, or the vault's cap of 100 evicts
-   * the oldest — goes to the trash, marked "kept-aside", when it opens and
-   * its save count can be read. One that does not open is not kept any more,
-   * and the note is marked: a version kept aside was refused and is gone. A
-   * mark that was there stays.
+   * the oldest — goes to the trash, marked "kept-aside", when it passes the
+   * door of B1 (versionPassesDoor). One that is refused never goes to the
+   * trash (line 257), and one that does not open cannot: either way it is
+   * not kept any more, and the note is marked: a version kept aside was
+   * refused and is gone. A mark that was there stays.
    */
   async function asideMakesRoom(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[]): Promise<void> {
     const aside = record.aside;
     if (aside === null) return;
+    if (!(await versionPassesDoor(check, record.id, aside.blob, aside.dekWrapped))) {
+      addMark(record, "aside-refused-gone");
+      return;
+    }
     const trashed = await trashContainerCopy(check, vaultId, record.id, { blob: aside.blob, dekWrapped: aside.dekWrapped }, { label: "kept-aside" }, trash);
     check();
     if (trashed.entry !== null) trash.push(trashed.entry);
@@ -567,8 +614,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * the commit carries is overlayed on the store's, so asides kept in the same
    * run count too.
    * r7a line 251: the one that makes room goes to the trash, marked
-   * "kept-aside", when it opens and its save count can be read; one that does
-   * not open is not kept any more and the note is marked aside-refused-gone.
+   * "kept-aside", when it passes the door of B1; one that is refused never
+   * goes to the trash: it is not kept any more and the note is marked
+   * aside-refused-gone.
    */
   async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[]): Promise<{ records: StoredItem[]; trash: TrashEntry[] }> {
     const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
@@ -645,11 +693,25 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
   }
 
+  /**
+   * r7a-1 (line 251): a version kept aside leaves its record on these roads
+   * because a version from the server takes the note, or a tombstone
+   * decides. These are not the two roads that send a kept version to the
+   * trash (another kept version takes its place, the cap of 100), so it is
+   * not kept any more, and the note is marked: a version kept aside was
+   * refused and is gone. Nothing goes to the trash on these roads.
+   */
+  function dropAside(record: StoredItem): void {
+    if (record.aside === null) return;
+    record.aside = null;
+    addMark(record, "aside-refused-gone");
+  }
+
   /** Take the remote version as the base and the server state, with B3's count and digest. */
   function takeRemote(record: StoredItem, remote: ItemDto, digest: string, count: number): void {
     record.base = { blob: copyBytes(remote.blob ?? new Uint8Array()), dekWrapped: remote.dek_wrapped ?? "" };
     record.server = remoteMeta(remote);
-    record.aside = null;
+    dropAside(record);
     if (record.highestCount === null || count > record.highestCount) {
       record.highestCount = count;
       record.highestCountDigest = digest;
@@ -775,7 +837,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) decision.removedTrash.push(record.pendingDelete.trashEntryId);
       record.pendingDelete = null;
       record.server = meta;
-      record.aside = null;
+      dropAside(record); // A2: r7a-1, the version kept aside is not kept any more
       return decision;
     }
     if (record.pendingDelete !== null) {
@@ -796,20 +858,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       record.pendingDelete = null;
       record.server = meta;
-      record.aside = null;
+      dropAside(record); // A3: r7a-1, the version kept aside is not kept any more
       return decision;
     }
     if (record.base === null || record.server === null || record.server.deleted) {
       // A1: record the tombstone, nothing else.
       record.server = meta;
-      record.aside = null;
+      dropAside(record); // A1: r7a-1, the version kept aside is not kept any more
       return decision;
     }
     // A4: the base goes to the trash; the counts stay.
     decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
     check();
     record.base = null;
-    record.aside = null;
+    dropAside(record); // A4: r7a-1, the version kept aside is not kept any more
     record.server = meta;
     return decision;
   }
@@ -926,6 +988,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     // C2: kept aside.
+    // r7a-1 (line 251): when another version of the same id takes its place,
+    // the version kept aside before makes room for it, exactly as keepOwn
+    // does: to the trash with the label kept-aside when it passes the door,
+    // not kept any more and marked aside-refused-gone when it is refused.
+    await asideMakesRoom(check, vaultId, record, decision.trash);
+    check();
     record.aside = {
       blob: copyBytes(remote.blob ?? new Uint8Array()),
       dekWrapped: remote.dek_wrapped ?? "",
@@ -1090,7 +1158,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const take = () => {
       record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
       record.server = remoteMeta(remote);
-      record.aside = null;
+      dropAside(record); // r7a-1: the version kept aside is not kept any more
       record.highestCount = count;
       record.highestCountDigest = digest;
     };
@@ -1319,9 +1387,23 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       if (record.base === null || record.server?.deleted || baseText === null) {
         // No base version to compare with: the server's version keeps the item.
+        // r7a-1 (line 270): the rule sends nothing to the trash when a copy of
+        // that container is in the trash already — after a delete on another
+        // device, the copy the delete made is there. When a copy is on disk
+        // after the rule (made, or there already), the note is marked
+        // earlier-text-in-trash (line 257: the mark of a rule is set when its
+        // copy is on disk). A base whose text cannot be read keeps the copy
+        // of today, and gets no mark: the device cannot tell.
         if (record.base !== null) {
-          decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
+          const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
           check();
+          if (trashed.entry !== null) decision.trash.push(trashed.entry);
+          if (trashed.where === "unreadable") {
+            decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
+            check();
+          } else {
+            addMark(record, "earlier-text-in-trash");
+          }
           record.base = null;
         }
         const made = await makeConflictCopy(check, vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
@@ -1426,21 +1508,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return decision;
   }
 
-  /** r6: is this remote version valid (opens, meta of section 3, text and count line)? No count comparison. */
+  /** r6: is this remote version valid (opens, meta of section 3, text and count line)? No count comparison, no id comparison. */
   async function validVersion(check: Check, remote: ItemDto): Promise<{ ok: true } | { ok: false }> {
-    try {
-      const opened = await openContainer(crypto.open, remote.blob ?? new Uint8Array(), remote.dek_wrapped ?? "");
-      check();
-      if (opened.meta.v !== 1 || !isMarkdownMime(opened.meta.mime) || opened.meta.kind !== "text") return { ok: false };
-      decodeUtf8(opened.plaintext);
-      const read = readNote(opened.plaintext, remote.id);
-      if (!read.ok || read.saveCount === null || !read.saveCount.ok) return { ok: false };
-      return { ok: true };
-    } catch (error) {
-      check(); // a lock is never "does not open"
-      void error;
-      return { ok: false };
-    }
+    const passed = await containerPassesChecks(check, remote.id, remote.blob ?? new Uint8Array(), remote.dek_wrapped ?? "");
+    return passed.ok ? { ok: true } : { ok: false };
   }
 
   // --- 4.1: the pull half ----------------------------------------------------
