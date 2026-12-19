@@ -42,6 +42,8 @@ export type SyncMark =
   | "another-note"             // r7: a container of another note came under this id; it got nothing, as a replay
   | "push-stopped"             // r7: the third push request of a run got a 409; its body is left for the next run
   | "not-deleted-changed"      // r7: the delete met a changed version and was dropped; the note is back
+  | "earlier-text-in-trash"    // r7a: a version from the server took the note with another text; the earlier text is in the trash
+  | "aside-refused-gone"       // r7a: a version kept aside made room and did not open; no trash copy was made
   | "unreadable";              // a container of this device does not open; its text is in the trash or the version was skipped
 
 export interface StoredItem {
@@ -107,6 +109,19 @@ export interface TrashEntry {
   deletedAt: number;
   /** The revision of the tombstone, or null for a note that was never pushed. */
   tombstoneRevision: number | null;
+  /**
+   * r7a: SHA-256 (hex) of the blob. A rule that sends a container to the
+   * trash makes no second copy when the trash holds a copy of that container
+   * for the item already (contract section 9, line 257). Absent in entries
+   * stored before it: such an entry reads as before.
+   */
+  digest?: string;
+  /**
+   * r7a: why the copy sits in the trash beyond a delete: "kept-aside" for a
+   * version kept aside that made room (contract section 9, line 251).
+   * Absent for the other copies.
+   */
+  label?: "kept-aside";
 }
 
 export interface SyncMeta {
