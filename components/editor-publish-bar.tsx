@@ -655,12 +655,19 @@ export function EditorPublishBar({
         )}
       </div>
 
-      <SetupDialog open={keyDialog === "setup"} onOpenChange={(next) => setKeyDialog(next ? "setup" : null)} />
-      <UnlockDialog
-        open={keyDialog === "unlock"}
-        onOpenChange={(next) => setKeyDialog(next ? "unlock" : null)}
-        onRecover={() => setKeyDialog(null)}
-      />
+      {/* The two dialogs read the account-key context, which no provider
+          mounts for a signed-out visitor: without the guard they throw at
+          render and the whole page ends on the error boundary. */}
+      {accountKey && (
+        <>
+          <SetupDialog open={keyDialog === "setup"} onOpenChange={(next) => setKeyDialog(next ? "setup" : null)} />
+          <UnlockDialog
+            open={keyDialog === "unlock"}
+            onOpenChange={(next) => setKeyDialog(next ? "unlock" : null)}
+            onRecover={() => setKeyDialog(null)}
+          />
+        </>
+      )}
 
       <Dialog
         open={encryptConfirm !== null}
