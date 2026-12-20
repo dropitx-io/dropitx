@@ -6,14 +6,14 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import { type Extension, RangeSetBuilder } from "@codemirror/state";
+import { type Extension, RangeSetBuilder, type EditorState } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
-import { isRenderableImageUrl } from "./image-url";
+import { isRenderableImageUrl } from "./image-url.ts";
 
 const IMAGE_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
-function isInsideCode(view: EditorView, pos: number): boolean {
-  const tree = syntaxTree(view.state);
+function isInsideCode(state: EditorState, pos: number): boolean {
+  const tree = syntaxTree(state);
   const node = tree.resolveInner(pos, 1);
   if (!node) return false;
   let n: typeof node | null = node;
@@ -27,8 +27,13 @@ function isInsideCode(view: EditorView, pos: number): boolean {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(readonly url: string, readonly alt: string) {
+  url: string;
+  alt: string;
+
+  constructor(url: string, alt: string) {
     super();
+    this.url = url;
+    this.alt = alt;
   }
 
   toDOM() {
@@ -59,52 +64,74 @@ class ImageWidget extends WidgetType {
   }
 }
 
+/**
+ * The preview decorations for a document: one inline widget per image that is
+ * off the cursor line, not inside code, not an uploading- placeholder, and
+ * whose address isRenderableImageUrl accepts. The widget must be inline, not a
+ * block widget: @codemirror/view throws
+ * "Block decorations may not be specified via plugins" for a block widget from
+ * a view plugin, which stops the editor from rendering the document at all.
+ *
+ * Pure: it reads the state, the page address and the visible ranges it is
+ * given, no DOM and no window, so the node test can run it directly. The
+ * plugin passes the page address in.
+ */
+export function buildImagePreviewDecorations(
+  state: EditorState,
+  pageUrl: string,
+  visibleRanges: readonly { from: number; to: number }[]
+): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  const cursorLine = state.doc.lineAt(state.selection.main.head).number;
+
+  for (const { from, to } of visibleRanges) {
+    const text = state.doc.sliceString(from, to);
+    IMAGE_REGEX.lastIndex = 0;
+    let match;
+    while ((match = IMAGE_REGEX.exec(text)) !== null) {
+      const start = from + match.index;
+      const lineNum = state.doc.lineAt(start).number;
+
+      if (lineNum === cursorLine) continue;
+      if (isInsideCode(state, start)) continue;
+      if (match[2].startsWith("uploading-")) continue;
+      // Only render http(s) and page-relative addresses; data:, javascript: etc. are refused.
+      if (!isRenderableImageUrl(match[2], pageUrl)) continue;
+
+      builder.add(
+        start,
+        start,
+        Decoration.widget({
+          widget: new ImageWidget(match[2], match[1]),
+          side: 1,
+        })
+      );
+    }
+  }
+  return builder.finish();
+}
+
 const imagePreviewPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
 
     constructor(view: EditorView) {
-      this.decorations = this.buildDecorations(view);
+      this.decorations = buildImagePreviewDecorations(
+        view.state,
+        window.location.href,
+        view.visibleRanges
+      );
     }
 
     update(update: ViewUpdate) {
       if (update.docChanged || update.viewportChanged || update.selectionSet) {
-        this.decorations = this.buildDecorations(update.view);
-      }
-    }
-
-    buildDecorations(view: EditorView): DecorationSet {
-    const builder = new RangeSetBuilder<Decoration>();
-    const cursorLine = view.state.doc.lineAt(view.state.selection.main.head).number;
-
-    for (const { from, to } of view.visibleRanges) {
-      const text = view.state.doc.sliceString(from, to);
-      IMAGE_REGEX.lastIndex = 0;
-      let match;
-      while ((match = IMAGE_REGEX.exec(text)) !== null) {
-        const start = from + match.index;
-        const end = start + match[0].length;
-        const lineNum = view.state.doc.lineAt(start).number;
-
-        if (lineNum === cursorLine) continue;
-        if (isInsideCode(view, start)) continue;
-        if (match[2].startsWith("uploading-")) continue;
-        // Only render http(s) and page-relative addresses; data:, javascript: etc. are refused.
-        if (!isRenderableImageUrl(match[2], window.location.href)) continue;
-
-        builder.add(
-          start,
-          start,
-          Decoration.widget({
-            widget: new ImageWidget(match[2], match[1]),
-            block: true,
-            side: 1,
-          })
+        this.decorations = buildImagePreviewDecorations(
+          update.view.state,
+          window.location.href,
+          update.view.visibleRanges
         );
       }
     }
-    return builder.finish();
-  }
   },
   { decorations: (v) => v.decorations }
 );
