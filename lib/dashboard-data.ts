@@ -1,5 +1,6 @@
 import "server-only";
 import { cache } from "react";
+import type { AccountBilling } from "@/lib/billing";
 import type { components } from "@/lib/api-types";
 import { collectPages } from "@/lib/collect-pages";
 import { readSessionProfile } from "@/lib/session-profile";
@@ -113,6 +114,8 @@ export interface AccountUsage {
   plan_name: string;
   storage_limit_bytes: number;
   storage_used_bytes: number;
+  /** The account's PayPal subscription, as `GET /api/account` reports it (lib/billing.ts); absent before the API had billing. */
+  billing?: AccountBilling | null;
 }
 
 export async function getAccountUsage(): Promise<AccountUsage | null> {

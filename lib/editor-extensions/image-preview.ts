@@ -8,6 +8,7 @@ import {
 } from "@codemirror/view";
 import { type Extension, RangeSetBuilder } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
+import { isRenderableImageUrl } from "./image-url";
 
 const IMAGE_REGEX = /!\[([^\]]*)\]\(([^)]+)\)/g;
 
@@ -88,8 +89,8 @@ const imagePreviewPlugin = ViewPlugin.fromClass(
         if (lineNum === cursorLine) continue;
         if (isInsideCode(view, start)) continue;
         if (match[2].startsWith("uploading-")) continue;
-        // Only render http(s) and relative URLs — block data: etc.
-        if (match[2].startsWith("data:") || match[2].startsWith("javascript:")) continue;
+        // Only render http(s) and page-relative addresses; data:, javascript: etc. are refused.
+        if (!isRenderableImageUrl(match[2], window.location.href)) continue;
 
         builder.add(
           start,
