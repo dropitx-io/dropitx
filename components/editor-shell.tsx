@@ -315,9 +315,11 @@ export function EditorShell() {
           );
         }
         if (meta.encrypted) {
-          // No provider is mounted (a signed-out visitor): there is no account
-          // to ask and no key session to read, so the open is not attempted.
-          // The locked state is their answer, with its sign-in link.
+          // No provider is mounted (the page is framed without the app shell,
+          // or the session changed between the page and the API call): there
+          // is no account to ask and no key session to read, so the open is
+          // not attempted. The locked state is the answer, with its sign-in
+          // link.
           if (!accountKey) return { status: "locked-encrypted" };
           return loadEncryptedPage(path, meta, editSlug);
         }

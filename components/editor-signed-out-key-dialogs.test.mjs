@@ -1,10 +1,11 @@
-// A source scan over the editor's account-key dialogs and the signed-out
-// visitor: the dialogs that read useAccountKey() must never mount where no
+// A source scan over the editor's account-key dialogs and the page without a
+// provider: the dialogs that read useAccountKey() must never mount where no
 // AccountKeyProvider is above them (a signed-out visitor's editor mounts
-// none), and the locked state a signed-out visitor reaches offers sign-in
-// instead of an unlock. node --test has no DOM here, so the component files
-// are read as text, as components/account-key/policy-words.test.mjs reads
-// shared.tsx.
+// none), and the locked state reached without a provider — the page framed
+// without the app shell, or a session that changed between the page and the
+// API call — offers sign-in instead of an unlock. node --test has no DOM
+// here, so the component files are read as text, as
+// components/account-key/policy-words.test.mjs reads shared.tsx.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -54,7 +55,7 @@ test("the shell's unlock dialog element is null without a provider", () => {
   assert.ok(tag > assign && tag < nullArm, "the UnlockDialog sits in the provider arm");
 });
 
-test("a signed-out visitor's encrypted page stops at the locked state, before the open is attempted", () => {
+test("an encrypted page opened without a provider stops at the locked state, before the open is attempted", () => {
   const text = readFileSync(shellPath, "utf8");
   const dispatch = text.indexOf("if (meta.encrypted) {");
   assert.ok(dispatch >= 0, "the encrypted dispatch exists");
@@ -66,7 +67,7 @@ test("a signed-out visitor's encrypted page stops at the locked state, before th
   assert.ok(dispatch < branch && branch < open, "the branch sits between the dispatch and the open call");
 });
 
-test("the locked state a signed-out visitor reaches offers sign-in, with this page in next", () => {
+test("the locked state reached without a provider offers sign-in, with this page in next", () => {
   const text = readFileSync(shellPath, "utf8");
   const message = text.indexOf('message={accountKey ? "Unlock your account key to edit it." : "Sign in to edit it."}');
   assert.ok(message >= 0, "the locked state's words name sign-in when there is no provider");
