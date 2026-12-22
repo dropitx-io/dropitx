@@ -44,7 +44,8 @@ export type SyncMark =
   | "not-deleted-changed"      // r7: the delete met a changed version and was dropped; the note is back
   | "earlier-text-in-trash"    // r7a: a version from the server took the note with another text; the earlier text is in the trash
   | "aside-refused-gone"       // r7a: a version kept aside made room and did not open; no trash copy was made
-  | "unreadable";              // a container of this device does not open; its text is in the trash or the version was skipped
+  | "unreadable"               // a container of this device does not open; its text is in the trash or the version was skipped
+  | "trash-full";              // section 9: the trash cannot take a copy a rule needs (full, the write failed, or over the size limit)
 
 export interface StoredItem {
   vaultId: string;
@@ -127,6 +128,13 @@ export interface TrashEntry {
 export interface SyncMeta {
   /** ms. No push is sent before this time (the server's write limit). Null when none. */
   pausedUntil: number | null;
+  /**
+   * Section 9, "Deletes": the ids whose change from the server a full trash
+   * stopped. The item is asked for again (API `GET`) in every run until the
+   * change is carried out, at most 100 in one run, the one that has waited
+   * longest first.
+   */
+  reAsk?: string[];
 }
 
 export interface VaultCommit {
