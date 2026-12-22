@@ -195,6 +195,26 @@ async function openContainer(open: VaultCrypto["open"], blob: Uint8Array, dekWra
   }
 }
 
+/**
+ * Every seal of a container goes through here, with the same catch as
+ * `openContainer`: the app's `sealItem` throws INVALID_STATE when the key
+ * locks or the account moves while it works, and that must surface as
+ * `locked` or `account-changed`, never as an "internal" error — and nothing
+ * is committed after it.
+ */
+async function sealContainer(
+  seal: VaultCrypto["seal"],
+  plaintext: Uint8Array,
+  meta: Parameters<VaultCrypto["seal"]>[1],
+): Promise<Awaited<ReturnType<VaultCrypto["seal"]>>> {
+  try {
+    return await seal(plaintext, meta);
+  } catch (error) {
+    activeCheck();
+    throw error;
+  }
+}
+
 interface Report {
   pulled: number;
   merged: number;
@@ -215,6 +235,8 @@ interface Decision {
   /** The id of a conflict copy made by this decision, when one was made. */
   copyId: string | null;
   refused: number;
+  /** U2 (ruling of 22 Dec 2026): the road stopped — a pending of this device does not open. */
+  unreadableStop?: boolean;
 }
 
 function emptyDecision(): Decision {
@@ -297,7 +319,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   async function sealNoteText(text: string, id: string): Promise<{ blob: Uint8Array; dekWrapped: string }> {
-    return crypto.seal(utf8Encode(text), noteMeta(text, id));
+    return sealContainer(crypto.seal, utf8Encode(text), noteMeta(text, id));
   }
 
   /** The count written in a container's text, 0 when it cannot be read. */
@@ -664,32 +686,27 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
-   * U2: a pending of this device that does not open goes to the trash as it
-   * is, the mark `unreadable` is added, and the version is then handled as if
-   * the record had no pending. Null when the pending opens.
+   * U2 (ruling of 22 Dec 2026): a pending of this device that does not open
+   * stays on the device as a version that is not pushed — no rule sends it
+   * to the trash, because every trash copy opens (line 257), and a trash
+   * copy the user could bring back but never open is no place for a text.
+   * The mark `unreadable` is added and the road for this id stops: the
+   * version from the server is not taken, nothing is pushed, and the change
+   * from the server waits (it is asked for again in the next run). True when
+   * the pending does not open and the road must stop; false when it opens.
    */
-  async function unreadablePendingToTrash(check: Check, vaultId: string, record: StoredItem): Promise<TrashEntry | null> {
+  async function unreadablePendingStays(check: Check, record: StoredItem): Promise<boolean> {
     const pending = record.pending;
-    if (pending === null) return null;
+    if (pending === null) return false;
     try {
       await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
-      return null;
+      return false;
     } catch (error) {
       if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      const entry: TrashEntry = {
-        entryId: newId(),
-        vaultId,
-        itemId: record.id,
-        blob: copyBytes(pending.blob),
-        dekWrapped: pending.dekWrapped,
-        count: pending.count,
-        deletedAt: now(),
-        tombstoneRevision: null,
-      };
-      record.pending = null;
       addMark(record, "unreadable");
-      return entry;
+      record.updatedAt = now();
+      return true;
     }
   }
 
@@ -701,17 +718,26 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * not kept any more, and the note is marked: a version kept aside was
    * refused and is gone. Nothing goes to the trash on these roads.
    */
-  function dropAside(record: StoredItem): void {
+  /**
+   * r7a-1 (ruling of 22 Dec 2026): every road that clears a version kept
+   * aside sends it to the trash first — the same road the two named swap
+   * roads take (another kept version takes its place, the cap of 100). It
+   * goes as ciphertext, for its 30 days, marked "kept-aside", when it passes
+   * the door; one that is refused never goes to the trash (line 257): it is
+   * not kept any more, and the note keeps its mark: a version kept aside was
+   * refused and is gone.
+   */
+  async function clearAside(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[]): Promise<void> {
     if (record.aside === null) return;
+    await asideMakesRoom(check, vaultId, record, trash);
     record.aside = null;
-    addMark(record, "aside-refused-gone");
   }
 
   /** Take the remote version as the base and the server state, with B3's count and digest. */
-  function takeRemote(record: StoredItem, remote: ItemDto, digest: string, count: number): void {
+  async function takeRemote(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, trash: TrashEntry[]): Promise<void> {
     record.base = { blob: copyBytes(remote.blob ?? new Uint8Array()), dekWrapped: remote.dek_wrapped ?? "" };
     record.server = remoteMeta(remote);
-    dropAside(record);
+    await clearAside(check, vaultId, record, trash);
     if (record.highestCount === null || count > record.highestCount) {
       record.highestCount = count;
       record.highestCountDigest = digest;
@@ -741,7 +767,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * When no copy can be named, the pending stays with neverPush and the mark
    * not-synced, and `take` still runs.
    */
-  async function makeConflictCopy(check: Check, vaultId: string, record: StoredItem, pendingText: string, take: () => void): Promise<{ copyId: string | null; copyRecord: StoredItem | null }> {
+  async function makeConflictCopy(check: Check, vaultId: string, record: StoredItem, pendingText: string, take: () => void | Promise<void>): Promise<{ copyId: string | null; copyRecord: StoredItem | null }> {
     const livePaths = await pathsOf(vaultId);
     check();
     const copy = makeConflictCopyText(pendingText, record.id, now(), livePaths);
@@ -749,11 +775,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // The copy cannot be named; the text is not lost either.
       if (record.pending !== null) record.pending = { ...record.pending, neverPush: true };
       addMark(record, "not-synced");
-      take();
+      await take();
       return { copyId: null, copyRecord: null };
     }
     record.pending = null;
-    take();
+    await take();
     const copyRecord = await sealConflictCopyRecord(check, vaultId, record.id, copy);
     return { copyId: copyRecord.id, copyRecord };
   }
@@ -766,7 +792,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    */
   async function sealConflictCopyRecord(check: Check, vaultId: string, noteId: string, copy: { text: string; path: string }): Promise<StoredItem> {
     const copyId = newId();
-    const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
+    const sealed = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
     const copyRecord = freshRecord(vaultId, copyId);
     copyRecord.pending = {
@@ -792,10 +818,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     decision.records.push(record);
     decision.changed = true;
 
-    // U2: a pending that does not open goes to the trash; A3 or A4 decides.
-    const damaged = await unreadablePendingToTrash(check, vaultId, record);
+    // U2 (ruling of 22 Dec): a pending that does not open stays on the
+    // device, so A1 to A4 are not carried out for it: the tombstone is not
+    // recorded, and the change waits (it is asked for again in the next run).
     check();
-    if (damaged !== null) decision.trash.push(damaged);
+    if (await unreadablePendingStays(check, record)) return decision;
 
     if (record.pending !== null) {
       // A2: the edit is never dropped.
@@ -837,7 +864,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) decision.removedTrash.push(record.pendingDelete.trashEntryId);
       record.pendingDelete = null;
       record.server = meta;
-      dropAside(record); // A2: r7a-1, the version kept aside is not kept any more
+      await clearAside(check, vaultId, record, decision.trash); // A2: r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
       return decision;
     }
     if (record.pendingDelete !== null) {
@@ -858,20 +885,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       record.pendingDelete = null;
       record.server = meta;
-      dropAside(record); // A3: r7a-1, the version kept aside is not kept any more
+      await clearAside(check, vaultId, record, decision.trash); // A3: r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
       return decision;
     }
     if (record.base === null || record.server === null || record.server.deleted) {
       // A1: record the tombstone, nothing else.
       record.server = meta;
-      dropAside(record); // A1: r7a-1, the version kept aside is not kept any more
+      await clearAside(check, vaultId, record, decision.trash); // A1: r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
       return decision;
     }
     // A4: the base goes to the trash; the counts stay.
     decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
     check();
     record.base = null;
-    dropAside(record); // A4: r7a-1, the version kept aside is not kept any more
+    await clearAside(check, vaultId, record, decision.trash); // A4: r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
     record.server = meta;
     return decision;
   }
@@ -932,12 +959,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       decision.changed = true;
       return decision;
     }
-    // F2: an unreadable pending of this device goes to the trash first, so its
-    // bytes can never reach the server through the answer or a later push. C0,
-    // C1 and C2 then decide as if the record had no pending: the answer comes
-    // from the base, and a record with no base follows C2.
-    const damaged = await unreadablePendingToTrash(check, vaultId, record);
-    if (damaged !== null) decision.trash.push(damaged);
+    // U2 (ruling of 22 Dec): an unreadable pending of this device stays on
+    // the device, so its bytes can never reach the server through the answer
+    // or a later push. C0, C1 and C2 are not carried out for this id; the
+    // change from the server waits (it is asked for again in the next run).
+    if (await unreadablePendingStays(check, record)) {
+      decision.records.push(record);
+      decision.changed = true;
+      decision.unreadableStop = true;
+      return decision;
+    }
     if (record.server !== null && record.server.deleted) {
       // C0: the version is ignored; the trash copy stays in the trash.
       addMark(record, "refused-version");
@@ -1043,7 +1074,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function keepOwn(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, remoteText: string, report: Report): Promise<Decision> {
     const decision = await refuseRemote(check, vaultId, record, remote, digest);
     check();
-    if (decision.records[0] === undefined) return decision;
+    // U2 (ruling of 22 Dec): refuseRemote stopped for an unreadable pending;
+    // the device cannot answer from what it holds, so no copy is made.
+    if (decision.unreadableStop || decision.records[0] === undefined) return decision;
     // r7 line 245: at most one conflict copy of the other versions of one id
     // in a run, and at most ten in all. Beyond a bound no copy is made or
     // pushed: the other version is kept aside, marked — a version kept aside
@@ -1085,7 +1118,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     const copyId = newId();
-    const sealedCopy = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
+    const sealedCopy = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
     check();
     const copyRecord = freshRecord(vaultId, copyId);
     copyRecord.pending = {
@@ -1133,13 +1166,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       addMark(record, "back-after-delete");
     }
     if (record.highestCountDigest !== null) rememberAnswered(record, record.highestCountDigest);
-    // U7: a pending that does not open goes to the trash before the rule runs.
-    const damaged = await unreadablePendingToTrash(check, vaultId, record);
+    // U7 (ruling of 22 Dec): a pending that does not open stays on the
+    // device; the rule is not carried out for this id, and the change waits.
     check();
-    if (damaged !== null) {
-      decision.trash.push(damaged);
-      pendingText = null;
-    }
+    if (await unreadablePendingStays(check, record)) return decision;
     const remoteBlob = remote.blob ?? new Uint8Array();
     const remoteDek = remote.dek_wrapped ?? "";
     let baseWasHeld = false;
@@ -1155,10 +1185,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       baseInTrash = trashed.where !== "unreadable";
       record.base = null;
     }
-    const take = () => {
+    const take = async () => {
       record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
       record.server = remoteMeta(remote);
-      dropAside(record); // r7a-1: the version kept aside is not kept any more
+      await clearAside(check, vaultId, record, decision.trash); // r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
       record.highestCount = count;
       record.highestCountDigest = digest;
     };
@@ -1166,7 +1196,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (sameTextWithoutCount(pendingText, remoteText)) {
         // r7 line 244: the same text is one note again. The version from the
         // server is the note, the pending goes: no copy, nothing to push.
-        take();
+        await take();
         record.pending = null;
         record.updatedAt = now();
         return decision;
@@ -1184,7 +1214,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (made.copyId !== null) report.conflictCopies += 1;
       return decision;
     }
-    take();
+    await take();
     return decision;
   }
 
@@ -1330,7 +1360,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               neverPush: record.pending.neverPush,
             };
             rememberAnswered(record, digest);
-            takeRemote(record, remote, digest, count);
+            await takeRemote(check, vaultId, record, remote, digest, count, decision.trash);
             decision.records.push(record);
             decision.changed = true;
             return decision;
@@ -1354,10 +1384,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       addMark(record, "not-deleted-changed");
     }
 
-    // U2: a pending of this device that does not open goes to the trash; the version is taken as if there were no pending.
-    const damagedPending = await unreadablePendingToTrash(check, vaultId, record);
+    // U2 (ruling of 22 Dec): a pending of this device that does not open
+    // stays on the device; the version is not taken, and the change waits.
     check();
-    if (damagedPending !== null) decision.trash.push(damagedPending);
+    if (await unreadablePendingStays(check, record)) return decision;
 
     if (record.pending !== null) {
       // B4 (contract r7, section 9: version 1 merges nothing). The device
@@ -1370,7 +1400,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // push went through and the answer was lost, or another device made the
         // same change). The device takes it as the note: base and server state
         // from the server's version, pending null. Not counted as a merge.
-        takeRemote(record, remote, digest, count);
+        await takeRemote(check, vaultId, record, remote, digest, count, decision.trash);
         record.pending = null;
         return decision;
       }
@@ -1406,7 +1436,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           }
           record.base = null;
         }
-        const made = await makeConflictCopy(check, vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
+        const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => takeRemote(check, vaultId, record, remote, digest, count, decision.trash));
         check();
         if (made.copyRecord !== null) decision.records.push(made.copyRecord);
         decision.copyId = made.copyId;
@@ -1439,7 +1469,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // so it is a replay when it comes back at another revision ("A
         // replay", line 236).
         rememberAnswered(record, digest);
-        takeRemote(record, remote, digest, count);
+        await takeRemote(check, vaultId, record, remote, digest, count, decision.trash);
         return decision;
       }
       // r7 rule 3: different texts. The version already on the server keeps the
@@ -1454,7 +1484,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       if (trashed.entry !== null) decision.trash.push(trashed.entry);
       if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
-      const made = await makeConflictCopy(check, vaultId, record, pendingText, () => takeRemote(record, remote, digest, count));
+      const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => takeRemote(check, vaultId, record, remote, digest, count, decision.trash));
       check();
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
       decision.copyId = made.copyId;
@@ -1495,7 +1525,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
       }
     }
-    takeRemote(record, remote, digest, count);
+    await takeRemote(check, vaultId, record, remote, digest, count, decision.trash);
     if (cameBackAfterDelete) addMark(record, "back-after-delete");
     return decision;
   }
@@ -1592,40 +1622,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   ): Promise<{ copyIds: string[] }> {
     const pending = record.pending;
     if (pending === null) throw new Stop("internal");
-    // U4: a pending that does not open goes to the trash; the id takes the current as the create-409 rule says.
+    // U4 (ruling of 22 Dec): a pending that does not open stays on the
+    // device — nothing goes to the trash, the id does not take the current,
+    // and the item is not pushed. The mark `unreadable` is committed so it
+    // reaches the note.
     try {
       await openContainer(crypto.open, pending.blob, pending.dekWrapped);
       check();
     } catch (error) {
       if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      const entry: TrashEntry = {
-        entryId: newId(),
-        vaultId,
-        itemId: record.id,
-        blob: copyBytes(pending.blob),
-        dekWrapped: pending.dekWrapped,
-        count: pending.count,
-        deletedAt: now(),
-        tombstoneRevision: null,
-      };
-      record.pending = null;
       addMark(record, "unreadable");
-      if (current === null) {
-        await store.commit({ vaultId, removedItems: [record.id], trash: [entry] });
-        check();
-      } else {
-        const currentLive = !current.item.deleted && current.item.blob !== null && current.item.dek_wrapped !== null;
-        if (currentLive) {
-          const currentCount = await countOfContainer(check, current.item.blob as Uint8Array, current.item.dek_wrapped as string);
-          check();
-          takeRemote(record, current.item, await sha256hex(check, current.item.blob as Uint8Array), currentCount);
-          check();
-        } else if (current !== null) {
-          record.server = remoteMeta(current.item);
-        }
-        await store.commit({ vaultId, items: [record], trash: [entry] });
-        check();
-      }
+      record.updatedAt = now();
+      await store.commit({ vaultId, items: [record] });
+      check();
       return { copyIds: [] };
     }
     if (pending.copyOf !== null) {
@@ -1673,7 +1682,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const digest = current !== null && current.item.blob !== null ? await sha256hex(check, current.item.blob) : "";
     check();
     let removed = false;
-    const take = () => {
+    const asideTrash: TrashEntry[] = [];
+    const take = async () => {
       if (current === null) {
         removed = true; // the record's text lives on in the copy
         return;
@@ -1682,7 +1692,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.server = remoteMeta(current.item);
         return;
       }
-      if (currentLive) takeRemote(record, current.item, digest, currentCount);
+      if (currentLive) await takeRemote(check, vaultId, record, current.item, digest, currentCount, asideTrash);
       else record.server = remoteMeta(current.item);
     };
     const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
@@ -1697,6 +1707,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // No copy could be named: the pending stays (neverPush), so the record stays.
       change.items = [record];
     }
+    if (asideTrash.length > 0) change.trash = asideTrash;
     await store.commit(change);
     check();
     return { copyIds: made.copyId !== null ? [made.copyId] : [] };
@@ -1717,28 +1728,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (pending === null || pending.neverPush) return copyIds;
       if (ctx.noMoreCreates && pending.pushAtRevision === 0) return copyIds;
       // F2: the one place that keeps an unreadable container of this device
-      // from reaching the server. A pending that does not open follows U2: its
-      // bytes go to the trash with its count, the mark `unreadable` is set, the
-      // record stays with no version, and the item is not pushed.
+      // from reaching the server. A pending that does not open follows U2
+      // (ruling of 22 Dec): it stays on the device as a version that is not
+      // pushed, the mark `unreadable` is set, nothing goes to the trash, and
+      // the item is not pushed.
       try {
         await openContainer(crypto.open, pending.blob, pending.dekWrapped);
         check();
       } catch (error) {
         if (error instanceof Stop || error instanceof AccountMoved) throw error;
-        const entry: TrashEntry = {
-          entryId: newId(),
-          vaultId,
-          itemId: record.id,
-          blob: copyBytes(pending.blob),
-          dekWrapped: pending.dekWrapped,
-          count: pending.count,
-          deletedAt: now(),
-          tombstoneRevision: null,
-        };
-        record.pending = null;
         addMark(record, "unreadable");
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record], trash: [entry] });
+        await store.commit({ vaultId, items: [record] });
         check();
         return copyIds;
       }
@@ -2109,7 +2110,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   async function sealVaultName(name: string, check: Check): Promise<{ body: { name: string | null; name_dek_wrapped: string | null }; stored: { blob: Uint8Array; dekWrapped: string } | null }> {
     if (!isValidVaultName(name)) throw new Stop("invalid-name");
-    const sealed = await crypto.seal(utf8Encode(name), { v: 1, name: "vault", mime: "text/plain", kind: "text" });
+    const sealed = await sealContainer(crypto.seal, utf8Encode(name), { v: 1, name: "vault", mime: "text/plain", kind: "text" });
     check();
     if (sealed.blob.byteLength > 4096) throw new Stop("too-large");
     return {
@@ -2631,7 +2632,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const copy = makeConflictCopyText(setSaveCountLine(text, 1) ?? text, entry.itemId, now(), livePaths);
       if (copy === null) throw new Stop("invalid-text");
       const copyId = newId();
-      const sealed = await crypto.seal(utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
+      const sealed = await sealContainer(crypto.seal, utf8Encode(copy.text), { v: 1, id: copyId, name: copy.path, mime: "text/markdown", kind: "text" });
       check();
       const copyRecord = freshRecord(vaultId, copyId);
       copyRecord.pending = {
