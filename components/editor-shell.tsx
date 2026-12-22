@@ -315,6 +315,12 @@ export function EditorShell() {
           );
         }
         if (meta.encrypted) {
+          // No provider is mounted (the page is framed without the app shell,
+          // or the session changed between the page and the API call): there
+          // is no account to ask and no key session to read, so the open is
+          // not attempted. The locked state is the answer, with its sign-in
+          // link.
+          if (!accountKey) return { status: "locked-encrypted" };
           return loadEncryptedPage(path, meta, editSlug);
         }
         if (!stillSameAccount(() => assertAccountKeyGuard(loadGuard))) return null;
@@ -361,7 +367,7 @@ export function EditorShell() {
     } else {
       setInitialContent("");
     }
-  }, [mounted, authLoading, initialContent, hasDraft, restoreDraft, editSlug, loadRun, loadEncryptedPage]);
+  }, [mounted, authLoading, initialContent, hasDraft, restoreDraft, editSlug, loadRun, loadEncryptedPage, accountKey]);
 
   // The encrypted gate stands while the tab is locked. Unlocked — through the
   // gate's own dialog — the load runs again in place (handled where the dialog
@@ -520,13 +526,16 @@ export function EditorShell() {
   // in play and the tab is not unlocked; the text stays in memory only.
   const lockedHidden = shouldHideWhileLocked(pageIsEncrypted) && keyStatus !== "unlocked";
 
-  const unlockDialog = (
+  // The dialog reads the account-key context, and a signed-out visitor has no
+  // provider above it: the locked state's sign-in link is their way in, and
+  // the dialog never mounts.
+  const unlockDialog = accountKey ? (
     <UnlockDialog
       open={lockDialogOpen}
       onOpenChange={handleUnlockDialogClose}
       onRecover={() => setLockDialogOpen(false)}
     />
-  );
+  ) : null;
 
   if (!mounted || gate.status === "loading") {
     return <EditorSkeleton label={mounted ? "Loading document" : "Loading editor"} />;
@@ -542,11 +551,20 @@ export function EditorShell() {
         <EditorBlocked
           icon={Lock}
           title="This page is encrypted."
-          message="Unlock your account key to edit it."
+          message={accountKey ? "Unlock your account key to edit it." : "Sign in to edit it."}
           action={
-            <Button type="button" size="sm" onClick={() => setLockDialogOpen(true)}>
-              Unlock
-            </Button>
+            accountKey ? (
+              <Button type="button" size="sm" onClick={() => setLockDialogOpen(true)}>
+                Unlock
+              </Button>
+            ) : (
+              <a
+                href={`/auth/login?next=${encodeURIComponent(editSlug ? `/editor?slug=${editSlug}` : "/editor")}`}
+                className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/88"
+              >
+                Sign in
+              </a>
+            )
           }
         />
         {unlockDialog}

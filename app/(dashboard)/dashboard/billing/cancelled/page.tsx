@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { TitleRow } from "@/components/analytics/title-row";
 import { buttonVariants } from "@/components/ui/button";
 import { getSessionUser } from "@/lib/firebase/server";
+import { loginRedirectHref, requestPathOf } from "@/lib/login-redirect";
 import { BILLING_HREF } from "@/lib/billing";
 import { getAccountUsage } from "@/lib/dashboard-data";
 import { showBilling } from "@/lib/feature-flags";
@@ -20,7 +21,7 @@ export default async function BillingCancelledPage() {
 
   const cookieStore = await cookies();
   const user = await getSessionUser(cookieStore);
-  if (!user) redirect("/auth/login");
+  if (!user) redirect(loginRedirectHref(requestPathOf(await headers())));
 
   const account = await getAccountUsage();
 
