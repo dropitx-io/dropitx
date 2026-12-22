@@ -1,9 +1,10 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { BillingPanel, SubscriptionStatus } from "@/components/billing/billing-block";
 import { UpgradeButtons } from "@/components/billing/upgrade-buttons";
 import { TitleRow } from "@/components/analytics/title-row";
 import { getSessionUser } from "@/lib/firebase/server";
+import { loginRedirectHref, requestPathOf } from "@/lib/login-redirect";
 import { getBillingPlans } from "@/lib/billing-api";
 import {
   BILLING_NOT_OPEN,
@@ -42,7 +43,7 @@ export default async function BillingPage() {
 
   const cookieStore = await cookies();
   const user = await getSessionUser(cookieStore);
-  if (!user) redirect("/auth/login");
+  if (!user) redirect(loginRedirectHref(requestPathOf(await headers())));
 
   // Each call stands alone: one failing leaves the page rendering, without the part it feeds.
   const [account, plans] = await Promise.all([getAccountUsage(), getBillingPlans()]);

@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { REQUEST_PATH_HEADER } from "@/lib/login-redirect";
 
 const securityHeaders: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -40,7 +41,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  const response = NextResponse.next();
+  // Hand the exact request path to server components, so a session redirect
+  // can keep it in ?next= when the cookie turns out stale or forged.
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(REQUEST_PATH_HEADER, pathname + search);
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
   for (const [key, value] of Object.entries(securityHeaders)) {
     response.headers.set(key, value);
   }

@@ -1,6 +1,7 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSessionUser } from "@/lib/firebase/server";
+import { loginRedirectHref, requestPathOf } from "@/lib/login-redirect";
 import { AccountSetupState } from "@/components/account-setup-state";
 import { AccountKeyProvider } from "@/components/account-key-provider";
 import { DashboardShell } from "@/components/dashboard-shell";
@@ -14,7 +15,7 @@ export default async function DashboardLayout({
   const cookieStore = await cookies();
   const session = await getSessionUser(cookieStore);
 
-  if (!session) redirect("/auth/login");
+  if (!session) redirect(loginRedirectHref(requestPathOf(await headers())));
 
   const { needsSetup, ...shell } = await loadShellProps(session);
 
