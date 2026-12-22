@@ -14,7 +14,6 @@ export * from "./tags.ts";
 export * from "./links.ts";
 export * from "./savecount.ts";
 export * from "./container.ts";
-export * from "./merge.ts";
 export * from "./uuid.ts";
 export * from "./note-text.ts";
 export * from "./transport.ts";
