@@ -1102,6 +1102,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     // C2: kept aside.
+    // Section 9: a container over the size limit of section 3 is never kept
+    // aside (the low of 22 Dec): the version gets nothing. When the device
+    // never held the id, no record is written at all. (Base, pending and
+    // waiting delete are all null on this road.)
+    if (remoteBlob.byteLength > MAX_CONTAINER_BYTES) {
+      const heldSomething = record.server !== null || record.aside !== null
+        || record.marks.length > 0 || record.answered.length > 0;
+      if (heldSomething) {
+        addMark(record, "refused-version");
+        moveServerMeta(record, remote);
+        decision.records.push(record);
+        decision.changed = true;
+      }
+      return decision;
+    }
     // r7a-1 (line 251): when another version of the same id takes its place,
     // the version kept aside before makes room for it, exactly as keepOwn
     // does: to the trash with the label kept-aside when it passes the door,
@@ -1335,7 +1350,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
 
-    // B1: the checks, in order.
+    // B1: the checks, in order. The size limit of section 3 comes first: a
+    // container over it is refused wherever it would be stored — never taken
+    // as the note, never kept aside (the low of 22 Dec).
+    if (remoteBlob.byteLength > MAX_CONTAINER_BYTES) {
+      return refuseRemote(check, vaultId, record, remote, digest);
+    }
     let opened: Awaited<ReturnType<VaultCrypto["open"]>>;
     try {
       opened = await openContainer(crypto.open, remoteBlob, remoteDek);
@@ -1710,9 +1730,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // forgotten. The item is asked for again (API `GET`) in this run and in
       // every run until the change is carried out, for at most 100 items in
       // one run, the one that has waited longest on this device first — the
-      // list's order stands in for the wait here.
+      // list's order stands in for the wait here. The ids beyond the 100
+      // served stay in the list for the next run: they are never dropped
+      // (the cursor is already past them, so the pull would not bring them
+      // back).
       if (reAsk.length > 0) {
-        const stillWaiting: string[] = [];
+        const stillWaiting: string[] = reAsk.slice(100);
         for (const id of reAsk.slice(0, 100)) {
           const fetched = await transport.getItem(vaultId, id);
           check();
@@ -2091,7 +2114,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.base = null;
       } else {
         if (record.base !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.base.blob.byteLength))) throw new Stop("trash-full");
-        trash = await trashBase(null);
+        trash.push(...(await trashBase(null))); // push, not assign: the entries the kept-aside clearing made stay in the commit
         check();
         record.base = null;
       }
