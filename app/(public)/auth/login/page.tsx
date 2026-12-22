@@ -6,6 +6,7 @@ import { useAuth } from "@/components/auth-provider";
 import { notice } from "@/app/(content)/_ui/public-styles";
 import { AuthShell, authTitle } from "../_ui/auth-shell";
 import { CredentialsForm } from "../_ui/credentials-form";
+import { safeNextPath } from "@/lib/login-redirect";
 
 type Mode = "signin" | "signup";
 
@@ -14,26 +15,12 @@ const COPY: Record<Mode, { title: string; lead: string }> = {
   signup: { title: "Create your DropItX account", lead: "Share your first page in under a minute. Free covers 10 active links." },
 };
 
-/** Same-origin paths sign-in may return to: a share, an invite, the editor, or a dashboard page. */
-function isValidRedirect(path: string | null): boolean {
-  if (!path) return false;
-  const allowed =
-    path.startsWith("/s/") ||
-    path.startsWith("/invite/") ||
-    path === "/editor" ||
-    path.startsWith("/editor?") ||
-    path === "/dashboard" ||
-    path.startsWith("/dashboard/") ||
-    path.startsWith("/dashboard?");
-  return allowed && !path.includes("//") && !path.includes("\\");
-}
-
 const messageOf = (err: unknown, fallback: string) => (err instanceof Error && err.message ? err.message : fallback);
 
 function LoginContent() {
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next");
-  const targetPath = isValidRedirect(nextPath) && nextPath ? nextPath : "/dashboard";
+  const targetPath = safeNextPath(nextPath);
   const errorParam = searchParams.get("error");
 
   const [mode, setMode] = useState<Mode>(searchParams.get("mode") === "signup" ? "signup" : "signin");
