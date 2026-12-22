@@ -71,6 +71,8 @@ jobs:
             NEXT_PUBLIC_FIREBASE_APP_ID=${{ vars.NEXT_PUBLIC_FIREBASE_APP_ID }}
             NEXT_PUBLIC_APP_URL=${{ vars.NEXT_PUBLIC_APP_URL }}
             NEXT_PUBLIC_APP_HOST=${{ vars.NEXT_PUBLIC_APP_HOST }}
+            NEXT_PUBLIC_SHOW_BILLING=${{ vars.NEXT_PUBLIC_SHOW_BILLING }}
+            NEXT_PUBLIC_SHOW_PRICING=${{ vars.NEXT_PUBLIC_SHOW_PRICING }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
