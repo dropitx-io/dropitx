@@ -1,9 +1,10 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { ProConfirmed } from "@/components/billing/pro-confirmed";
 import { WelcomePoll } from "@/components/billing/welcome-poll";
 import { TitleRow } from "@/components/analytics/title-row";
 import { getSessionUser } from "@/lib/firebase/server";
+import { loginRedirectHref, requestPathOf } from "@/lib/login-redirect";
 import { getAccountUsage } from "@/lib/dashboard-data";
 import { showBilling } from "@/lib/feature-flags";
 
@@ -19,7 +20,7 @@ export default async function BillingWelcomePage() {
 
   const cookieStore = await cookies();
   const user = await getSessionUser(cookieStore);
-  if (!user) redirect("/auth/login");
+  if (!user) redirect(loginRedirectHref(requestPathOf(await headers())));
 
   const account = await getAccountUsage();
 

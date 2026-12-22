@@ -11,14 +11,14 @@
 import { foldCase } from "./fold.ts";
 import { scanBody } from "./text-scan.ts";
 import type { BodyScan } from "./text-scan.ts";
-import { isNfc, isTagChar, isWhitespaceChar } from "./unicode.ts";
+import { hasForbiddenPathChar, isNfc, isTagChar, isWhitespaceChar } from "./unicode.ts";
 import type { FrontMatterValue } from "./frontmatter.ts";
 
 export type TagValidity = { valid: true } | { valid: false; code: string };
 
 const MAX_TAG_CODE_POINTS = 100;
 
-/** A valid tag: 1 to 100 code points, NFC, the tag charset only, one non-digit, no empty part. */
+/** A valid tag: 1 to 100 code points, NFC, the tag charset only, one non-digit, no empty part, and no character that rule 3 of section 5 forbids. */
 export function isValidTag(tag: string): TagValidity {
   const length = [...tag].length;
   if (length === 0) return { valid: false, code: "empty" };
@@ -27,6 +27,7 @@ export function isValidTag(tag: string): TagValidity {
   for (const ch of tag) {
     if (!isTagChar(ch)) return { valid: false, code: "charset" };
   }
+  if (hasForbiddenPathChar(tag)) return { valid: false, code: "forbidden" };
   if (!/[^\p{Nd}]/u.test(tag)) return { valid: false, code: "all-digits" };
   if (tag.startsWith("/") || tag.endsWith("/") || tag.includes("//")) {
     return { valid: false, code: "slash" };
