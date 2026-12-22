@@ -30,8 +30,9 @@ export function trimWhitespace(text: string): string {
 /**
  * Rule 3 of section 5: the categories Cc, Cf, Cs, Zl, Zp; noncharacters
  * (U+FDD0..U+FDEF and U+FFFE/U+FFFF of every plane); variation selectors
- * (U+FE00..U+FE0F, U+E0100..U+E01EF); U+034F; U+180B..U+180D; and the Hangul
- * fillers U+115F, U+1160, U+3164, U+FFA0.
+ * (U+FE00..U+FE0F, U+E0100..U+E01EF); U+034F; U+180B..U+180F; the Hangul
+ * fillers U+115F, U+1160, U+3164, U+FFA0; U+17B4 and U+17B5; U+2800; and
+ * everything in U+FFF0..U+FFFB.
  */
 const CC_CF_CS_ZL_ZP = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 
@@ -43,8 +44,11 @@ export function isForbiddenPathChar(ch: string): boolean {
   if (cp >= 0xfe00 && cp <= 0xfe0f) return true; // variation selectors
   if (cp >= 0xe0100 && cp <= 0xe01ef) return true; // variation selectors supplement
   if (cp === 0x34f) return true; // combining grapheme joiner
-  if (cp >= 0x180b && cp <= 0x180d) return true; // Mongolian free variation selectors
+  if (cp >= 0x180b && cp <= 0x180f) return true; // Mongolian free variation selectors, FVS1 to FVS4
   if (cp === 0x115f || cp === 0x1160 || cp === 0x3164 || cp === 0xffa0) return true; // Hangul fillers
+  if (cp === 0x17b4 || cp === 0x17b5) return true; // Khmer vowel inherent AQ and AA
+  if (cp === 0x2800) return true; // braille pattern blank
+  if (cp >= 0xfff0 && cp <= 0xfffb) return true; // unassigned and interlinear annotation
   return false;
 }
 

@@ -27,9 +27,10 @@ export type NoteProblem =
   | "save-count-invalid"
   | "title-invalid"
   | "tag-invalid"
+  | "property-key-too-long"
   | "internal-error";
 
-/** The problems that make a client mark a note (section 8, rows 1 to 7). */
+/** The problems that make a client mark a note (section 8). */
 const MARKING: ReadonlySet<NoteProblem> = new Set([
   "no-front-matter",
   "front-matter-unreadable",
@@ -38,6 +39,7 @@ const MARKING: ReadonlySet<NoteProblem> = new Set([
   "duplicate-path",
   "meta-path-mismatch",
   "save-count-invalid",
+  "property-key-too-long",
   "internal-error",
 ]);
 
@@ -178,7 +180,23 @@ function readNoteChecked(bytes: Uint8Array, id: string, options: NoteReadOptions
   const tagsValue = modelValue(model, "tags");
   if (tagsValue !== undefined && tagsAreDropped(tagsValue)) problems.push("tag-invalid");
 
+  if (propertyKeyTooLong(model)) problems.push("property-key-too-long");
+
   return finish(split.body, model, shownPath, problems, null, title, saveCount);
+}
+
+/** Section 6: a user property key is at most 200 code points. */
+const MAX_PROPERTY_KEY_CODE_POINTS = 200;
+
+/** The keys the format itself writes (section 4); the cap does not apply to them. */
+const RESERVED_FRONT_MATTER_KEYS = new Set(["path", "title", "tags"]);
+
+function propertyKeyTooLong(model: FrontMatterModel): boolean {
+  for (const entry of model.entries) {
+    if (RESERVED_FRONT_MATTER_KEYS.has(entry.key) || entry.key.startsWith("dx-")) continue;
+    if ([...entry.key].length > MAX_PROPERTY_KEY_CODE_POINTS) return true;
+  }
+  return false;
 }
 
 function tagsAreDropped(value: FrontMatterValue): boolean {
