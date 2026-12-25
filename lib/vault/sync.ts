@@ -3258,6 +3258,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // record with a waiting delete still holds its base.
       const waiting = existing?.pendingDelete ?? null;
       if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
+        // When the user had an edit that was not pushed, it is given back from
+        // its entry in this same commit, whichever of the two entries the user
+        // picked: the note is as it was before the delete, the edit included.
+        // That entry is the only copy of the edit, so it goes only when the
+        // bytes read here open. When they do not, nothing changes: the delete
+        // still waits, both copies stay, and the next read can work.
+        const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
+        if (edit !== undefined && (await saveCountOf(check, existing.id, edit)) === null) throw new Stop("unreadable");
         // Its trash copies go below. When the one of the last synced version is
         // the only one that opens, the note takes it back first. When that one
         // cannot be read now, it stays in the trash and the note is marked: the
@@ -3272,10 +3280,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (!opens) addMark(existing, "unreadable");
         const ofBase = waiting.ofPending === true ? waiting.baseEntryId : waiting.trashEntryId;
-        // When the user had an edit that was not pushed, it is given back from
-        // its entry in this same commit, whichever of the two entries the user
-        // picked: the note is as it was before the delete, the edit included.
-        const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
         const record: StoredItem = edit !== undefined
           ? {
               ...existing,
