@@ -886,6 +886,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * The last synced version of a note, when the container the note holds does
+   * not open any more and a trash copy of that same container does: the note
+   * holds the good one again. A copy is of the same container when the waiting
+   * delete made it of the last synced version, or when it has the same data
+   * key or the same bytes (every container is sealed with a data key of its
+   * own). Changes only the record it is given; true when the last synced
+   * version opens, or when the note holds none.
+   */
+  async function baseOpens(check: Check, vaultId: string, record: StoredItem): Promise<boolean> {
+    const base = record.base;
+    if (base === null || (await saveCountOf(check, record.id, base)) !== null) return true;
+    const waiting = record.pendingDelete;
+    const ofDelete = waiting?.ofPending === true ? waiting.baseEntryId : waiting?.trashEntryId;
+    const digest = await sha256hex(check, base.blob);
+    const entries = await store.listTrash(vaultId);
+    check();
+    for (const one of entries) {
+      if (one.itemId !== record.id) continue;
+      if (one.entryId !== ofDelete && one.dekWrapped !== base.dekWrapped && one.digest !== digest) continue;
+      if ((await saveCountOf(check, record.id, one)) === null) continue;
+      record.base = { blob: one.blob, dekWrapped: one.dekWrapped };
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * The trash copy of the last synced version, for a delete. Null when a copy
    * of that container is in the trash already. Section 9: a container that
    * does not open never goes there, so a delete that needs it is not carried
@@ -956,6 +983,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const waiting = record.pendingDelete;
     if (waiting === null) return "dropped";
     const entries = await waitingDeleteEntries(check, vaultId, waiting);
+    if (!(await baseOpens(check, vaultId, record))) return "unreadable";
     record.pendingDelete = null;
     addMark(record, "not-deleted-changed");
     const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
@@ -965,11 +993,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (record.base === null) return "dropped";
     const copy = entries.find((one) => one !== edit);
-    if ((await saveCountOf(check, record.id, record.base)) === null) {
-      if (copy === undefined || (await saveCountOf(check, record.id, copy)) === null) return "unreadable";
-      record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
-      return "dropped";
-    }
     if (copy !== undefined && (await saveCountOf(check, record.id, copy)) !== null) return "dropped";
     const made = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
     if (made === "trash-full" || made === "unreadable") return made;
@@ -3013,6 +3036,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const existing = await store.getItem(vaultId, id);
       check();
       if (existing === null) throw new Stop("not-found");
+      // The save drops a waiting delete and removes the trash copy it made. When
+      // that copy is the only one that opens, the note takes it back first.
+      if (existing.pendingDelete !== null) await baseOpens(check, vaultId, existing);
       const prepared = await prepareSave(vaultId, text, existing, id, check);
       check();
       if (!prepared.ok) throw new Stop(prepared.code);
@@ -3178,6 +3204,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // record with a waiting delete still holds its base.
       const waiting = existing?.pendingDelete ?? null;
       if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
+        // Its trash copies go below. When the one of the last synced version is
+        // the only one that opens, the note takes it back first.
+        await baseOpens(check, vaultId, existing);
         // When the user had an edit that was not pushed, it is given back from
         // its entry in this same commit, whichever of the two entries the user
         // picked: the note is as it was before the delete, the edit included.
