@@ -142,6 +142,8 @@ const MAX_PUSH_ATTEMPTS = 3;
 const MAX_COPIES_TOTAL = 10;
 /** r7 line 245: at most 100 versions aside in one vault. */
 const MAX_ASIDES = 100;
+/** Contract section 9, "Deletes": the items one run asks for again because the trash could not take a copy. */
+const MAX_REASK_PER_RUN = 100;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -247,6 +249,11 @@ interface Decision {
 
 function emptyDecision(): Decision {
   return { records: [], removedIds: [], trash: [], removedTrash: [], changed: false, copyId: null, refused: 0 };
+}
+
+/** Section 9, "Deletes": the change was not carried out, so the client asks for the item again. */
+function changeWaits(decision: Decision): boolean {
+  return decision.trashFullStop === true || decision.unreadableStop === true;
 }
 
 function blankReport(): Report {
@@ -363,6 +370,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     };
   }
 
+  /** The record as it is now, to give back when a road stops. The bytes are shared: no road changes them in place. */
+  function snapshotOf(record: StoredItem): StoredItem {
+    return { ...record, marks: [...record.marks], answered: [...record.answered] };
+  }
+
+  /** Section 9: "The device keeps what it holds and marks the note": the trash is full, or unreadable. */
+  function giveBack(record: StoredItem, before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): void {
+    for (const key of Object.keys(record)) delete (record as unknown as Record<string, unknown>)[key];
+    Object.assign(record, snapshotOf(before));
+    addMark(record, mark);
+    record.updatedAt = now();
+  }
+
   /**
    * Section 9, "Deletes": the room a trash copy needs. The bound is at most
    * 1,000 copies and at most 1 GiB in one vault, counted over the store and
@@ -372,9 +392,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function trashHasRoom(check: Check, vaultId: string, madeHere: TrashEntry[], incomingCount: number, incomingBytes: number): Promise<boolean> {
     const stored = await store.listTrash(vaultId);
     check();
-    if (stored.length + madeHere.length + incomingCount > MAX_TRASH_ITEMS) return false;
+    // An entry made here can take the place of a stored one (a waiting delete's, when its tombstone comes).
+    const kept = stored.filter((one) => !madeHere.some((made) => made.entryId === one.entryId));
+    if (kept.length + madeHere.length + incomingCount > MAX_TRASH_ITEMS) return false;
     let bytes = incomingBytes;
-    for (const one of stored) bytes += one.blob.byteLength;
+    for (const one of kept) bytes += one.blob.byteLength;
     for (const one of madeHere) bytes += one.blob.byteLength;
     return bytes <= MAX_TRASH_BYTES;
   }
@@ -383,9 +405,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * Section 9: the stop when the trash cannot take a copy. The rule is not
    * carried out (no copy and no push), the device keeps what it holds, and
    * the note is marked: the trash is full. The decision commits only the
-   * mark, so the revision is not counted and the item is asked for again in
-   * the next run. One mark for three causes: the trash is full, the write
-   * failed, or the container is over the size limit of section 3.
+   * mark: a road can stop after it changed the record, so applyRemote gives
+   * the record back as it was. The revision is not counted and the item is
+   * asked for again in the next run. One mark for three causes: the trash is
+   * full, the write failed, or the container is over the size limit of
+   * section 3.
    */
   function trashFullStop(record: StoredItem, decision: Decision): Decision {
     addMark(record, "trash-full");
@@ -676,13 +700,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return vault;
   }
 
-  async function writeDecision(check: Check, vaultId: string, decision: Decision): Promise<void> {
+  /** The commit of one decision. A swap of the cap of 100 that a full trash stops is a stop of the decision. */
+  async function changeOf(check: Check, vaultId: string, decision: Decision): Promise<{ change: VaultCommit; stoppedId: string | null }> {
     const change: VaultCommit = { vaultId };
     const capped = await capAsides(check, vaultId, decision.records, decision.trash);
+    if (capped.stoppedId !== null) decision.trashFullStop = true;
     if (capped.records.length > 0) change.items = capped.records;
     if (decision.removedIds.length > 0) change.removedItems = decision.removedIds;
     if (capped.trash.length > 0) change.trash = capped.trash;
     if (decision.removedTrash.length > 0) change.removedTrash = decision.removedTrash;
+    return { change, stoppedId: capped.stoppedId };
+  }
+
+  async function writeDecision(check: Check, vaultId: string, decision: Decision): Promise<void> {
+    const { change } = await changeOf(check, vaultId, decision);
     await store.commit(change);
     check();
   }
@@ -698,8 +729,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * "kept-aside", when it passes the door of B1; one that is refused never
    * goes to the trash: it is not kept any more and the note is marked
    * aside-refused-gone.
+   * `stoppedId` is the id whose change was not carried out, because the trash
+   * could not take the one that makes room: that change waits (section 9).
    */
-  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[]): Promise<{ records: StoredItem[]; trash: TrashEntry[] }> {
+  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[]): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null }> {
     const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
     const byId = new Map<string, StoredItem>();
     for (const item of records) byId.set(item.id, item);
@@ -712,40 +745,41 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     for (const item of byId.values()) {
       if (item.aside !== null) holding.push({ id: item.id, keptAt: item.aside.keptAt ?? 0, record: item });
     }
-    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar };
+    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar, stoppedId: null };
     holding.sort((a, b) => (a.keptAt !== b.keptAt ? a.keptAt - b.keptAt : a.id < b.id ? -1 : 1));
     const loser = holding[0];
     // The entries made so far in this commit count for line 257's check too.
     const trash: TrashEntry[] = [...trashSoFar];
     // Section 9: when the trash cannot take the copy of the one that makes
-    // room, the swap is not carried out at all: the one kept aside stays, and
-    // the new version is not kept aside — the newest kept-aside version of
-    // this decision is dropped, and the note is marked: the trash is full.
-    const swapStops = async (): Promise<{ records: StoredItem[]; trash: TrashEntry[] }> => {
+    // room, the swap is not carried out at all: the one kept aside stays, the
+    // new version is not kept aside, and nothing is saved or pushed for it.
+    // The note whose aside is new in this commit is given back as the store
+    // holds it, marked: the trash is full, and none of its copies is written.
+    const swapStops = (): { records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null } => {
+      const storedOf = (id: string): StoredItem | undefined => stored.find((one) => one.id === id);
       let newest: StoredItem | null = null;
       for (const item of records) {
-        if (item.aside !== null && (newest === null || (item.aside.keptAt ?? 0) > (newest.aside?.keptAt ?? 0))) newest = item;
+        if (item.aside === null || (storedOf(item.id)?.aside ?? null) !== null) continue; // it held one before: not the one that is too many
+        if (newest === null || (item.aside.keptAt ?? 0) >= (newest.aside?.keptAt ?? 0)) newest = item;
       }
-      if (newest !== null) {
-        newest.aside = null;
-        addMark(newest, "trash-full");
-        newest.updatedAt = now();
-      }
-      return { records, trash: trashSoFar };
+      if (newest === null) return { records, trash: trashSoFar, stoppedId: null };
+      const id = newest.id;
+      giveBack(newest, storedOf(id) ?? freshRecord(vaultId, id));
+      return { records, trash: trashSoFar.filter((entry) => entry.itemId !== id), stoppedId: id };
     };
     if (loser.record !== null) {
-      if (!(await asideMakesRoom(check, vaultId, loser.record, trash))) return await swapStops();
+      if (!(await asideMakesRoom(check, vaultId, loser.record, trash))) return swapStops();
       check();
       loser.record.aside = null;
-      return { records, trash };
+      return { records, trash, stoppedId: null };
     }
     const storedLoser = stored.find((one) => one.id === loser.id);
-    if (storedLoser === undefined) return { records, trash };
-    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash))) return await swapStops();
+    if (storedLoser === undefined) return { records, trash, stoppedId: null };
+    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash))) return swapStops();
     check();
     storedLoser.aside = null;
     storedLoser.updatedAt = now();
-    return { records: [...records, storedLoser], trash };
+    return { records: [...records, storedLoser], trash, stoppedId: null };
   }
 
   /**
@@ -902,7 +936,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // device, so A1 to A4 are not carried out for it: the tombstone is not
     // recorded, and the change waits (it is asked for again in the next run).
     check();
-    if (await unreadablePendingStays(check, record)) return decision;
+    if (await unreadablePendingStays(check, record)) {
+      decision.unreadableStop = true;
+      return decision;
+    }
 
     if (record.pending !== null) {
       // A2: the edit is never dropped.
@@ -1269,7 +1306,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // U7 (ruling of 22 Dec): a pending that does not open stays on the
     // device; the rule is not carried out for this id, and the change waits.
     check();
-    if (await unreadablePendingStays(check, record)) return decision;
+    if (await unreadablePendingStays(check, record)) {
+      decision.unreadableStop = true;
+      return decision;
+    }
     const remoteBlob = remote.blob ?? new Uint8Array();
     const remoteDek = remote.dek_wrapped ?? "";
     let baseWasHeld = false;
@@ -1289,10 +1329,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // Section 9: when the trash cannot take the kept-aside clearing's copy,
     // nothing of the rebirth is carried out.
     if (record.aside !== null && !(await trashHasRoom(check, vaultId, decision.trash, 1, record.aside.blob.byteLength))) return trashFullStop(record, decision);
+    let taken = true;
     const take = async () => {
+      taken = await clearAside(check, vaultId, record, decision.trash); // r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
+      if (!taken) return;
       record.base = { blob: copyBytes(remoteBlob), dekWrapped: remoteDek };
       record.server = remoteMeta(remote);
-      await clearAside(check, vaultId, record, decision.trash); // r7a-1 (ruling of 22 Dec): the kept-aside goes to the trash first
       record.highestCount = count;
       record.highestCountDigest = digest;
     };
@@ -1301,6 +1343,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // r7 line 244: the same text is one note again. The version from the
         // server is the note, the pending goes: no copy, nothing to push.
         await take();
+        if (!taken) return trashFullStop(record, decision);
         record.pending = null;
         record.updatedAt = now();
         return decision;
@@ -1313,13 +1356,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (baseWasHeld && baseInTrash && !cameFromTombstone) addMark(record, "earlier-text-in-trash");
       const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
       check();
+      if (!taken) return trashFullStop(record, decision);
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
       decision.copyId = made.copyId;
       if (made.copyId !== null) report.conflictCopies += 1;
       return decision;
     }
     await take();
-    return decision;
+    return taken ? decision : trashFullStop(record, decision);
   }
 
   /**
@@ -1469,7 +1513,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               neverPush: record.pending.neverPush,
             };
             rememberAnswered(record, digest);
-            await takeRemote(check, vaultId, record, remote, digest, count, decision.trash);
+            if (!(await takeRemote(check, vaultId, record, remote, digest, count, decision.trash))) return trashFullStop(record, decision);
             decision.records.push(record);
             decision.changed = true;
             return decision;
@@ -1496,7 +1540,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // U2 (ruling of 22 Dec): a pending of this device that does not open
     // stays on the device; the version is not taken, and the change waits.
     check();
-    if (await unreadablePendingStays(check, record)) return decision;
+    if (await unreadablePendingStays(check, record)) {
+      decision.unreadableStop = true;
+      return decision;
+    }
 
     if (record.pending !== null) {
       // B4 (contract r7, section 9: version 1 merges nothing). The device
@@ -1550,8 +1597,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // Section 9: when the trash cannot take the kept-aside clearing's
         // copy, nothing of the rule is carried out.
         if (record.aside !== null && !(await trashHasRoom(check, vaultId, decision.trash, 1, record.aside.blob.byteLength))) return trashFullStop(record, decision);
-        const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => takeRemote(check, vaultId, record, remote, digest, count, decision.trash));
+        let taken = true;
+        const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => { taken = await takeRemote(check, vaultId, record, remote, digest, count, decision.trash); });
         check();
+        if (!taken) return trashFullStop(record, decision);
         if (made.copyRecord !== null) decision.records.push(made.copyRecord);
         decision.copyId = made.copyId;
         if (made.copyId !== null) report.conflictCopies += 1;
@@ -1602,8 +1651,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // Section 9: when the trash cannot take the kept-aside clearing's
       // copy, nothing of the rule is carried out.
       if (record.aside !== null && !(await trashHasRoom(check, vaultId, decision.trash, 1, record.aside.blob.byteLength))) return trashFullStop(record, decision);
-      const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => takeRemote(check, vaultId, record, remote, digest, count, decision.trash));
+      let taken = true;
+      const made = await makeConflictCopy(check, vaultId, record, pendingText, async () => { taken = await takeRemote(check, vaultId, record, remote, digest, count, decision.trash); });
       check();
+      if (!taken) return trashFullStop(record, decision);
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
       decision.copyId = made.copyId;
       if (made.copyId !== null) report.conflictCopies += 1;
@@ -1652,8 +1703,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /** One decision for a version that comes from the server (a pull item, or the current of a 409). */
   async function applyRemote(check: Check, vaultId: string, stored: StoredItem | null, remote: ItemDto, report: Report): Promise<Decision> {
     const record = stored === null ? freshRecord(vaultId, remote.id) : stored;
+    const before = snapshotOf(record);
     const decision = remote.deleted ? await applyTombstone(vaultId, record, remote, check) : await applyLive(check, vaultId, record, remote, report);
     check();
+    if (decision.trashFullStop === true) giveBack(record, before);
+    else if (decision.unreadableStop === true) giveBack(record, before, "unreadable");
     return decision;
   }
 
@@ -1674,6 +1728,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const vault = await requireVault(check, vaultId);
     check();
     let since = vault.cursor;
+    // Section 9, "Deletes": the ids whose change waits for the trash, the one
+    // that has waited longest first. Those that waited before this run are
+    // asked for again after the pages.
+    let waiting: string[] = vault.reAsk ?? [];
+    const waitedBefore = waiting;
     for (;;) {
       await loopTurn();
       check();
@@ -1684,14 +1743,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         throw new Stop("internal"); // stopForRefusal never returns
       }
       check();
-      const records: StoredItem[] = [];
-      const removedIds: string[] = [];
-      const trash: TrashEntry[] = [];
-      const removedTrash: string[] = [];
-      const meta = await store.getSyncMeta();
-      check();
-      const reAsk: string[] = meta?.reAsk ?? [];
+      let soFar = emptyDecision();
+      const stoppedIds = new Set<string>();
+      const decidedIds = new Set<string>();
       for (const remote of page.value.items) {
+        if (soFar.trash.length > 0) {
+          // Section 9: the bound of the trash counts the copies on disk, so
+          // the copies of this page are written before the next item is
+          // decided. The cursor does not move yet: a run that ends here
+          // pulls the page again.
+          const { change, stoppedId } = await changeOf(check, vaultId, soFar);
+          if (stoppedId !== null) stoppedIds.add(stoppedId);
+          await store.commit(change);
+          check();
+          soFar = emptyDecision();
+        }
         const stored = await store.getItem(vaultId, remote.id);
         check();
         let decision: Decision;
@@ -1705,64 +1771,67 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           report.skipped += 1;
           continue;
         }
-        if (decision.trashFullStop === true && !reAsk.includes(remote.id)) reAsk.push(remote.id);
+        (changeWaits(decision) ? stoppedIds : decidedIds).add(remote.id);
         if (decision.changed) report.pulled += 1;
         report.refused += decision.refused;
-        records.push(...decision.records);
-        removedIds.push(...decision.removedIds);
-        trash.push(...decision.trash);
-        removedTrash.push(...decision.removedTrash);
+        soFar.records.push(...decision.records);
+        soFar.removedIds.push(...decision.removedIds);
+        soFar.trash.push(...decision.trash);
+        soFar.removedTrash.push(...decision.removedTrash);
       }
-      const change: VaultCommit = { vaultId, cursor: page.value.cursor };
-      const capped = await capAsides(check, vaultId, records, trash);
-      if (capped.records.length > 0) change.items = capped.records;
-      if (removedIds.length > 0) change.removedItems = removedIds;
-      if (capped.trash.length > 0) change.trash = capped.trash;
-      if (removedTrash.length > 0) change.removedTrash = removedTrash;
+      const { change, stoppedId } = await changeOf(check, vaultId, soFar);
+      if (stoppedId !== null) stoppedIds.add(stoppedId);
+      change.cursor = page.value.cursor;
+      // The cursor moves past the changes that stopped, so the pull never
+      // brings them back: the list of the waiting ones goes in the same
+      // commit. One carried out by this page waits no more.
+      const next = waiting.filter((id) => stoppedIds.has(id) || !decidedIds.has(id));
+      for (const id of stoppedIds) if (!next.includes(id)) next.push(id);
+      if (next.length !== waiting.length || next.some((id, at) => id !== waiting[at])) change.reAsk = next;
+      waiting = next;
       await store.commit(change);
       check();
-      // Section 9, "Deletes": a change that the full trash stopped is not
-      // forgotten. The item is asked for again (API `GET`) in this run and in
-      // every run until the change is carried out, for at most 100 items in
-      // one run, the one that has waited longest on this device first — the
-      // list's order stands in for the wait here. The ids beyond the 100
-      // served stay in the list for the next run: they are never dropped
-      // (the cursor is already past them, so the pull would not bring them
-      // back).
-      if (reAsk.length > 0) {
-        const stillWaiting: string[] = reAsk.slice(100);
-        for (const id of reAsk.slice(0, 100)) {
-          const fetched = await transport.getItem(vaultId, id);
-          check();
-          if (!fetched.ok) {
-            stillWaiting.push(id);
-            continue;
-          }
-          const stored = await store.getItem(vaultId, id);
-          check();
-          const again = await applyRemote(check, vaultId, stored, fetched.value, report);
-          check();
-          const retry: VaultCommit = { vaultId };
-          const cappedAgain = await capAsides(check, vaultId, again.records, again.trash);
-          if (cappedAgain.records.length > 0) retry.items = cappedAgain.records;
-          if (again.removedIds.length > 0) retry.removedItems = again.removedIds;
-          if (cappedAgain.trash.length > 0) retry.trash = cappedAgain.trash;
-          if (again.removedTrash.length > 0) retry.removedTrash = again.removedTrash;
-          if (retry.items !== undefined || retry.removedItems !== undefined || retry.trash !== undefined || retry.removedTrash !== undefined) {
-            await store.commit(retry);
-            check();
-          }
-          if (again.changed) report.pulled += 1;
-          report.refused += again.refused;
-          if (again.trashFullStop === true) stillWaiting.push(id);
-        }
-        const current = await store.getSyncMeta();
-        check();
-        await store.putSyncMeta({ pausedUntil: current?.pausedUntil ?? null, ...(stillWaiting.length > 0 ? { reAsk: stillWaiting } : {}) });
-        check();
-      }
       since = page.value.cursor;
-      if (!page.value.has_more) return;
+      if (!page.value.has_more) break;
+    }
+    // Section 9, "Deletes": the client asks for a waiting item again (API
+    // `GET`) in every run until its change is carried out, for at most 100
+    // items in one run, the one that has waited longest first.
+    for (const id of waitedBefore.filter((one) => waiting.includes(one)).slice(0, MAX_REASK_PER_RUN)) {
+      await loopTurn();
+      check();
+      const fetched = await transport.getItem(vaultId, id);
+      check();
+      if (!fetched.ok) {
+        // "A read that fails changes nothing: the item is asked for again in
+        // the next run." An answer about this one item does not stop the
+        // others; every other refusal ends the run, as for a page.
+        if (fetched.refusal.code === "item_not_found" || fetched.refusal.code === "bad_response" || fetched.refusal.code === "server_error") continue;
+        await stopForRefusal(check, fetched.refusal, vaultId);
+        throw new Stop("internal"); // stopForRefusal never returns
+      }
+      const stored = await store.getItem(vaultId, id);
+      check();
+      let again: Decision;
+      try {
+        again = await applyRemote(check, vaultId, stored, fetched.value, report);
+        check();
+      } catch (error) {
+        if (error instanceof Stop) throw error;
+        if (error instanceof AccountMoved) throw error;
+        // B3: one item that cannot be decided does not stop the vault; it waits on.
+        report.skipped += 1;
+        continue;
+      }
+      const { change } = await changeOf(check, vaultId, again);
+      if (!changeWaits(again)) {
+        waiting = waiting.filter((one) => one !== id);
+        change.reAsk = waiting;
+      }
+      await store.commit(change);
+      check();
+      if (again.changed) report.pulled += 1;
+      report.refused += again.refused;
     }
   }
 
@@ -1846,7 +1915,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     check();
     let removed = false;
     let stoppedTrashFull = false;
-    const pendingBefore = record.pending;
+    const before = snapshotOf(record);
     const asideTrash: TrashEntry[] = [];
     const take = async () => {
       if (current === null) {
@@ -1868,11 +1937,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     check();
     if (stoppedTrashFull) {
       // Section 9: the rule is not carried out — the device keeps what it
-      // holds (the pending is given back), nothing goes to the trash, and the
-      // note is marked: the trash is full.
-      record.pending = pendingBefore;
-      addMark(record, "trash-full");
-      record.updatedAt = now();
+      // holds, nothing goes to the trash, and the note is marked: the trash
+      // is full.
+      giveBack(record, before);
       await store.commit({ vaultId, items: [record] });
       check();
       return { copyIds: [] };
@@ -1985,11 +2052,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (current.item.deleted) {
           // A tombstone: A2, then the push is tried again.
-          const decision = await applyTombstone(vaultId, record, current.item, check);
+          const decision = await applyRemote(check, vaultId, record, current.item, report);
           check();
           report.refused += decision.refused;
           await writeDecision(check, vaultId, decision);
           check();
+          if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
           continue;
         }
         if (pending.pushAtRevision === 0) {
@@ -2003,6 +2071,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               report.refused += decision.refused;
               await writeDecision(check, vaultId, decision);
               check();
+              if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
               if (record.pending !== null && !record.pending.neverPush) continue; // the answer is pushed as a replace
               return copyIds;
             }
@@ -2018,6 +2087,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         report.refused += decision.refused;
         await writeDecision(check, vaultId, decision);
         check();
+        if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
         if (decision.copyId !== null) copyIds.push(decision.copyId);
         if (record.pending !== null && !record.pending.neverPush) {
           // r6: a pending that stays is pushed at the revision the server reports.
@@ -2099,16 +2169,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // item is removed, and the entry the delete made stays as it is (contract
     // section 9). The legacy shape trashes the base as before. The kept-aside
     // version goes to the trash first, as on every clearing road (Low-1 of 22
-    // Dec); when the trash cannot take a copy, the delete waits: the road
-    // stops with trash-full and the delete is sent again in the next run.
+    // Dec); when the trash cannot take a copy, the delete waits: the note
+    // keeps both texts, is marked, and the delete is sent again in the next
+    // run. The other notes are still pushed.
     const removeItemNoRow = async (): Promise<void> => {
       const trash: TrashEntry[] = [];
-      if (record.aside !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.aside.blob.byteLength))) throw new Stop("trash-full");
-      await clearAside(check, vaultId, record, trash);
+      const before = snapshotOf(record);
+      const deleteWaits = async (): Promise<void> => {
+        giveBack(record, before);
+        await store.commit({ vaultId, items: [record] });
+        check();
+      };
+      if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits();
       if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) {
         record.base = null;
       } else {
-        if (record.base !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.base.blob.byteLength))) throw new Stop("trash-full");
+        if (record.base !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.base.blob.byteLength))) return deleteWaits();
         trash.push(...(await trashBase(null))); // push, not assign: the entries the kept-aside clearing made stay in the commit
         check();
         record.base = null;
@@ -2182,6 +2258,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         report.refused += decision.refused;
         await writeDecision(check, vaultId, decision);
         check();
+        if (decision.trashFullStop === true) return; // section 9: the change waits, and the delete with it
         if (record.pendingDelete !== null) continue;
         return;
       }

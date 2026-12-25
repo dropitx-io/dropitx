@@ -36,6 +36,7 @@ function copyVault(vault: StoredVault): StoredVault {
   return {
     ...vault,
     name: vault.name === null ? null : { blob: copyBytes(vault.name.blob), dekWrapped: vault.name.dekWrapped },
+    ...(vault.reAsk !== undefined ? { reAsk: [...vault.reAsk] } : {}),
   };
 }
 
@@ -94,8 +95,12 @@ export function createMemoryVaultStore(): VaultStore {
       for (const id of change.removedItems ?? []) items.delete(itemKey(change.vaultId, id));
       for (const entry of stagedTrash) trash.set(entry.entryId, entry);
       for (const entryId of change.removedTrash ?? []) trash.delete(entryId);
-      if (vault !== undefined && change.cursor !== undefined) {
-        vaults.set(change.vaultId, { ...vault, cursor: change.cursor });
+      if (vault !== undefined && (change.cursor !== undefined || change.reAsk !== undefined)) {
+        vaults.set(change.vaultId, copyVault({
+          ...vault,
+          ...(change.cursor !== undefined ? { cursor: change.cursor } : {}),
+          ...(change.reAsk !== undefined ? { reAsk: change.reAsk } : {}),
+        }));
       }
     },
 

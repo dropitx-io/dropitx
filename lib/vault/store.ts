@@ -13,6 +13,13 @@ export interface StoredVault {
   cursor: number;
   /** True after the server answered vault_not_found for it. */
   goneOnServer: boolean;
+  /**
+   * Contract section 9, "Deletes": the ids whose change from the server was
+   * not carried out because the trash could not take a copy, the one that has
+   * waited longest first. The cursor is past those changes, so the list is
+   * written in the commit that moves the cursor. Absent: none.
+   */
+  reAsk?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -128,13 +135,6 @@ export interface TrashEntry {
 export interface SyncMeta {
   /** ms. No push is sent before this time (the server's write limit). Null when none. */
   pausedUntil: number | null;
-  /**
-   * Section 9, "Deletes": the ids whose change from the server a full trash
-   * stopped. The item is asked for again (API `GET`) in every run until the
-   * change is carried out, at most 100 in one run, the one that has waited
-   * longest first.
-   */
-  reAsk?: string[];
 }
 
 export interface VaultCommit {
@@ -146,6 +146,8 @@ export interface VaultCommit {
   removedTrash?: string[];        // entry ids
   /** Sets the vault's cursor. */
   cursor?: number;
+  /** Sets the vault's list of waiting ids (StoredVault.reAsk). */
+  reAsk?: string[];
 }
 
 export interface VaultStore {
@@ -175,6 +177,9 @@ export function validateCommit(change: VaultCommit): void {
   }
   if (change.cursor !== undefined && (!Number.isSafeInteger(change.cursor) || change.cursor < 0)) {
     throw new Error("commit: cursor must be a safe integer of 0 or more");
+  }
+  if (change.reAsk !== undefined && (!Array.isArray(change.reAsk) || change.reAsk.some((id) => typeof id !== "string" || id.length === 0))) {
+    throw new Error("commit: reAsk must be a list of non-empty strings");
   }
   for (const vault of change.items ?? []) {
     if (typeof vault.vaultId !== "string" || vault.vaultId.length === 0) throw new Error("commit: item vaultId must be a non-empty string");
