@@ -40,8 +40,9 @@ async function signedFetch(path: string): Promise<Response> {
 /**
  * A file too big, or of the wrong kind, to be read by the web server. A public
  * video, audio file or image is played straight from the API; anything else is
- * fetched by the browser. So is a PDF: it shows in a frame, and the API refuses
- * to be framed (`X-Frame-Options: DENY`).
+ * fetched by the browser. So is a PDF, which is framed from the browser's own
+ * copy as before: a frame pointed at `/raw` would depend on which framing
+ * headers the API, and whatever sits in front of it, put on that answer.
  */
 export function StreamedShareContent({ slug, filename, mimeType, delivery, viaAccount }: StreamedShareContentProps) {
   const api = `/api/shares/${encodeURIComponent(slug)}`;
