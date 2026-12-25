@@ -60,5 +60,10 @@
     "openapi-typescript": "7.13.0",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "~1.14.7"
+    }
   }
 }
