@@ -5,6 +5,8 @@ import { FileListSidebar } from "@/components/file-list-sidebar";
 import { CommentsSection } from "@/components/comments-section";
 import { RevealShareContent } from "@/components/reveal-share-content";
 import { ShareFileContent } from "@/components/share-file-content";
+import { StreamedShareContent } from "@/components/streamed-share-content";
+import { getGroupFileDelivery } from "@/lib/share-delivery";
 import { Loader2 } from "lucide-react";
 import { useShareGroupFiles } from "@/hooks/use-share-group-files";
 import type { GroupShare } from "@/types/share";
@@ -14,8 +16,8 @@ import { isMarkdownMime } from "@/lib/mime";
 interface SharePageClientProps {
   groupFiles: GroupShare[];
   initialSlug: string;
-  /** Content of the initial file, already read by the server. */
-  initialContent: ShareFilePayload;
+  /** Content of the initial file, when the server read it. */
+  initialContent?: ShareFilePayload;
   isAuthenticated: boolean;
   /** Password the visitor unlocked this group with, held in memory only; used to open protected siblings. */
   password?: string;
@@ -42,6 +44,7 @@ export function SharePageClient({
   } = useShareGroupFiles({ groupFiles, initialSlug, initialContent, password });
 
   const isMarkdown = isMarkdownMime(activeFile?.mime_type);
+  const activeDelivery = activeFile ? getGroupFileDelivery(activeFile, password !== undefined) : null;
 
   const tabs = groupFiles.map((file) => ({
     slug: file.slug,
@@ -74,7 +77,16 @@ export function SharePageClient({
           />
 
           <div className="flex-1 min-w-0">
-            {isLoadingContent ? (
+            {activeFile && activeDelivery ? (
+              <StreamedShareContent
+                key={activeSlug}
+                slug={activeSlug}
+                filename={activeFile.filename}
+                mimeType={activeFile.mime_type}
+                delivery={activeDelivery}
+                viaAccount={!!activeFile.is_private || activeFile.has_password}
+              />
+            ) : isLoadingContent ? (
               <div role="status" className="flex items-center justify-center py-20 text-muted-foreground">
                 <Loader2 className="size-6 animate-spin" aria-hidden="true" />
                 <span className="sr-only">Loading the file</span>

@@ -55,7 +55,8 @@ export interface ShareGroup {
 }
 
 /** A sibling share in the same group, as the API lists it on a share page. */
-export type GroupShare = components["schemas"]["GroupFile"];
+// `is_private` joins the generated schema with the API's next type generation.
+export type GroupShare = components["schemas"]["GroupFile"] & { is_private?: boolean };
 
 export interface SearchResult {
   slug: string;

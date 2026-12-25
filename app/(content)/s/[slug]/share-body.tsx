@@ -3,12 +3,16 @@ import { PasswordGate } from "@/components/password-gate";
 import { ShareContentArea } from "@/components/share-content-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getShareContent, type ShareMeta } from "@/lib/share-data";
+import { getShareDelivery, type StreamedDelivery } from "@/lib/share-delivery";
 import type { ShareFilePayload } from "@/types/share-content";
 
 interface ShareBodyProps {
   slug: string;
   filename?: string | null;
   mimeType?: string | null;
+  fileSize?: number | null;
+  /** Private or password-protected: the browser needs the sign-in to read the file. */
+  viaAccount: boolean;
   groupFiles: ShareMeta["group_files"];
   /** Password-protected for a non-owner: the gate fetches content itself after an unlock. */
   gated: boolean;
@@ -28,11 +32,13 @@ export function ShareBodySkeleton() {
   );
 }
 
-/** The share's content area. Reads the content (counting a view) only when the share may be shown outright. */
+/** The share's content area. Reads the content (counting a view) only when the share may be shown outright and is small. */
 export async function ShareBody({
   slug,
   filename,
   mimeType,
+  fileSize,
+  viaAccount,
   groupFiles,
   gated,
   needsReveal,
@@ -53,10 +59,16 @@ export async function ShareBody({
   }
 
   let content: ShareFilePayload | null = null;
+  let streamed: { delivery: StreamedDelivery; viaAccount: boolean } | undefined;
   if (!needsReveal) {
-    const body = await getShareContent(slug);
-    if (!body) notFound();
-    content = body;
+    const delivery = getShareDelivery({ mimeType, fileSize });
+    if (delivery === "server") {
+      const body = await getShareContent(slug);
+      if (!body) notFound();
+      content = body;
+    } else {
+      streamed = { delivery, viaAccount };
+    }
   }
 
   return (
@@ -65,6 +77,7 @@ export async function ShareBody({
       filename={filename}
       mimeType={mimeType}
       content={content}
+      streamed={streamed}
       groupFiles={groupFiles}
       isAuthenticated={isAuthenticated}
     />
