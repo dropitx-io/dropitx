@@ -13,7 +13,7 @@
  */
 
 import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
-import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, VaultCommit, VaultStore } from "./store.ts";
+import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, TrashInfo, VaultCommit, VaultStore } from "./store.ts";
 import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setPathLine, setSaveCountLine } from "./note-text.ts";
 import { randomUuid } from "./uuid.ts";
 import { utf8Encode } from "../crypto/bytes.ts";
@@ -407,16 +407,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * Section 9, "Deletes": the room a trash copy needs. The bound is at most
    * 1,000 copies and at most 1 GiB in one vault, counted over the store and
    * over the entries this decision made already. False when the copy cannot
-   * be added: the rule that needs it is then not carried out.
+   * be added: the rule that needs it is then not carried out. `listed` is
+   * the list of the store, when the caller has read it just now.
    */
-  async function trashHasRoom(check: Check, vaultId: string, madeHere: TrashEntry[], incomingCount: number, incomingBytes: number): Promise<boolean> {
-    const stored = await store.listTrash(vaultId);
+  async function trashHasRoom(check: Check, vaultId: string, madeHere: TrashEntry[], incomingCount: number, incomingBytes: number, listed?: TrashInfo[]): Promise<boolean> {
+    const stored = listed ?? (await store.listTrashInfo(vaultId));
     check();
     // An entry made here can take the place of a stored one (a waiting delete's, when its tombstone comes).
     const kept = stored.filter((one) => !madeHere.some((made) => made.entryId === one.entryId));
     if (kept.length + madeHere.length + incomingCount > MAX_TRASH_ITEMS) return false;
     let bytes = incomingBytes;
-    for (const one of kept) bytes += one.blob.byteLength;
+    for (const one of kept) bytes += one.size;
     for (const one of madeHere) bytes += one.blob.byteLength;
     return bytes <= MAX_TRASH_BYTES;
   }
@@ -470,7 +471,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * disk, and that does not open, is not written: the one on the disk stays.
    * It is the same container when it has the same data key (every container
    * is sealed with one of its own) or the same bytes. One that opens is
-   * written: a good trash copy heals a damaged version that way.
+   * written: a good trash copy heals a damaged version that way. When neither
+   * opens, an open can have failed just now, so the write is not carried out:
+   * it could remove the trash copy that the good container came from.
    */
   async function asOnDisk(check: Check, record: StoredItem): Promise<StoredItem> {
     if (record.base === null && record.pending === null && record.aside === null) return record;
@@ -485,7 +488,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (read === null || there === null) return read;
       const sameKey = read.dekWrapped === there.dekWrapped;
       if (sameKey === sameBytes(read.blob, there.blob)) return read; // as on the disk, or another container
-      return (await saveCountOf(check, record.id, read)) !== null ? read : { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
+      if ((await saveCountOf(check, record.id, read)) !== null) return read;
+      if ((await saveCountOf(check, record.id, there)) === null) throw new Stop("internal");
+      return { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
     };
     return {
       ...record,
@@ -549,20 +554,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const count = await saveCountOf(check, itemId, container);
     if (dekWrapped === null || count === null) return { entry: null, where: "unreadable" };
     const digest = await sha256hex(check, container.blob);
-    const sameCopy = (entry: TrashEntry): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
-    const stored = await store.listTrash(vaultId);
+    const sameCopy = (entry: TrashEntry | TrashInfo): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
+    const stored = await store.listTrashInfo(vaultId);
     check();
     const madeAlready = madeHere.find(sameCopy); // made from a container that opens
     if (madeAlready !== undefined) return { entry: null, where: "already-there", thereId: madeAlready.entryId };
     const there = stored.filter(sameCopy);
-    for (const one of there) if ((await saveCountOf(check, itemId, one)) !== null) return { entry: null, where: "already-there", thereId: one.entryId };
+    for (const one of there) {
+      const copy = await store.getTrash(vaultId, one.entryId);
+      check();
+      if (copy !== null && (await saveCountOf(check, itemId, copy)) !== null) return { entry: null, where: "already-there", thereId: one.entryId };
+    }
     const damaged = there[0];
     // Section 9: no container over the size limit of section 3 is kept in the
     // trash, and the bound of 1,000 copies and 1 GiB holds. When the copy
     // cannot be added, the rule that needs it is not carried out.
     if (container.blob.byteLength > MAX_CONTAINER_BYTES) return { entry: null, where: "trash-full" };
+    const label = opts.label ?? damaged?.label;
     const entry: TrashEntry = {
-      ...damaged,
       entryId: damaged?.entryId ?? newId(),
       vaultId,
       itemId,
@@ -572,9 +581,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       deletedAt: now(),
       tombstoneRevision: opts.tombstoneRevision ?? damaged?.tombstoneRevision ?? null,
       digest,
-      ...(opts.label !== undefined ? { label: opts.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     };
-    if (!(await trashHasRoom(check, vaultId, [...madeHere, entry], 0, 0))) return { entry: null, where: "trash-full" };
+    if (!(await trashHasRoom(check, vaultId, [...madeHere, entry], 0, 0, stored))) return { entry: null, where: "trash-full" };
     return { entry, where: "made" };
   }
 
@@ -961,11 +970,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * in the answer.
    */
   async function waitingDeleteEntries(check: Check, vaultId: string, pendingDelete: NonNullable<StoredItem["pendingDelete"]>): Promise<TrashEntry[]> {
-    const ids = [pendingDelete.trashEntryId, pendingDelete.baseEntryId].filter((id) => id !== undefined);
-    if (ids.length === 0) return [];
-    const entries = await store.listTrash(vaultId);
-    check();
-    return entries.filter((one) => ids.includes(one.entryId));
+    const entries: TrashEntry[] = [];
+    for (const id of [pendingDelete.trashEntryId, pendingDelete.baseEntryId]) {
+      if (id === undefined) continue;
+      const entry = await store.getTrash(vaultId, id);
+      check();
+      if (entry !== null) entries.push(entry);
+    }
+    return entries;
   }
 
   /**
@@ -983,13 +995,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const waiting = record.pendingDelete;
     const ofDelete = waiting?.ofPending === true ? waiting.baseEntryId : waiting?.trashEntryId;
     const digest = await sha256hex(check, base.blob);
-    const entries = await store.listTrash(vaultId);
+    const entries = await store.listTrashInfo(vaultId);
     check();
     for (const one of entries) {
       if (one.itemId !== record.id) continue;
       if (one.entryId !== ofDelete && one.dekWrapped !== base.dekWrapped && one.digest !== digest) continue;
-      if ((await saveCountOf(check, record.id, one)) === null) continue;
-      record.base = { blob: one.blob, dekWrapped: one.dekWrapped };
+      const copy = await store.getTrash(vaultId, one.entryId);
+      check();
+      if (copy === null || (await saveCountOf(check, record.id, copy)) === null) continue;
+      record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
       return true;
     }
     return false;
@@ -2811,7 +2825,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   async function purgeTrash(check: Check, vaultId: string): Promise<void> {
-    const entries = await store.listTrash(vaultId);
+    const entries = await store.listTrashInfo(vaultId);
     check();
     const expired = entries.filter((entry) => entry.deletedAt + TRASH_KEEP_MS <= now()).map((entry) => entry.entryId);
     if (expired.length > 0) await store.removeTrash(expired);
@@ -3283,8 +3297,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // The note is deleted here already. The delete that waits keeps its
         // copies as they are: it still knows which one is the user's edit, so
         // taking it back gives the note as it was before the first delete.
-        const entries = await waitingDeleteEntries(check, vaultId, waiting);
-        return { trashEntryId: entries.find((one) => one.entryId === waiting.trashEntryId)?.entryId ?? null };
+        const shown = await store.getTrash(vaultId, waiting.trashEntryId);
+        check();
+        return { trashEntryId: shown?.entryId ?? null };
       }
       // Contract section 9: the last container on this device goes to the trash
       // at once, in the same commit that records the delete — the pending when
@@ -3320,10 +3335,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     restoreFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
-      const entries = await store.listTrash(vaultId);
+      const entry = await store.getTrash(vaultId, entryId);
       check();
-      const entry = entries.find((one) => one.entryId === entryId);
-      if (entry === undefined) throw new Stop("not-found");
+      if (entry === null) throw new Stop("not-found");
       const existing = await store.getItem(vaultId, entry.itemId);
       check();
       // Contract section 9: the entry is one that a waiting delete of its item
@@ -3339,8 +3353,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // That entry is the only copy of the edit, so it goes only when the
         // bytes read here open. When they do not, nothing changes: the delete
         // still waits, both copies stay, and the next read can work.
-        const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
-        if (edit !== undefined && (await saveCountOf(check, existing.id, edit)) === null) throw new Stop("unreadable");
+        let edit: TrashEntry | null = null;
+        if (waiting.ofPending === true && waiting.trashEntryId !== undefined) {
+          edit = waiting.trashEntryId === entryId ? entry : await store.getTrash(vaultId, waiting.trashEntryId);
+          check();
+        }
+        if (edit !== null && (await saveCountOf(check, existing.id, edit)) === null) throw new Stop("unreadable");
         // Its trash copies go below. When the one of the last synced version is
         // the only one that opens, the note takes it back first. When that one
         // cannot be read now, it stays in the trash and the note is marked: the
@@ -3355,7 +3373,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (!opens) addMark(existing, "unreadable");
         const ofBase = waiting.ofPending === true ? waiting.baseEntryId : waiting.trashEntryId;
-        const record: StoredItem = edit !== undefined
+        const record: StoredItem = edit !== null
           ? {
               ...existing,
               pending: editOfDelete(edit, existing.server?.revision ?? 0),

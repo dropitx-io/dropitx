@@ -141,6 +141,12 @@ export interface TrashEntry {
   label?: "kept-aside";
 }
 
+/** A trash copy without its bytes: what a rule needs to choose copies and to count their room. */
+export interface TrashInfo extends Omit<TrashEntry, "blob"> {
+  /** The size of the container in bytes. */
+  size: number;
+}
+
 export interface SyncMeta {
   /** ms. No push is sent before this time (the server's write limit). Null when none. */
   pausedUntil: number | null;
@@ -169,10 +175,24 @@ export interface VaultStore {
   getItem(vaultId: string, itemId: string): Promise<StoredItem | null>;
   /** One transaction: all of it is written or none. */
   commit(change: VaultCommit): Promise<void>;
+  /** Every trash copy with its bytes: up to 1 GiB in memory at once. The sync engine never calls it. */
   listTrash(vaultId: string): Promise<TrashEntry[]>;
+  /**
+   * Every trash copy without its bytes, in the order of the store, which no
+   * rule may depend on. Holds the bytes of a few copies at a time.
+   */
+  listTrashInfo(vaultId: string): Promise<TrashInfo[]>;
+  /** One trash copy with its bytes, or null when the vault has no such copy. */
+  getTrash(vaultId: string, entryId: string): Promise<TrashEntry | null>;
   removeTrash(entryIds: string[]): Promise<void>;
   getSyncMeta(): Promise<SyncMeta | null>;
   putSyncMeta(meta: SyncMeta | null): Promise<void>;
+}
+
+/** The entry without its bytes. */
+export function trashInfoOf(entry: TrashEntry): TrashInfo {
+  const { blob, ...rest } = entry;
+  return { ...rest, size: blob.byteLength };
 }
 
 /**
