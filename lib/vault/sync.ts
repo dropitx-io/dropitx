@@ -116,6 +116,13 @@ export interface SyncEngine {
   saveNote(vaultId: string, id: string, text: string, writtenOn?: { text: string }): Promise<SyncOutcome<SaveResult>>;
   deleteNote(vaultId: string, id: string): Promise<SyncOutcome<{ trashEntryId: string | null }>>;
   restoreFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<RestoreResult>>;
+  /**
+   * Removes one trash copy for good (contract section 9: "The user can remove
+   * trash copies for good"), also one that does not open. Nothing else changes:
+   * the note, a delete that waits and the other copies stay as they are.
+   * "not-found" when the vault has no such copy.
+   */
+  removeFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<null>>;
 }
 
 /** What a save did (contract section 9, "The version a save was written on"). */
@@ -3330,6 +3337,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         ...(trash.length > 0 ? { trash } : {}),
       });
       return { trashEntryId: shown === null ? null : shown.entryId };
+    }),
+
+    removeFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
+      await requireVault(check, vaultId);
+      check();
+      const entry = await store.getTrash(vaultId, entryId);
+      check();
+      if (entry === null) throw new Stop("not-found");
+      await store.removeTrash([entryId]);
+      check();
+      return null;
     }),
 
     restoreFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
