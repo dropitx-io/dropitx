@@ -479,10 +479,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * It is the same container when it has the same data key (every container
    * is sealed with one of its own) or the same bytes. One that opens is
    * written: a good trash copy heals a damaged version that way. When neither
-   * opens, an open can have failed just now, so the write is not carried out:
-   * it could remove the trash copy that the good container came from.
+   * opens, an open can have failed just now. The one on the disk stays then,
+   * and the next run can heal it. Only a write that removes the trash copy the
+   * good container came from is not carried out.
    */
-  async function asOnDisk(check: Check, record: StoredItem): Promise<StoredItem> {
+  async function asOnDisk(check: Check, record: StoredItem, removedTrash: string[]): Promise<StoredItem> {
     if (record.base === null && record.pending === null && record.aside === null) return record;
     let held: StoredItem | null = null;
     try {
@@ -500,7 +501,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const sameKey = read.dekWrapped === there.dekWrapped;
       if (sameKey === sameBytes(read.blob, there.blob)) return read; // as on the disk, or another container
       if ((await saveCountOf(check, record.id, read)) !== null) return read;
-      if ((await saveCountOf(check, record.id, there)) === null) throw new Stop("internal");
+      if ((await saveCountOf(check, record.id, there)) === null) {
+        for (const entryId of removedTrash) {
+          const copy = await store.getTrash(record.vaultId, entryId);
+          check();
+          if (copy !== null && sameContainer(copy, read)) throw new Stop("internal");
+        }
+      }
       return { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
     };
     return {
@@ -528,7 +535,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    */
   async function commit(check: Check, change: VaultCommit): Promise<void> {
     const items: StoredItem[] = [];
-    for (const item of change.items ?? []) items.push(await asOnDisk(check, item));
+    for (const item of change.items ?? []) items.push(await asOnDisk(check, item, change.removedTrash ?? []));
     check();
     await store.commit(change.items === undefined ? change : { ...change, items });
   }
