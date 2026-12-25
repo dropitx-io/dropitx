@@ -124,7 +124,7 @@ export async function openVaultStore(uid: string): Promise<VaultStore> {
       validateCommit(change);
       const names = ["items"];
       if (change.trash !== undefined || change.removedTrash !== undefined) names.push("trash");
-      if (change.cursor !== undefined) names.push("vaults");
+      if (change.cursor !== undefined || change.reAsk !== undefined) names.push("vaults");
       await withStores(db, names, "readwrite", async (stores) => {
         const itemStore = stores.get("items")!;
         for (const item of change.items ?? []) itemStore.put(item);
@@ -134,10 +134,16 @@ export async function openVaultStore(uid: string): Promise<VaultStore> {
           for (const entry of change.trash ?? []) trashStore.put(entry);
           for (const entryId of change.removedTrash ?? []) trashStore.delete(entryId);
         }
-        if (change.cursor !== undefined) {
+        if (change.cursor !== undefined || change.reAsk !== undefined) {
           const vaultStore = stores.get("vaults")!;
           const vault = await requestAsPromise<StoredVault | undefined>(vaultStore.get(change.vaultId));
-          if (vault !== undefined) vaultStore.put({ ...vault, cursor: change.cursor });
+          if (vault !== undefined) {
+            vaultStore.put({
+              ...vault,
+              ...(change.cursor !== undefined ? { cursor: change.cursor } : {}),
+              ...(change.reAsk !== undefined ? { reAsk: change.reAsk } : {}),
+            });
+          }
         }
       });
     },

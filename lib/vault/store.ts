@@ -13,6 +13,13 @@ export interface StoredVault {
   cursor: number;
   /** True after the server answered vault_not_found for it. */
   goneOnServer: boolean;
+  /**
+   * Contract section 9, "Deletes": the ids whose change from the server was
+   * not carried out because the trash could not take a copy, the one that has
+   * waited longest first. The cursor is past those changes, so the list is
+   * written in the commit that moves the cursor. Absent: none.
+   */
+  reAsk?: string[];
   createdAt: number;
   updatedAt: number;
 }
@@ -42,9 +49,11 @@ export type SyncMark =
   | "another-note"             // r7: a container of another note came under this id; it got nothing, as a replay
   | "push-stopped"             // r7: the third push request of a run got a 409; its body is left for the next run
   | "not-deleted-changed"      // r7: the delete met a changed version and was dropped; the note is back
+  | "edit-is-conflict-copy"    // section 9: the edit of a delete that was dropped is a conflict copy now
   | "earlier-text-in-trash"    // r7a: a version from the server took the note with another text; the earlier text is in the trash
   | "aside-refused-gone"       // r7a: a version kept aside made room and did not open; no trash copy was made
-  | "unreadable";              // a container of this device does not open; its text is in the trash or the version was skipped
+  | "unreadable"               // a container of this device does not open; its text is in the trash or the version was skipped
+  | "trash-full";              // section 9: the trash cannot take a copy a rule needs (full, the write failed, or over the size limit)
 
 export interface StoredItem {
   vaultId: string;
@@ -80,6 +89,14 @@ export interface StoredItem {
      * edit back (contract section 9).
      */
     ofPending?: boolean;
+    /**
+     * The trash entry this delete made of the last synced version, when the
+     * entry of `trashEntryId` is an edit (contract section 9: the edit goes to
+     * the trash "as a trash copy of its own"). Absent when there was no edit,
+     * when a copy of that container was in the trash already, and in deletes
+     * stored before it.
+     */
+    baseEntryId?: string;
   } | null;
   /** A refused version kept aside because this device has no version of its own (contract section 9). */
   aside: {
@@ -138,6 +155,8 @@ export interface VaultCommit {
   removedTrash?: string[];        // entry ids
   /** Sets the vault's cursor. */
   cursor?: number;
+  /** Sets the vault's list of waiting ids (StoredVault.reAsk). */
+  reAsk?: string[];
 }
 
 export interface VaultStore {
@@ -167,6 +186,9 @@ export function validateCommit(change: VaultCommit): void {
   }
   if (change.cursor !== undefined && (!Number.isSafeInteger(change.cursor) || change.cursor < 0)) {
     throw new Error("commit: cursor must be a safe integer of 0 or more");
+  }
+  if (change.reAsk !== undefined && (!Array.isArray(change.reAsk) || change.reAsk.some((id) => typeof id !== "string" || id.length === 0))) {
+    throw new Error("commit: reAsk must be a list of non-empty strings");
   }
   for (const vault of change.items ?? []) {
     if (typeof vault.vaultId !== "string" || vault.vaultId.length === 0) throw new Error("commit: item vaultId must be a non-empty string");
