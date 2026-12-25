@@ -258,6 +258,9 @@ function changeWaits(decision: Decision): boolean {
   return decision.trashFullStop === true || decision.unreadableStop === true;
 }
 
+/** Section 9, "Deletes": a change or a delete was not carried out, and the note is marked with the reason. */
+const isWaitMark = (mark: SyncMark): boolean => mark === "trash-full" || mark === "unreadable";
+
 function blankReport(): Report {
   return { pulled: 0, merged: 0, conflictCopies: 0, refused: 0, pushed: 0, skipped: 0 };
 }
@@ -320,6 +323,39 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     if (!record.marks.includes(mark)) record.marks.push(mark);
   }
 
+  /**
+   * The marks a note keeps when the user saves it. A save answers every mark
+   * but one: a change from the server that was not carried out still waits
+   * after it, so the note still says why.
+   */
+  function marksAfterSave(vault: StoredVault, record: StoredItem): SyncMark[] {
+    return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
+  }
+
+  /**
+   * Nothing waits for this note any more: the marks that said why go. The mark
+   * of a last synced version that still does not open stays.
+   */
+  function dropWaitMarks(record: StoredItem, opens = true): void {
+    record.marks = record.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
+  }
+
+  /**
+   * The change that waited for this note is carried out, or the server has a
+   * refused version in its place: the marks that said why it waited go in the
+   * same commit. A delete of the user that still waits keeps its mark, and so
+   * does a note that holds a container that does not open.
+   */
+  async function waitIsOver(check: Check, decision: Decision): Promise<void> {
+    const record = decision.note?.record;
+    if (record === undefined || changeWaits(decision) || record.pendingDelete !== null) return;
+    if (!record.marks.some(isWaitMark)) return;
+    let opens = true;
+    for (const held of [record.base, record.pending]) if (held !== null && (await saveCountOf(check, record.id, held)) === null) opens = false;
+    dropWaitMarks(record, opens);
+    if (!decision.records.includes(record)) decision.records.push(record);
+  }
+
   function keyLineValue(raw: string): string {
     const colon = raw.indexOf(":");
     let value = raw.slice(colon + 1).trim();
@@ -347,29 +383,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const raw = line.raw.slice(line.raw.indexOf(":") + 1).trim();
     const value = Number(raw);
     return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  }
-
-  /** The trash entry for a container going to the trash, with its count. */
-  async function trashEntryOf(check: Check, vaultId: string, id: string, blob: Uint8Array, dekWrapped: string, tombstoneRevision: number | null, fallbackCount: number): Promise<TrashEntry> {
-    let count = fallbackCount;
-    try {
-      count = await countOfContainer(check, blob, dekWrapped);
-      check();
-    } catch (error) {
-      if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      // keep the fallback
-    }
-    return {
-      entryId: newId(),
-      vaultId,
-      itemId: id,
-      blob: copyBytes(blob),
-      dekWrapped,
-      count,
-      deletedAt: now(),
-      tombstoneRevision,
-      digest: await sha256hex(check, blob),
-    };
   }
 
   /** The record as it is now, to give back when a road stops. The bytes are shared: no road changes them in place. */
@@ -886,6 +899,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * The last synced version of a note, when the container the note holds does
+   * not open any more and a trash copy of that same container does: the note
+   * holds the good one again. A copy is of the same container when the waiting
+   * delete made it of the last synced version, or when it has the same data
+   * key or the same bytes (every container is sealed with a data key of its
+   * own). Changes only the record it is given; true when the last synced
+   * version opens, or when the note holds none.
+   */
+  async function baseOpens(check: Check, vaultId: string, record: StoredItem): Promise<boolean> {
+    const base = record.base;
+    if (base === null || (await saveCountOf(check, record.id, base)) !== null) return true;
+    const waiting = record.pendingDelete;
+    const ofDelete = waiting?.ofPending === true ? waiting.baseEntryId : waiting?.trashEntryId;
+    const digest = await sha256hex(check, base.blob);
+    const entries = await store.listTrash(vaultId);
+    check();
+    for (const one of entries) {
+      if (one.itemId !== record.id) continue;
+      if (one.entryId !== ofDelete && one.dekWrapped !== base.dekWrapped && one.digest !== digest) continue;
+      if ((await saveCountOf(check, record.id, one)) === null) continue;
+      record.base = { blob: one.blob, dekWrapped: one.dekWrapped };
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * The trash copy of the last synced version, for a delete. Null when a copy
    * of that container is in the trash already. Section 9: a container that
    * does not open never goes there, so a delete that needs it is not carried
@@ -949,8 +989,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * 30 days, also when the delete is dropped because the item changed": that
    * holds for each of the three rules, so a delete without that copy (one an
    * older app stored, or a copy that does not open) writes it here, before a rule can let the container go.
-   * A last synced version that does not open any more is taken from its trash
-   * copy. Every answer but "dropped" is a stop: the change waits.
+   * A last synced version that does not open was taken from its trash copy
+   * before (applyRemote); without a copy that opens, the change waits. Every
+   * answer but "dropped" is a stop.
    */
   async function dropWaitingDelete(check: Check, vaultId: string, record: StoredItem, decision: Decision): Promise<"dropped" | "trash-full" | "unreadable"> {
     const waiting = record.pendingDelete;
@@ -965,11 +1006,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (record.base === null) return "dropped";
     const copy = entries.find((one) => one !== edit);
-    if ((await saveCountOf(check, record.id, record.base)) === null) {
-      if (copy === undefined || (await saveCountOf(check, record.id, copy)) === null) return "unreadable";
-      record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
-      return "dropped";
-    }
     if (copy !== undefined && (await saveCountOf(check, record.id, copy)) !== null) return "dropped";
     const made = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
     if (made === "trash-full" || made === "unreadable") return made;
@@ -1219,6 +1255,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.base = null;
       record.pendingDelete = null;
       record.server = meta;
+      dropWaitMarks(record); // the delete is done
       if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A3: r7a-1: the kept-aside goes to the trash first
       return decision;
     }
@@ -1238,6 +1275,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (last.entry !== null) decision.trash.push(last.entry);
     record.base = null;
+    dropWaitMarks(record); // the delete is done
     if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A4: r7a-1: the kept-aside goes to the trash first
     record.server = meta;
     return decision;
@@ -1553,7 +1591,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const remoteBlob = remote.blob ?? new Uint8Array();
     const remoteDek = remote.dek_wrapped ?? "";
     let baseWasHeld = false;
-    let baseInTrash = false;
     if (record.base !== null) {
       baseWasHeld = true;
       // r7a line 257: a rule sends nothing to the trash when a copy of that
@@ -1562,8 +1599,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
       check();
       if (trashed.where === "trash-full") return trashFullStop(record, decision);
+      if (trashed.where === "unreadable") {
+        // Section 9: a container that does not open never goes to the trash.
+        // It stays on the device, and the change waits.
+        decision.unreadableStop = true;
+        return decision;
+      }
       if (trashed.entry !== null) decision.trash.push(trashed.entry);
-      baseInTrash = trashed.where !== "unreadable";
       record.base = null;
     }
     // Section 9: when the trash cannot take the kept-aside clearing's copy,
@@ -1591,9 +1633,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // r7a rule 3 (line 270) in rebirth: the base went to the trash above;
       // the note is marked (line 244) on the same condition as there: the
       // base was held, the last synced state was not a tombstone, and the
-      // texts differ. An unreadable base: no copy was made and no mark (the
-      // device cannot tell).
-      if (baseWasHeld && baseInTrash && !cameFromTombstone) addMark(record, "earlier-text-in-trash");
+      // texts differ.
+      if (baseWasHeld && !cameFromTombstone) addMark(record, "earlier-text-in-trash");
       const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
       check();
       if (!taken) return trashFullStop(record, decision);
@@ -1806,7 +1847,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           baseText = decodeUtf8(baseOpen.plaintext);
         } catch (error) {
           if (error instanceof Stop || error instanceof AccountMoved) throw error;
-          baseText = null; // U1: a base that does not open: the device cannot tell, rule 3 holds
+          baseText = null; // U1: a base that does not open: the change waits, below
         }
       }
       if (record.base === null || record.server?.deleted || baseText === null) {
@@ -1816,20 +1857,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // device, the copy the delete made is there. When a copy is on disk
         // after the rule (made, or there already), the note is marked
         // earlier-text-in-trash (line 257: the mark of a rule is set when its
-        // copy is on disk). A base whose text cannot be read keeps the copy
-        // of today, and gets no mark: the device cannot tell.
+        // copy is on disk). A base that does not open never goes to the trash:
+        // it stays on the device, and the change waits.
         if (record.base !== null) {
           const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
           check();
           if (trashed.where === "trash-full") return trashFullStop(record, decision);
-          if (trashed.entry !== null) decision.trash.push(trashed.entry);
           if (trashed.where === "unreadable") {
-            if (!(await trashHasRoom(check, vaultId, decision.trash, 1, record.base.blob.byteLength))) return trashFullStop(record, decision);
-            decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
-            check();
-          } else {
-            addMark(record, "earlier-text-in-trash");
+            decision.unreadableStop = true;
+            return decision;
           }
+          if (trashed.entry !== null) decision.trash.push(trashed.entry);
+          addMark(record, "earlier-text-in-trash");
           record.base = null;
         }
         // Section 9: when the trash cannot take the kept-aside clearing's
@@ -1887,8 +1926,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
       check();
       if (trashed.where === "trash-full") return trashFullStop(record, decision);
+      if (trashed.where === "unreadable") {
+        decision.unreadableStop = true;
+        return decision;
+      }
       if (trashed.entry !== null) decision.trash.push(trashed.entry);
-      if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
+      addMark(record, "earlier-text-in-trash");
       // Section 9: when the trash cannot take the kept-aside clearing's
       // copy, nothing of the rule is carried out.
       if (record.aside !== null && !(await trashHasRoom(check, vaultId, decision.trash, 1, record.aside.blob.byteLength))) return trashFullStop(record, decision);
@@ -1918,9 +1961,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // its text is another text than the text of the last version the device
     // synced, that container goes to the trash first, in this same commit,
     // and the note is marked: an earlier text is in the trash. The same text:
-    // nothing is replaced, no copy and no mark. A base whose text cannot be
-    // read: no copy and no mark (the device cannot tell). After a tombstone
-    // no copy is made (line 248): the note comes back after a delete.
+    // nothing is replaced, no copy and no mark. A base that does not open: the
+    // device cannot tell, so it stays on the device and the change waits. After
+    // a tombstone no copy is made (line 248): the note comes back after a delete.
     if (!cameBackAfterDelete && record.base !== null && record.server !== null) {
       let baseText: string | null = null;
       try {
@@ -1929,14 +1972,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         baseText = decodeUtf8(baseOpen.plaintext);
       } catch (error) {
         if (error instanceof Stop || error instanceof AccountMoved) throw error;
-        baseText = null; // U1: a base that does not open: the device cannot tell
+        baseText = null; // U1: a base that does not open: the change waits
       }
-      if (baseText !== null && !sameTextWithoutCount(text, baseText)) {
+      if (baseText === null) {
+        decision.unreadableStop = true;
+        return decision;
+      }
+      if (!sameTextWithoutCount(text, baseText)) {
         const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
         check();
         if (trashed.where === "trash-full") return trashFullStop(record, decision);
+        if (trashed.where === "unreadable") {
+          decision.unreadableStop = true;
+          return decision;
+        }
         if (trashed.entry !== null) decision.trash.push(trashed.entry);
-        if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
+        addMark(record, "earlier-text-in-trash");
       }
     }
     if (!(await takeRemote(check, vaultId, record, remote, digest, count, decision.trash))) return trashFullStop(record, decision);
@@ -1948,6 +1999,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function applyRemote(check: Check, vaultId: string, stored: StoredItem | null, remote: ItemDto, report: Report): Promise<Decision> {
     const record = stored === null ? freshRecord(vaultId, remote.id) : stored;
     const before = snapshotOf(record);
+    // A last synced version that does not open is taken back from a trash copy
+    // of the same container, when there is one that opens: every road below
+    // compares with it. A version the device has already is not a change.
+    if (remote.deleted || !holdsBase(record) || remote.revision > record.server.revision) {
+      await baseOpens(check, vaultId, record);
+      check();
+    }
     const decision = remote.deleted ? await applyTombstone(vaultId, record, remote, check) : await applyLive(check, vaultId, record, remote, report);
     check();
     decision.note = { record, before };
@@ -1955,6 +2013,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     else if (decision.unreadableStop === true) {
       decision.trash = []; // the rule is not carried out in any part
       giveBack(record, before, "unreadable");
+    } else if (record.pendingDelete === null && record.marks.some(isWaitMark)) {
+      // The version ended a delete that waited, or took the place of a
+      // container that did not open. The mark that said why goes with it,
+      // unless the note is on the list of the changes that wait.
+      const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
+      check();
+      if (!waiting.includes(record.id)) await waitIsOver(check, decision);
     }
     return decision;
   }
@@ -2030,6 +2095,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           report.skipped += 1;
           continue;
         }
+        if (waiting.includes(remote.id)) await waitIsOver(check, decision);
         decidedIds.add(remote.id);
         if (decision.changed) report.pulled += 1;
         report.refused += decision.refused;
@@ -2084,6 +2150,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       try {
         again = await applyRemote(check, vaultId, stored, fetched.value, report);
         check();
+        await waitIsOver(check, again);
       } catch (error) {
         if (error instanceof Stop) throw error;
         if (error instanceof AccountMoved) throw error;
@@ -2321,6 +2388,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         check();
         record.server = metaOf(result.value.meta);
         record.pending = null;
+        // The note holds the version that was opened for this push, and nothing else.
+        if (!((await requireVault(check, vaultId)).reAsk ?? []).includes(record.id)) dropWaitMarks(record);
         record.updatedAt = now();
         await store.commit({ vaultId, items: [record] });
         check();
@@ -2468,6 +2537,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.base = null;
       record.server = meta;
       record.pendingDelete = null;
+      dropWaitMarks(record);
       record.updatedAt = now();
       try {
         await store.commit({ vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
@@ -2499,6 +2569,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       report.pushed += 1;
     };
+    // When the last synced version does not open, the note takes the good
+    // container of its trash copy back, so the delete goes on with that one.
+    const opens = await baseOpens(check, vaultId, record);
+    check();
     // Section 9: "every trash copy a delete needs is written ... before
     // anything is sent, and the delete is sent only when they are on disk". A
     // delete an older app stored can lack the copy of the last synced version.
@@ -2526,8 +2600,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
     }
     // Section 9: "Every trash copy opens". No delete is sent on a copy that
-    // does not: it would be the only one left.
-    if (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete)))) {
+    // does not: it would be the only one left. Nor when the user removed the
+    // copy and the last synced version does not open: that container stays on
+    // the device, and the delete waits.
+    if (!opens || (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete))))) {
       await deleteWaits(snapshotOf(record), "unreadable");
       return [];
     }
@@ -3008,11 +3084,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     saveNote: (vaultId, id, text, writtenOn) => queued(vaultId, async (check) => {
-      await requireVault(check, vaultId);
+      const vault = await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
       check();
       if (existing === null) throw new Stop("not-found");
+      // The save drops a waiting delete and removes the trash copy it made. When
+      // that copy is the only one that opens, the note takes it back first. When
+      // it cannot be read now, it is not removed: the next read can work.
+      const opens = existing.pendingDelete === null || (await baseOpens(check, vaultId, existing));
       const prepared = await prepareSave(vaultId, text, existing, id, check);
       check();
       if (!prepared.ok) throw new Stop(prepared.code);
@@ -3039,12 +3119,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const commitAsToday = async (pending: StoredPending): Promise<{ kind: "saved"; count: number }> => {
         const change: VaultCommit = {
           vaultId,
-          items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
+          items: [{ ...existing, pending, pendingDelete: null, marks: marksAfterSave(vault, existing), updatedAt: now() }],
         };
-        // The last synced version is held again, so its trash copy goes. An
-        // edit that the delete put in the trash is not live again: its copy stays.
+        // The last synced version is held again, so its trash copy goes, but
+        // only when the version the note holds opens. An edit that the delete put in the trash is not live again: its copy stays.
         const ofBase = existing.pendingDelete?.ofPending === true ? existing.pendingDelete.baseEntryId : existing.pendingDelete?.trashEntryId;
-        if (ofBase !== undefined) change.removedTrash = [ofBase];
+        if (ofBase !== undefined && opens) change.removedTrash = [ofBase];
         await store.commit(change);
         check();
         return { kind: "saved", count: pending.count };
@@ -3097,7 +3177,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     deleteNote: (vaultId, id) => queued(vaultId, async (check) => {
-      await requireVault(check, vaultId);
+      const vault = await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
       check();
@@ -3116,7 +3196,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const shown = await shownCopyForDelete(check, vaultId, existing, existing.pending);
           await commitDelete(check, {
             vaultId,
-            items: [{ ...existing, pending: null, marks: [], updatedAt: now() }],
+            items: [{ ...existing, pending: null, marks: marksAfterSave(vault, existing), updatedAt: now() }],
             trash: shown.trash,
           });
           return { trashEntryId: shown.entryId };
@@ -3178,6 +3258,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // record with a waiting delete still holds its base.
       const waiting = existing?.pendingDelete ?? null;
       if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
+        // Its trash copies go below. When the one of the last synced version is
+        // the only one that opens, the note takes it back first. When that one
+        // cannot be read now, it stays in the trash and the note is marked: the
+        // next read can work.
+        const opens = await baseOpens(check, vaultId, existing);
+        // A mark that said why the delete waited goes with the delete. One that
+        // a change from the server still needs stays, and so does the one of a
+        // last synced version that does not open.
+        const vault = await requireVault(check, vaultId);
+        if (!(vault.reAsk ?? []).includes(existing.id)) {
+          dropWaitMarks(existing, opens);
+        }
+        if (!opens) addMark(existing, "unreadable");
+        const ofBase = waiting.ofPending === true ? waiting.baseEntryId : waiting.trashEntryId;
         // When the user had an edit that was not pushed, it is given back from
         // its entry in this same commit, whichever of the two entries the user
         // picked: the note is as it was before the delete, the edit included.
@@ -3193,7 +3287,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         await store.commit({
           vaultId,
           items: [record],
-          removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined),
+          removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined).filter((one) => opens || one !== ofBase),
         });
         check();
         return { kind: "cancelled" };
