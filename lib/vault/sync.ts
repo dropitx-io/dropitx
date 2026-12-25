@@ -939,13 +939,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * and the note is marked. The trash copy of the last synced version stays.
    * An edit that was not pushed when the user deleted is a live text again:
    * it is the pending of the note, its trash copy is removed again, and the
-   * three rules of "Conflicts" hold for it. A last synced version that does
-   * not open any more is taken from its trash copy; false when there is none,
-   * so the change waits.
+   * three rules of "Conflicts" hold for it.
+   *
+   * "The container a device had before a delete ... stays in the trash for its
+   * 30 days, also when the delete is dropped because the item changed": that
+   * holds for each of the three rules, so a delete without that copy (one an
+   * older app stored) writes it here, before a rule can let the container go.
+   * A last synced version that does not open any more is taken from its trash
+   * copy. Every answer but "dropped" is a stop: the change waits.
    */
-  async function dropWaitingDelete(check: Check, vaultId: string, record: StoredItem, decision: Decision): Promise<boolean> {
+  async function dropWaitingDelete(check: Check, vaultId: string, record: StoredItem, decision: Decision): Promise<"dropped" | "trash-full" | "unreadable"> {
     const waiting = record.pendingDelete;
-    if (waiting === null) return true;
+    if (waiting === null) return "dropped";
     const entries = await waitingDeleteEntries(check, vaultId, waiting);
     record.pendingDelete = null;
     addMark(record, "not-deleted-changed");
@@ -954,11 +959,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.pending = editOfDelete(edit, record.server?.revision ?? 0);
       decision.removedTrash.push(edit.entryId);
     }
-    if (record.base === null || (await saveCountOf(check, record.id, record.base)) !== null) return true;
+    if (record.base === null) return "dropped";
     const copy = entries.find((one) => one !== edit);
-    if (copy === undefined || (await saveCountOf(check, record.id, copy)) === null) return false;
-    record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
-    return true;
+    if ((await saveCountOf(check, record.id, record.base)) === null) {
+      if (copy === undefined || (await saveCountOf(check, record.id, copy)) === null) return "unreadable";
+      record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
+      return "dropped";
+    }
+    if (copy !== undefined) return "dropped";
+    const made = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
+    if (made === "trash-full" || made === "unreadable") return made;
+    if (made !== null) decision.trash.push(made);
+    return "dropped";
   }
 
   /**
@@ -1496,7 +1508,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // is a tombstone, and here the delete never reached the server.
     const hadWaitingDelete = record.pendingDelete !== null;
     const cameFromTombstone = record.server !== null && record.server.deleted;
-    if (!(await dropWaitingDelete(check, vaultId, record, decision))) {
+    const dropped = await dropWaitingDelete(check, vaultId, record, decision);
+    if (dropped === "trash-full") return trashFullStop(record, decision);
+    if (dropped === "unreadable") {
       decision.unreadableStop = true;
       return decision;
     }
@@ -1750,7 +1764,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // it is in the trash already (line 257). The note is marked: not
     // deleted, because it changed on another device. An edit the user had not
     // pushed is a live text again, and B4 decides for it.
-    if (!(await dropWaitingDelete(check, vaultId, record, decision))) {
+    const dropped = await dropWaitingDelete(check, vaultId, record, decision);
+    if (dropped === "trash-full") return trashFullStop(record, decision);
+    if (dropped === "unreadable") {
       decision.unreadableStop = true;
       return decision;
     }
