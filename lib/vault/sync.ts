@@ -3244,7 +3244,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
         // Its trash copies go below. When the one of the last synced version is
         // the only one that opens, the note takes it back first.
-        await baseOpens(check, vaultId, existing);
+        const opens = await baseOpens(check, vaultId, existing);
+        // A mark that said why the delete waited goes with the delete. One that
+        // a change from the server still needs stays, and so does the one of a
+        // last synced version that does not open.
+        const vault = await requireVault(check, vaultId);
+        if (!(vault.reAsk ?? []).includes(existing.id)) {
+          existing.marks = existing.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
+        }
         // When the user had an edit that was not pushed, it is given back from
         // its entry in this same commit, whichever of the two entries the user
         // picked: the note is as it was before the delete, the edit included.
