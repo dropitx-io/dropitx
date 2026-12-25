@@ -349,29 +349,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return Number.isSafeInteger(value) && value >= 0 ? value : 0;
   }
 
-  /** The trash entry for a container going to the trash, with its count. */
-  async function trashEntryOf(check: Check, vaultId: string, id: string, blob: Uint8Array, dekWrapped: string, tombstoneRevision: number | null, fallbackCount: number): Promise<TrashEntry> {
-    let count = fallbackCount;
-    try {
-      count = await countOfContainer(check, blob, dekWrapped);
-      check();
-    } catch (error) {
-      if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      // keep the fallback
-    }
-    return {
-      entryId: newId(),
-      vaultId,
-      itemId: id,
-      blob: copyBytes(blob),
-      dekWrapped,
-      count,
-      deletedAt: now(),
-      tombstoneRevision,
-      digest: await sha256hex(check, blob),
-    };
-  }
-
   /** The record as it is now, to give back when a road stops. The bytes are shared: no road changes them in place. */
   function snapshotOf(record: StoredItem): StoredItem {
     return { ...record, marks: [...record.marks], answered: [...record.answered] };
@@ -1576,7 +1553,6 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const remoteBlob = remote.blob ?? new Uint8Array();
     const remoteDek = remote.dek_wrapped ?? "";
     let baseWasHeld = false;
-    let baseInTrash = false;
     if (record.base !== null) {
       baseWasHeld = true;
       // r7a line 257: a rule sends nothing to the trash when a copy of that
@@ -1585,8 +1561,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
       check();
       if (trashed.where === "trash-full") return trashFullStop(record, decision);
+      if (trashed.where === "unreadable") {
+        // Section 9: a container that does not open never goes to the trash.
+        // It stays on the device, and the change waits.
+        decision.unreadableStop = true;
+        return decision;
+      }
       if (trashed.entry !== null) decision.trash.push(trashed.entry);
-      baseInTrash = trashed.where !== "unreadable";
       record.base = null;
     }
     // Section 9: when the trash cannot take the kept-aside clearing's copy,
@@ -1614,9 +1595,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // r7a rule 3 (line 270) in rebirth: the base went to the trash above;
       // the note is marked (line 244) on the same condition as there: the
       // base was held, the last synced state was not a tombstone, and the
-      // texts differ. An unreadable base: no copy was made and no mark (the
-      // device cannot tell).
-      if (baseWasHeld && baseInTrash && !cameFromTombstone) addMark(record, "earlier-text-in-trash");
+      // texts differ.
+      if (baseWasHeld && !cameFromTombstone) addMark(record, "earlier-text-in-trash");
       const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
       check();
       if (!taken) return trashFullStop(record, decision);
@@ -1829,7 +1809,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           baseText = decodeUtf8(baseOpen.plaintext);
         } catch (error) {
           if (error instanceof Stop || error instanceof AccountMoved) throw error;
-          baseText = null; // U1: a base that does not open: the device cannot tell, rule 3 holds
+          baseText = null; // U1: a base that does not open: the change waits, below
         }
       }
       if (record.base === null || record.server?.deleted || baseText === null) {
@@ -1839,20 +1819,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // device, the copy the delete made is there. When a copy is on disk
         // after the rule (made, or there already), the note is marked
         // earlier-text-in-trash (line 257: the mark of a rule is set when its
-        // copy is on disk). A base whose text cannot be read keeps the copy
-        // of today, and gets no mark: the device cannot tell.
+        // copy is on disk). A base that does not open never goes to the trash:
+        // it stays on the device, and the change waits.
         if (record.base !== null) {
           const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
           check();
           if (trashed.where === "trash-full") return trashFullStop(record, decision);
-          if (trashed.entry !== null) decision.trash.push(trashed.entry);
           if (trashed.where === "unreadable") {
-            if (!(await trashHasRoom(check, vaultId, decision.trash, 1, record.base.blob.byteLength))) return trashFullStop(record, decision);
-            decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, null, record.highestCount ?? 0));
-            check();
-          } else {
-            addMark(record, "earlier-text-in-trash");
+            decision.unreadableStop = true;
+            return decision;
           }
+          if (trashed.entry !== null) decision.trash.push(trashed.entry);
+          addMark(record, "earlier-text-in-trash");
           record.base = null;
         }
         // Section 9: when the trash cannot take the kept-aside clearing's
@@ -1910,8 +1888,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
       check();
       if (trashed.where === "trash-full") return trashFullStop(record, decision);
+      if (trashed.where === "unreadable") {
+        decision.unreadableStop = true;
+        return decision;
+      }
       if (trashed.entry !== null) decision.trash.push(trashed.entry);
-      if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
+      addMark(record, "earlier-text-in-trash");
       // Section 9: when the trash cannot take the kept-aside clearing's
       // copy, nothing of the rule is carried out.
       if (record.aside !== null && !(await trashHasRoom(check, vaultId, decision.trash, 1, record.aside.blob.byteLength))) return trashFullStop(record, decision);
@@ -1941,9 +1923,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // its text is another text than the text of the last version the device
     // synced, that container goes to the trash first, in this same commit,
     // and the note is marked: an earlier text is in the trash. The same text:
-    // nothing is replaced, no copy and no mark. A base whose text cannot be
-    // read: no copy and no mark (the device cannot tell). After a tombstone
-    // no copy is made (line 248): the note comes back after a delete.
+    // nothing is replaced, no copy and no mark. A base that does not open: the
+    // device cannot tell, so it stays on the device and the change waits. After
+    // a tombstone no copy is made (line 248): the note comes back after a delete.
     if (!cameBackAfterDelete && record.base !== null && record.server !== null) {
       let baseText: string | null = null;
       try {
@@ -1952,14 +1934,22 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         baseText = decodeUtf8(baseOpen.plaintext);
       } catch (error) {
         if (error instanceof Stop || error instanceof AccountMoved) throw error;
-        baseText = null; // U1: a base that does not open: the device cannot tell
+        baseText = null; // U1: a base that does not open: the change waits
       }
-      if (baseText !== null && !sameTextWithoutCount(text, baseText)) {
+      if (baseText === null) {
+        decision.unreadableStop = true;
+        return decision;
+      }
+      if (!sameTextWithoutCount(text, baseText)) {
         const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, {}, decision.trash);
         check();
         if (trashed.where === "trash-full") return trashFullStop(record, decision);
+        if (trashed.where === "unreadable") {
+          decision.unreadableStop = true;
+          return decision;
+        }
         if (trashed.entry !== null) decision.trash.push(trashed.entry);
-        if (trashed.where !== "unreadable") addMark(record, "earlier-text-in-trash");
+        addMark(record, "earlier-text-in-trash");
       }
     }
     if (!(await takeRemote(check, vaultId, record, remote, digest, count, decision.trash))) return trashFullStop(record, decision);
@@ -1971,6 +1961,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function applyRemote(check: Check, vaultId: string, stored: StoredItem | null, remote: ItemDto, report: Report): Promise<Decision> {
     const record = stored === null ? freshRecord(vaultId, remote.id) : stored;
     const before = snapshotOf(record);
+    // A last synced version that does not open is taken back from a trash copy
+    // of the same container, when there is one that opens: every road below
+    // compares with it. A version the device has already is not a change.
+    if (remote.deleted || !holdsBase(record) || remote.revision > record.server.revision) {
+      await baseOpens(check, vaultId, record);
+      check();
+    }
     const decision = remote.deleted ? await applyTombstone(vaultId, record, remote, check) : await applyLive(check, vaultId, record, remote, report);
     check();
     decision.note = { record, before };
