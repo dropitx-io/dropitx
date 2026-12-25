@@ -792,6 +792,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * The server said it has no such item, and the record leaves this device:
+   * no change is left to carry out, so the id waits no more. For the commit
+   * that removes the record.
+   */
+  async function waitEnds(check: Check, vaultId: string, id: string): Promise<Pick<VaultCommit, "reAsk">> {
+    const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
+    check();
+    return waiting.includes(id) ? { reAsk: waiting.filter((one) => one !== id) } : {};
+  }
+
+  /**
    * r7 line 245: at most 100 versions aside in one vault. Run where a commit
    * writes asides: when the vault would then hold more than 100 records with
    * an aside, the one kept first (the smallest keptAt; the smaller id breaks a
@@ -1959,7 +1970,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // "A read that fails changes nothing: the item is asked for again in
         // the next run." An answer about this one item does not stop the
         // others; every other refusal ends the run, as for a page.
-        if (fetched.refusal.code === "item_not_found") notOnServer.add(id);
+        if (fetched.refusal.code === "item_not_found") {
+          notOnServer.add(id);
+          // Neither the server nor this device has the item: nothing waits.
+          const held = await store.getItem(vaultId, id);
+          check();
+          if (held === null) {
+            waiting = waiting.filter((one) => one !== id);
+            await store.commit({ vaultId, reAsk: waiting });
+            check();
+          }
+        }
         if (fetched.refusal.code === "item_not_found" || fetched.refusal.code === "bad_response" || fetched.refusal.code === "server_error") continue;
         await stopForRefusal(check, fetched.refusal, vaultId);
         throw new Stop("internal"); // stopForRefusal never returns
@@ -2139,7 +2160,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const change: VaultCommit = { vaultId };
     if (made.copyRecord !== null) {
       change.items = [made.copyRecord];
-      if (removed) change.removedItems = [record.id];
+      if (removed) Object.assign(change, { removedItems: [record.id] }, await waitEnds(check, vaultId, record.id));
       else change.items.push(record);
     } else {
       // No copy could be named: the pending stays (neverPush), so the record stays.
@@ -2365,12 +2386,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // item is removed, and the entries the delete made stay as they are
     // (contract section 9). The kept-aside version goes to the trash first, as
     // on every clearing road (Low-1 of 22 Dec).
-    const removeItemNoRow = async (): Promise<void> => {
+    const removeItemNoRow = async (ended: Pick<VaultCommit, "reAsk"> = {}): Promise<void> => {
       const trash: TrashEntry[] = [];
       const before = snapshotOf(record);
       if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits(before);
       try {
-        await store.commit({ vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}) });
+        await store.commit({ vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}), ...ended });
       } catch (error) {
         check();
         if (trash.length === 0) throw error;
@@ -2457,7 +2478,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (current === null) {
           // The server has no row: as for r = 0.
-          await removeItemNoRow();
+          await removeItemNoRow(await waitEnds(check, vaultId, record.id));
           return;
         }
         // A live item: the current is judged first, with the delete untouched.
@@ -2475,7 +2496,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       if (refusal.code === "item_not_found") {
         // The server has no row: as for r = 0.
-        await removeItemNoRow();
+        await removeItemNoRow(await waitEnds(check, vaultId, record.id));
         return;
       }
       if (refusal.code === "rate_limited") await stopRateLimited(refusal);
