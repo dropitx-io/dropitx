@@ -465,8 +465,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * the trash when a copy of that container is in the trash already
    * (line 257): the check is the digest for the same item, over the store
    * and over the entries this decision made already; `thereId` is the entry
-   * that holds it. "unreadable" makes no entry: the caller decides what that
-   * means for its rule.
+   * that holds it. An entry that does not open is no copy, whatever its digest
+   * says: the good container takes its place under the same entryId, so the
+   * place is there also when the trash is full. "unreadable" makes no entry:
+   * the caller decides what that means for its rule.
    */
   async function trashContainerCopy(
     check: Check,
@@ -483,28 +485,30 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const sameCopy = (entry: TrashEntry): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
     const stored = await store.listTrash(vaultId);
     check();
-    const there = stored.find(sameCopy) ?? madeHere.find(sameCopy);
-    if (there !== undefined) return { entry: null, where: "already-there", thereId: there.entryId };
+    const madeAlready = madeHere.find(sameCopy); // made from a container that opens
+    if (madeAlready !== undefined) return { entry: null, where: "already-there", thereId: madeAlready.entryId };
+    const there = stored.filter(sameCopy);
+    for (const one of there) if ((await saveCountOf(check, itemId, one)) !== null) return { entry: null, where: "already-there", thereId: one.entryId };
+    const damaged = there[0];
     // Section 9: no container over the size limit of section 3 is kept in the
     // trash, and the bound of 1,000 copies and 1 GiB holds. When the copy
     // cannot be added, the rule that needs it is not carried out.
     if (container.blob.byteLength > MAX_CONTAINER_BYTES) return { entry: null, where: "trash-full" };
-    if (!(await trashHasRoom(check, vaultId, madeHere, 1, container.blob.byteLength))) return { entry: null, where: "trash-full" };
-    return {
-      entry: {
-        entryId: newId(),
-        vaultId,
-        itemId,
-        blob: copyBytes(container.blob),
-        dekWrapped,
-        count,
-        deletedAt: now(),
-        tombstoneRevision: opts.tombstoneRevision ?? null,
-        digest,
-        ...(opts.label !== undefined ? { label: opts.label } : {}),
-      },
-      where: "made",
+    const entry: TrashEntry = {
+      ...damaged,
+      entryId: damaged?.entryId ?? newId(),
+      vaultId,
+      itemId,
+      blob: copyBytes(container.blob),
+      dekWrapped,
+      count,
+      deletedAt: now(),
+      tombstoneRevision: opts.tombstoneRevision ?? damaged?.tombstoneRevision ?? null,
+      digest,
+      ...(opts.label !== undefined ? { label: opts.label } : {}),
     };
+    if (!(await trashHasRoom(check, vaultId, [...madeHere, entry], 0, 0))) return { entry: null, where: "trash-full" };
+    return { entry, where: "made" };
   }
 
   /**
@@ -944,7 +948,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * "The container a device had before a delete ... stays in the trash for its
    * 30 days, also when the delete is dropped because the item changed": that
    * holds for each of the three rules, so a delete without that copy (one an
-   * older app stored) writes it here, before a rule can let the container go.
+   * older app stored, or a copy that does not open) writes it here, before a rule can let the container go.
    * A last synced version that does not open any more is taken from its trash
    * copy. Every answer but "dropped" is a stop: the change waits.
    */
@@ -966,7 +970,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
       return "dropped";
     }
-    if (copy !== undefined) return "dropped";
+    if (copy !== undefined && (await saveCountOf(check, record.id, copy)) !== null) return "dropped";
     const made = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
     if (made === "trash-full" || made === "unreadable") return made;
     if (made !== null) decision.trash.push(made);
