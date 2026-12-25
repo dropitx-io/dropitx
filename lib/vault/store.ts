@@ -49,6 +49,7 @@ export type SyncMark =
   | "another-note"             // r7: a container of another note came under this id; it got nothing, as a replay
   | "push-stopped"             // r7: the third push request of a run got a 409; its body is left for the next run
   | "not-deleted-changed"      // r7: the delete met a changed version and was dropped; the note is back
+  | "edit-is-conflict-copy"    // section 9: the edit of a delete that was dropped is a conflict copy now
   | "earlier-text-in-trash"    // r7a: a version from the server took the note with another text; the earlier text is in the trash
   | "aside-refused-gone"       // r7a: a version kept aside made room and did not open; no trash copy was made
   | "unreadable"               // a container of this device does not open; its text is in the trash or the version was skipped

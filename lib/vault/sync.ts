@@ -961,6 +961,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return true;
   }
 
+  /**
+   * Section 9, "Deletes": "When the edit becomes a conflict copy, the note is
+   * marked". Every save clears the marks, so a pending next to the mark of the
+   * dropped delete is the edit of that delete.
+   */
+  function markEditOfDelete(record: StoredItem): void {
+    if (record.marks.includes("not-deleted-changed")) addMark(record, "edit-is-conflict-copy");
+  }
+
   /** The edit a waiting delete put in the trash, as the pending it was before the delete. */
   function editOfDelete(edit: TrashEntry, pushAtRevision: number): StoredPending {
     return {
@@ -1572,7 +1581,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (!taken) return trashFullStop(record, decision);
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
       decision.copyId = made.copyId;
-      if (made.copyId !== null) report.conflictCopies += 1;
+      if (made.copyId !== null) {
+        report.conflictCopies += 1;
+        markEditOfDelete(record);
+      }
       return decision;
     }
     await take();
@@ -1809,7 +1821,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (!taken) return trashFullStop(record, decision);
         if (made.copyRecord !== null) decision.records.push(made.copyRecord);
         decision.copyId = made.copyId;
-        if (made.copyId !== null) report.conflictCopies += 1;
+        if (made.copyId !== null) {
+          report.conflictCopies += 1;
+          markEditOfDelete(record);
+        }
         return decision;
       }
       if (sameTextWithoutCount(text, baseText)) {
@@ -1863,7 +1878,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (!taken) return trashFullStop(record, decision);
       if (made.copyRecord !== null) decision.records.push(made.copyRecord);
       decision.copyId = made.copyId;
-      if (made.copyId !== null) report.conflictCopies += 1;
+      if (made.copyId !== null) {
+        report.conflictCopies += 1;
+        markEditOfDelete(record);
+      }
       return decision;
     }
 
