@@ -3136,7 +3136,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         };
         record.pendingDelete = null;
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record], removedTrash: [entryId] });
+        // Section 9: "A trash copy that comes back stays in the trash for the rest of its 30 days."
+        await store.commit({ vaultId, items: [record] });
         check();
         return { kind: "restored", path };
       }
@@ -3174,7 +3175,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         copyOf: entry.itemId,
         neverPush: false,
       };
-      await store.commit({ vaultId, items: [copyRecord], removedTrash: [entryId] });
+      await store.commit({ vaultId, items: [copyRecord] }); // the trash copy stays, as above
       check();
       return { kind: "conflict-copy", copyId: copyRecord.id };
     }),
