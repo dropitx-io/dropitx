@@ -258,6 +258,9 @@ function changeWaits(decision: Decision): boolean {
   return decision.trashFullStop === true || decision.unreadableStop === true;
 }
 
+/** Section 9, "Deletes": a change or a delete was not carried out, and the note is marked with the reason. */
+const isWaitMark = (mark: SyncMark): boolean => mark === "trash-full" || mark === "unreadable";
+
 function blankReport(): Report {
   return { pulled: 0, merged: 0, conflictCopies: 0, refused: 0, pushed: 0, skipped: 0 };
 }
@@ -318,6 +321,28 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   function addMark(record: StoredItem, mark: SyncMark): void {
     if (!record.marks.includes(mark)) record.marks.push(mark);
+  }
+
+  /**
+   * The marks a note keeps when the user saves it. A save answers every mark
+   * but one: a change from the server that was not carried out still waits
+   * after it, so the note still says why.
+   */
+  function marksAfterSave(vault: StoredVault, record: StoredItem): SyncMark[] {
+    return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
+  }
+
+  /**
+   * The change that waited for this note is carried out: the marks that said
+   * why it waited go in the same commit. A version that was refused is no
+   * change, and a delete of the user that still waits keeps its mark.
+   */
+  function waitIsOver(decision: Decision): void {
+    const record = decision.note?.record;
+    if (record === undefined || changeWaits(decision) || decision.refused > 0 || record.pendingDelete !== null) return;
+    if (!record.marks.some(isWaitMark)) return;
+    record.marks = record.marks.filter((mark) => !isWaitMark(mark));
+    if (!decision.records.includes(record)) decision.records.push(record);
   }
 
   function keyLineValue(raw: string): string {
@@ -2050,6 +2075,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           report.skipped += 1;
           continue;
         }
+        if (waiting.includes(remote.id)) waitIsOver(decision);
         decidedIds.add(remote.id);
         if (decision.changed) report.pulled += 1;
         report.refused += decision.refused;
@@ -2104,6 +2130,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       try {
         again = await applyRemote(check, vaultId, stored, fetched.value, report);
         check();
+        waitIsOver(again);
       } catch (error) {
         if (error instanceof Stop) throw error;
         if (error instanceof AccountMoved) throw error;
@@ -3028,7 +3055,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     saveNote: (vaultId, id, text, writtenOn) => queued(vaultId, async (check) => {
-      await requireVault(check, vaultId);
+      const vault = await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
       check();
@@ -3062,7 +3089,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const commitAsToday = async (pending: StoredPending): Promise<{ kind: "saved"; count: number }> => {
         const change: VaultCommit = {
           vaultId,
-          items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
+          items: [{ ...existing, pending, pendingDelete: null, marks: marksAfterSave(vault, existing), updatedAt: now() }],
         };
         // The last synced version is held again, so its trash copy goes. An
         // edit that the delete put in the trash is not live again: its copy stays.
@@ -3120,7 +3147,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }),
 
     deleteNote: (vaultId, id) => queued(vaultId, async (check) => {
-      await requireVault(check, vaultId);
+      const vault = await requireVault(check, vaultId);
       check();
       const existing = await store.getItem(vaultId, id);
       check();
@@ -3139,7 +3166,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const shown = await shownCopyForDelete(check, vaultId, existing, existing.pending);
           await commitDelete(check, {
             vaultId,
-            items: [{ ...existing, pending: null, marks: [], updatedAt: now() }],
+            items: [{ ...existing, pending: null, marks: marksAfterSave(vault, existing), updatedAt: now() }],
             trash: shown.trash,
           });
           return { trashEntryId: shown.entryId };
