@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import type { TeamMemberRole, TeamRole } from "@/types/team";
 import { TEAM_ROLES } from "@/lib/team-utils";
 import { formatDay } from "@/components/analytics/analytics-format";
@@ -29,22 +30,30 @@ interface TeamMemberRowProps {
 
 export function TeamMemberRow({ userId, displayName, avatarUrl, role, joinedAt, linkCount, viewerRole, isSelf, teamSlug }: TeamMemberRowProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [busy, setBusy] = useState(false);
 
   const canEditRole = viewerRole === "owner" && !isSelf;
   const canRemove = viewerRole === "owner" || isSelf;
 
   async function handleChangeRole(newRole: TeamRole) {
+    if (!stillThisAccount()) return;
     setBusy(true);
     try {
       const res = await authFetch(`/api/dashboard/teams/${teamSlug}/members`, {
         method: "PATCH",
         body: JSON.stringify({ user_id: userId, role: newRole }),
       });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to update role"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to update role");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success(`${displayName} is now ${roleLabel(newRole).toLowerCase()}`);
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to update role");
     } finally {
       setBusy(false);
@@ -52,6 +61,7 @@ export function TeamMemberRow({ userId, displayName, avatarUrl, role, joinedAt, 
   }
 
   async function handleRemove() {
+    if (!stillThisAccount()) return;
     const action = isSelf ? "leave the team" : `remove ${displayName} from the team`;
     if (!confirm(`Are you sure you want to ${action}?`)) return;
 
@@ -61,10 +71,16 @@ export function TeamMemberRow({ userId, displayName, avatarUrl, role, joinedAt, 
         method: "DELETE",
         body: JSON.stringify({ user_id: userId }),
       });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to remove member"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to remove member");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success(isSelf ? "You left the team" : `Removed ${displayName}`);
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to remove member");
     } finally {
       setBusy(false);

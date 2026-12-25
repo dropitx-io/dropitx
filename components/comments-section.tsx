@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { getApiUrl, getAuthHeaders } from "@/lib/api-client";
 import { withSharePassword } from "@/lib/share-password-header";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 
 interface Comment {
   id: string;
@@ -121,6 +122,7 @@ function CommentItem({
   password,
   onReplyPosted,
 }: CommentItemProps) {
+  const stillThisAccount = useStillThisAccount();
   const [showReplyForm, setShowReplyForm] = useState(false);
   const [replyContent, setReplyContent] = useState("");
   const [replyName, setReplyName] = useState("");
@@ -129,11 +131,13 @@ function CommentItem({
 
   const handleReply = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     if (!replyContent.trim()) return;
 
     setSubmitting(true);
     try {
       const authHeaders = await getAuthHeaders();
+      if (!stillThisAccount()) return;
       const body: Record<string, string> = {
         content: replyContent.trim(),
         parent_id: comment.id,
@@ -145,12 +149,14 @@ function CommentItem({
         headers: { ...withSharePassword(authHeaders, password), "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
+      if (!stillThisAccount()) return;
 
       if (!res.ok) {
         throw new Error(await errorDetail(res, "Failed to post reply"));
       }
 
       const newComment: Comment = await res.json();
+      if (!stillThisAccount()) return;
       onReplyPosted(newComment);
       setReplyContent("");
       setReplyName("");
@@ -158,6 +164,7 @@ function CommentItem({
       setShowReplies(true);
       toast.success("Reply posted!");
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to post reply");
     } finally {
       setSubmitting(false);
@@ -266,6 +273,7 @@ function CommentItem({
 }
 
 export function CommentsSection({ slug, isAuthenticated, password }: CommentsSectionProps) {
+  const stillThisAccount = useStillThisAccount();
   const [comments, setComments] = useState<Comment[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -312,11 +320,13 @@ export function CommentsSection({ slug, isAuthenticated, password }: CommentsSec
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     if (!content.trim()) return;
 
     setSubmitting(true);
     try {
       const authHeaders = await getAuthHeaders();
+      if (!stillThisAccount()) return;
       const body: Record<string, string> = { content: content.trim() };
       if (!isAuthenticated && name.trim()) body.author_name = name.trim();
 
@@ -326,17 +336,21 @@ export function CommentsSection({ slug, isAuthenticated, password }: CommentsSec
         body: JSON.stringify(body),
       });
 
+      if (!stillThisAccount()) return;
+
       if (!res.ok) {
         throw new Error(await errorDetail(res, "Failed to post comment"));
       }
 
       const newComment: Comment = await res.json();
+      if (!stillThisAccount()) return;
       setComments((prev) => [newComment, ...prev]);
       setTotal((prev) => prev + 1);
       setContent("");
       setName("");
       toast.success("Comment posted!");
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to post comment");
     } finally {
       setSubmitting(false);

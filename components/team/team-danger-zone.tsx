@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { Field, INPUT, SettingsRow } from "./settings-row";
 
 interface TeamDangerZoneProps {
@@ -18,19 +19,27 @@ interface TeamDangerZoneProps {
 /** Delete the team, confirmed by typing its slug. */
 export function TeamDangerZone({ team, consequence }: TeamDangerZoneProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
   const [deleting, setDeleting] = useState(false);
 
   async function handleDelete() {
+    if (!stillThisAccount()) return;
     setDeleting(true);
     try {
       const res = await authFetch(`/api/dashboard/teams/${team.slug}`, { method: "DELETE" });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to delete team"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to delete team");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success(`Deleted ${team.name}`);
       router.push("/dashboard/teams");
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to delete team");
       setDeleting(false);
     }

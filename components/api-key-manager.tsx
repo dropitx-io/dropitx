@@ -10,6 +10,7 @@ import { CircleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { formatDay } from "@/components/analytics/analytics-format";
 import { Bar } from "@/components/analytics/loading-blocks";
 import { CreateKeyDialog } from "@/components/team/create-key-dialog";
@@ -20,6 +21,7 @@ import type { components } from "@/lib/api-types";
 type ApiKey = components["schemas"]["ApiKeyResponse"];
 
 export function ApiKeyManager({ team }: { team?: { id: string; name: string } }) {
+  const stillThisAccount = useStillThisAccount();
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -44,14 +46,21 @@ export function ApiKeyManager({ team }: { team?: { id: string; name: string } })
   }, [fetchKeys]);
 
   async function handleRevoke(key: ApiKey) {
+    if (!stillThisAccount()) return;
     if (!confirm(`Revoke "${key.name}"? Anything using ${key.key_prefix}... stops working at once. This can't be undone.`)) return;
     setRevokingId(key.id);
     try {
       const res = await authFetch(`/api/v1/keys/${key.id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to revoke key"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to revoke key");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success(`Revoked ${key.name}`);
       setKeys((prev) => prev?.filter((k) => k.id !== key.id) ?? null);
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to revoke key");
     } finally {
       setRevokingId(null);

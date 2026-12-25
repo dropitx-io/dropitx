@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { CopyLinkButton } from "@/components/analytics/copy-link-button";
 import { Field, INPUT } from "./settings-row";
 
@@ -19,6 +20,7 @@ interface CreateKeyDialogProps {
 
 /** Names a key and picks who it acts as, then shows the raw key once; the API stores only its hash. */
 export function CreateKeyDialog({ open, onOpenChange, team, onCreated }: CreateKeyDialogProps) {
+  const stillThisAccount = useStillThisAccount();
   const [name, setName] = useState("");
   const [scope, setScope] = useState<"team" | "personal">(team ? "team" : "personal");
   const [error, setError] = useState<string | null>(null);
@@ -36,6 +38,7 @@ export function CreateKeyDialog({ open, onOpenChange, team, onCreated }: CreateK
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    if (!stillThisAccount()) return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError("Give the key a name so you can tell it apart later.");
@@ -47,11 +50,18 @@ export function CreateKeyDialog({ open, onOpenChange, team, onCreated }: CreateK
         method: "POST",
         body: JSON.stringify({ name: trimmed, ...(scope === "team" && team ? { team_id: team.id } : {}) }),
       });
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Failed to create key"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Failed to create key");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       const body = (await res.json()) as { name: string; key: string };
+      if (!stillThisAccount()) return;
       setCreated({ name: body.name, key: body.key });
       onCreated();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : "Failed to create key");
     } finally {
       setCreating(false);

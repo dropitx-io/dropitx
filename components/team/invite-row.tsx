@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 import { formatDay } from "@/components/analytics/analytics-format";
 import type { TeamInvite } from "@/types/team";
 import { PersonAvatar } from "./person-avatar";
@@ -24,16 +25,24 @@ interface InviteRowProps {
 /** A pending invite as a member-table row: dashed avatar, its status pill, and Resend / Revoke. */
 export function InviteRow({ invite, teamSlug, invitedBy, canManage, expired }: InviteRowProps) {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [busy, setBusy] = useState(false);
 
   async function act(path: string, init: RequestInit, done: string, failed: string) {
+    if (!stillThisAccount()) return;
     setBusy(true);
     try {
       const res = await authFetch(path, init);
-      if (!res.ok) throw new Error(await apiErrorDetail(res, failed));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, failed);
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       toast.success(done);
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       toast.error(err instanceof Error ? err.message : failed);
     } finally {
       setBusy(false);

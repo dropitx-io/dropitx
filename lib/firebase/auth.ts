@@ -11,16 +11,10 @@ import {
   signOut as firebaseSignOut,
   updateProfile,
   onAuthStateChanged as onAuthStateChangedImpl,
-  setPersistence,
-  browserLocalPersistence,
   type Unsubscribe,
   type User,
 } from "firebase/auth";
 import { auth } from "./client";
-
-setPersistence(auth, browserLocalPersistence).catch(() => {
-  // Non-fatal: ephemeral persistence still allows sign-in.
-});
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope("profile");

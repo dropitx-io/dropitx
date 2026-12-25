@@ -5,21 +5,30 @@ import { useRouter } from "next/navigation";
 import { UserRoundCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { apiErrorDetail, authFetch } from "@/lib/api-client";
+import { useStillThisAccount } from "@/lib/use-still-this-account";
 
 /** Shown when the API does not know the signed-in account yet; Retry provisions it and reloads. */
 export function AccountSetupState() {
   const router = useRouter();
+  const stillThisAccount = useStillThisAccount();
   const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleRetry() {
+    if (!stillThisAccount()) return;
     setRetrying(true);
     setError(null);
     try {
       const res = await authFetch("/api/auth/session");
-      if (!res.ok) throw new Error(await apiErrorDetail(res, "Account setup failed"));
+      if (!stillThisAccount()) return;
+      if (!res.ok) {
+        const message = await apiErrorDetail(res, "Account setup failed");
+        if (!stillThisAccount()) return;
+        throw new Error(message);
+      }
       router.refresh();
     } catch (err) {
+      if (!stillThisAccount()) return;
       setError(err instanceof Error ? err.message : "Account setup failed");
     } finally {
       setRetrying(false);

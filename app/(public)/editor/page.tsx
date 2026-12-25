@@ -26,9 +26,10 @@ export default async function EditorPage() {
         return null;
       })
     : null;
-  if (shell) {
+  if (session && shell) {
     return (
       <DashboardShell
+        account={session.uid}
         user={shell.user}
         teams={shell.teams}
         storageUsedBytes={shell.storageUsedBytes}
