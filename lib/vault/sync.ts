@@ -935,6 +935,46 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * Section 9, "Deletes": a delete that meets a changed version is dropped,
+   * and the note is marked. The trash copy of the last synced version stays.
+   * An edit that was not pushed when the user deleted is a live text again:
+   * it is the pending of the note, its trash copy is removed again, and the
+   * three rules of "Conflicts" hold for it. A last synced version that does
+   * not open any more is taken from its trash copy; false when there is none,
+   * so the change waits.
+   */
+  async function dropWaitingDelete(check: Check, vaultId: string, record: StoredItem, decision: Decision): Promise<boolean> {
+    const waiting = record.pendingDelete;
+    if (waiting === null) return true;
+    const entries = await waitingDeleteEntries(check, vaultId, waiting);
+    record.pendingDelete = null;
+    addMark(record, "not-deleted-changed");
+    const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
+    if (edit !== undefined && record.pending === null) {
+      record.pending = editOfDelete(edit, record.server?.revision ?? 0);
+      decision.removedTrash.push(edit.entryId);
+    }
+    if (record.base === null || (await saveCountOf(check, record.id, record.base)) !== null) return true;
+    const copy = entries.find((one) => one !== edit);
+    if (copy === undefined || (await saveCountOf(check, record.id, copy)) === null) return false;
+    record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
+    return true;
+  }
+
+  /** The edit a waiting delete put in the trash, as the pending it was before the delete. */
+  function editOfDelete(edit: TrashEntry, pushAtRevision: number): StoredPending {
+    return {
+      blob: edit.blob,
+      dekWrapped: edit.dekWrapped,
+      count: edit.count,
+      pushAtRevision,
+      createdAt: edit.deletedAt,
+      copyOf: null,
+      neverPush: false,
+    };
+  }
+
+  /**
    * U2 (ruling of 22 Dec 2026): a pending of this device that does not open
    * stays on the device as a version that is not pushed — no rule sends it
    * to the trash, because every trash copy opens (line 257), and a trash
@@ -1435,7 +1475,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * its count, the container the device had before the delete is never taken
    * back, the trash copy stays, and a pending here becomes a conflict copy.
    */
-  async function rebirth(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, pendingText: string | null, remoteText: string, report: Report): Promise<Decision> {
+  async function rebirth(check: Check, vaultId: string, record: StoredItem, remote: ItemDto, digest: string, count: number, remoteText: string, report: Report): Promise<Decision> {
     const decision = emptyDecision();
     decision.records.push(record);
     decision.changed = true;
@@ -1447,18 +1487,40 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // is a tombstone, and here the delete never reached the server.
     const hadWaitingDelete = record.pendingDelete !== null;
     const cameFromTombstone = record.server !== null && record.server.deleted;
-    if (hadWaitingDelete) {
-      record.pendingDelete = null;
-      addMark(record, "not-deleted-changed");
-    } else {
-      addMark(record, "back-after-delete");
+    if (!(await dropWaitingDelete(check, vaultId, record, decision))) {
+      decision.unreadableStop = true;
+      return decision;
     }
+    if (!hadWaitingDelete) addMark(record, "back-after-delete");
     if (record.highestCountDigest !== null) rememberAnswered(record, record.highestCountDigest);
     // U7 (ruling of 22 Dec): a pending that does not open stays on the
     // device; the rule is not carried out for this id, and the change waits.
     check();
     if (await unreadablePendingStays(check, record)) {
       decision.unreadableStop = true;
+      return decision;
+    }
+    const textOf = async (container: { blob: Uint8Array; dekWrapped: string }): Promise<string> => {
+      const opened = await openContainer(crypto.open, container.blob, container.dekWrapped);
+      check();
+      return decodeUtf8(opened.plaintext);
+    };
+    const pendingText = record.pending === null ? null : await textOf(record.pending);
+    // The second rule of Conflicts, for the edit of a delete that is dropped:
+    // the version has the text the edit started from, so the edit stays and
+    // is saved once more over that version. No copy is made.
+    if (
+      hadWaitingDelete && record.pending !== null && pendingText !== null && record.base !== null &&
+      !sameTextWithoutCount(pendingText, remoteText) && sameTextWithoutCount(await textOf(record.base), remoteText)
+    ) {
+      const newCount = Math.max(record.highestCount ?? 0, record.pending.count, count) + 1;
+      const withCount = setSaveCountLine(pendingText, newCount);
+      if (withCount === null) throw new Stop("internal");
+      const sealed = await sealNoteText(withCount, record.id);
+      check();
+      record.pending = { ...record.pending, blob: sealed.blob, dekWrapped: sealed.dekWrapped, count: newCount, pushAtRevision: remote.revision, createdAt: now() };
+      rememberAnswered(record, digest);
+      if (!(await takeRemote(check, vaultId, record, remote, digest, count, decision.trash))) return trashFullStop(record, decision);
       return decision;
     }
     const remoteBlob = remote.blob ?? new Uint8Array();
@@ -1590,15 +1652,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (older || known) {
       if (!live) {
-        if (older && !known) {
-          let pendingText: string | null = null;
-          if (record.pending !== null) {
-            const pendingOpen = await openContainer(crypto.open, record.pending.blob, record.pending.dekWrapped);
-            check();
-            pendingText = decodeUtf8(pendingOpen.plaintext);
-          }
-          return rebirth(check, vaultId, record, remote, digest, count, pendingText, text, report);
-        }
+        if (older && !known) return rebirth(check, vaultId, record, remote, digest, count, text, report);
         return refuseRemote(check, vaultId, record, remote, digest); // the container of before the delete, handed back, or one already answered
       }
       if (!older || known) return refuseRemote(check, vaultId, record, remote, digest); // a replay
@@ -1682,10 +1736,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // in the trash for its 30 days — and no second copy of that container is
     // made: the roads below send the base to the trash only when no copy of
     // it is in the trash already (line 257). The note is marked: not
-    // deleted, because it changed on another device.
-    if (record.pendingDelete !== null) {
-      record.pendingDelete = null;
-      addMark(record, "not-deleted-changed");
+    // deleted, because it changed on another device. An edit the user had not
+    // pushed is a live text again, and B4 decides for it.
+    if (!(await dropWaitingDelete(check, vaultId, record, decision))) {
+      decision.unreadableStop = true;
+      return decision;
     }
 
     // U2 (ruling of 22 Dec): a pending of this device that does not open
@@ -2179,16 +2234,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return { copyIds: made.copyId !== null ? [made.copyId] : [] };
   }
 
-  /** 4.4: push one item's pending version, with at most three attempts. */
+  /**
+   * 4.4: push one item's pending version, with at most three attempts.
+   * `firstAttempt` is above 1 when this run sent a DELETE for the item: the
+   * three requests of section 9 are for the item, a version or a delete.
+   */
   async function pushPendingVersion(
     vaultId: string,
     record: StoredItem,
     report: Report,
     ctx: PushContext,
     check: Check,
+    firstAttempt = 1,
   ): Promise<string[]> {
     const copyIds: string[] = [];
-    for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
+    for (let attempt = firstAttempt; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
       check();
       const pending = record.pending;
       if (pending === null || pending.neverPush) return copyIds;
@@ -2349,8 +2409,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     vaultId: string,
     record: StoredItem,
     report: Report,
+    ctx: PushContext,
     check: Check,
-  ): Promise<void> {
+  ): Promise<string[]> {
     // Section 9: when the trash cannot take a copy the delete needs, the
     // delete waits. The note keeps what it holds and is marked, nothing goes
     // to the trash, and the delete is tried again in the next run. The other
@@ -2407,7 +2468,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const before = snapshotOf(record);
       const copy = await baseCopyForDelete(check, vaultId, record, record.base, []);
       check();
-      if (copy === "trash-full" || copy === "unreadable") return deleteWaits(before, copy);
+      if (copy === "trash-full" || copy === "unreadable") {
+        await deleteWaits(before, copy);
+        return [];
+      }
       if (copy !== null) {
         record.pendingDelete = record.pendingDelete.ofPending === true
           ? { ...record.pendingDelete, baseEntryId: copy.entryId }
@@ -2417,7 +2481,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           await store.commit({ vaultId, items: [record], trash: [copy] });
         } catch {
           check();
-          return deleteWaits(before); // the write failed
+          await deleteWaits(before); // the write failed
+          return [];
         }
         check();
       }
@@ -2425,25 +2490,26 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // Section 9: "Every trash copy opens". No delete is sent on a copy that
     // does not: it would be the only one left.
     if (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete)))) {
-      return deleteWaits(snapshotOf(record), "unreadable");
+      await deleteWaits(snapshotOf(record), "unreadable");
+      return [];
     }
     // At most three attempts per item per cycle. A refused or replayed current
     // takes C0': the delete stays and aims at the revision the server reports,
     // and the DELETE is sent again at that revision in this same call.
     for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt += 1) {
       check();
-      if (record.pendingDelete === null) return; // a decision in this loop dropped the delete
+      if (record.pendingDelete === null) return []; // a decision in this loop dropped the delete
       const atRevision = record.pendingDelete.atRevision;
       if (atRevision === 0) {
         // Never pushed: the item is removed.
         await removeItemNoRow();
-        return;
+        return [];
       }
       const result = await transport.deleteItem(vaultId, record.id, atRevision);
       check();
       if (result.ok) {
         await finishDelete(metaOf(result.value));
-        return;
+        return [];
       }
       const refusal = result.refusal;
       if (refusal.code === "revision_conflict") {
@@ -2454,7 +2520,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           record.updatedAt = now();
           await store.commit({ vaultId, items: [record] });
           check();
-          return;
+          return [];
         }
         let current: { kind: "item"; item: ItemDto } | null = refusal.current !== null && refusal.current.kind === "item" ? refusal.current : null;
         if (refusal.current !== null && refusal.current.kind === "meta") {
@@ -2465,7 +2531,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               current = null; // the server has no row: as for r = 0
             } else {
               await stopForRefusal(check, fetched.refusal, vaultId);
-              return; // stopForRefusal never returns
+              return []; // stopForRefusal never returns
             }
           } else {
             current = { kind: "item", item: fetched.value };
@@ -2474,12 +2540,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (current !== null && current.item.deleted) {
           // As success: the server already holds the tombstone this device asked for.
           await finishDelete(remoteMeta(current.item));
-          return;
+          return [];
         }
         if (current === null) {
           // The server has no row: as for r = 0.
           await removeItemNoRow(await waitEnds(check, vaultId, record.id));
-          return;
+          return [];
         }
         // A live item: the current is judged first, with the delete untouched.
         // A refused or replayed current takes C0': the delete stays, aims at the
@@ -2490,21 +2556,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         report.refused += decision.refused;
         await writeDecision(check, vaultId, decision, report);
         check();
-        if (changeWaits(decision)) return; // section 9: the change waits, and the delete with it
+        if (changeWaits(decision)) return []; // section 9: the change waits, and the delete with it
         if (record.pendingDelete !== null) continue;
-        return;
+        // The delete is dropped. An edit that is a live text again is sent as
+        // any other: over the version it started from, or as its copy.
+        if (decision.copyId !== null) return [decision.copyId];
+        return pushPendingVersion(vaultId, record, report, ctx, check, attempt + 1);
       }
       if (refusal.code === "item_not_found") {
         // The server has no row: as for r = 0.
         await removeItemNoRow(await waitEnds(check, vaultId, record.id));
-        return;
+        return [];
       }
       if (refusal.code === "rate_limited") await stopRateLimited(refusal);
       await stopForRefusal(check, refusal, vaultId);
-      return; // stopForRefusal never returns
+      return []; // stopForRefusal never returns
     }
+    return [];
   }
-
 
   /**
    * Section 9: while the change of an item waits for the trash, the device
@@ -2528,6 +2597,13 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         queue.push(item.id);
       }
     }
+    const alsoPush = (copyIds: string[]): void => {
+      for (const copyId of copyIds) {
+        if (seen.has(copyId)) continue;
+        seen.add(copyId);
+        queue.push(copyId);
+      }
+    };
     while (queue.length > 0) {
       await loopTurn();
       check();
@@ -2536,16 +2612,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       if (record === null) continue;
       if (record.pending !== null && !record.pending.neverPush) {
-        const copyIds = await pushPendingVersion(vaultId, record, report, ctx, check);
+        alsoPush(await pushPendingVersion(vaultId, record, report, ctx, check));
         check();
-        for (const copyId of copyIds) {
-          if (!seen.has(copyId)) {
-            seen.add(copyId);
-            queue.push(copyId);
-          }
-        }
       } else if (record.pendingDelete !== null) {
-        await pushPendingDelete(vaultId, record, report, check);
+        alsoPush(await pushPendingDelete(vaultId, record, report, ctx, check));
         check();
       }
     }
@@ -3077,15 +3147,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const record: StoredItem = edit !== undefined
           ? {
               ...existing,
-              pending: {
-                blob: edit.blob,
-                dekWrapped: edit.dekWrapped,
-                count: edit.count,
-                pushAtRevision: existing.server?.revision ?? 0,
-                createdAt: edit.deletedAt,
-                copyOf: null,
-                neverPush: false,
-              },
+              pending: editOfDelete(edit, existing.server?.revision ?? 0),
               pendingDelete: null,
               updatedAt: now(),
             }
