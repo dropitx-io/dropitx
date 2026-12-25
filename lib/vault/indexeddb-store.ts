@@ -21,7 +21,7 @@ import { trashInfoOf, validateCommit } from "./store.ts";
 
 const SYNC_META_KEY = "sync";
 /** Listing the trash: at most this many copies are read at once, and fewer when they hold more than these bytes. */
-const TRASH_BATCH = 64;
+const TRASH_BATCH = 16;
 const TRASH_BATCH_BYTES = 8 * 1024 * 1024;
 
 interface MetaRow {
