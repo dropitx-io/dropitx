@@ -487,8 +487,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     let held: StoredItem | null = null;
     try {
       held = await store.getItem(record.vaultId, record.id);
-    } catch {
-      // nothing to compare with: the write goes on, as before
+    } catch (error) {
+      check();
+      // Nothing to compare with, so only containers that open are written. When
+      // one does not, the write is not carried out: the disk can hold a good one.
+      for (const one of [record.base, record.pending, record.aside]) if (one !== null && (await saveCountOf(check, record.id, one)) === null) throw error;
+      return record;
     }
     if (held === null) return record;
     const good = async <T extends { blob: Uint8Array; dekWrapped: string | null }>(read: T | null, there: T | null): Promise<T | null> => {
