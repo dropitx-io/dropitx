@@ -343,13 +343,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /**
    * The change that waited for this note is carried out, or the server has a
    * refused version in its place: the marks that said why it waited go in the
-   * same commit. A delete of the user that still waits keeps its mark.
+   * same commit. A delete of the user that still waits keeps its mark, and so
+   * does a note that holds a container that does not open.
    */
   async function waitIsOver(check: Check, decision: Decision): Promise<void> {
     const record = decision.note?.record;
     if (record === undefined || changeWaits(decision) || record.pendingDelete !== null) return;
     if (!record.marks.some(isWaitMark)) return;
-    dropWaitMarks(record, record.base === null || (await saveCountOf(check, record.id, record.base)) !== null);
+    let opens = true;
+    for (const held of [record.base, record.pending]) if (held !== null && (await saveCountOf(check, record.id, held)) === null) opens = false;
+    dropWaitMarks(record, opens);
     if (!decision.records.includes(record)) decision.records.push(record);
   }
 
@@ -2010,9 +2013,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     else if (decision.unreadableStop === true) {
       decision.trash = []; // the rule is not carried out in any part
       giveBack(record, before, "unreadable");
-    } else if (before.pendingDelete !== null && record.pendingDelete === null) {
-      // The version ended a delete that waited. The mark that said why goes
-      // with it, unless the note is on the list of the changes that wait.
+    } else if (record.pendingDelete === null && record.marks.some(isWaitMark)) {
+      // The version ended a delete that waited, or took the place of a
+      // container that did not open. The mark that said why goes with it,
+      // unless the note is on the list of the changes that wait.
       const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
       check();
       if (!waiting.includes(record.id)) await waitIsOver(check, decision);
@@ -2384,6 +2388,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         check();
         record.server = metaOf(result.value.meta);
         record.pending = null;
+        // The note holds the version that was opened for this push, and nothing else.
+        if (!((await requireVault(check, vaultId)).reAsk ?? []).includes(record.id)) dropWaitMarks(record);
         record.updatedAt = now();
         await store.commit({ vaultId, items: [record] });
         check();
@@ -3084,8 +3090,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       if (existing === null) throw new Stop("not-found");
       // The save drops a waiting delete and removes the trash copy it made. When
-      // that copy is the only one that opens, the note takes it back first.
-      if (existing.pendingDelete !== null) await baseOpens(check, vaultId, existing);
+      // that copy is the only one that opens, the note takes it back first. When
+      // it cannot be read now, it is not removed: the next read can work.
+      const opens = existing.pendingDelete === null || (await baseOpens(check, vaultId, existing));
       const prepared = await prepareSave(vaultId, text, existing, id, check);
       check();
       if (!prepared.ok) throw new Stop(prepared.code);
@@ -3114,10 +3121,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           vaultId,
           items: [{ ...existing, pending, pendingDelete: null, marks: marksAfterSave(vault, existing), updatedAt: now() }],
         };
-        // The last synced version is held again, so its trash copy goes. An
-        // edit that the delete put in the trash is not live again: its copy stays.
+        // The last synced version is held again, so its trash copy goes, but
+        // only when the version the note holds opens. An edit that the delete put in the trash is not live again: its copy stays.
         const ofBase = existing.pendingDelete?.ofPending === true ? existing.pendingDelete.baseEntryId : existing.pendingDelete?.trashEntryId;
-        if (ofBase !== undefined) change.removedTrash = [ofBase];
+        if (ofBase !== undefined && opens) change.removedTrash = [ofBase];
         await store.commit(change);
         check();
         return { kind: "saved", count: pending.count };
@@ -3252,7 +3259,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const waiting = existing?.pendingDelete ?? null;
       if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
         // Its trash copies go below. When the one of the last synced version is
-        // the only one that opens, the note takes it back first.
+        // the only one that opens, the note takes it back first. When that one
+        // cannot be read now, it stays in the trash and the note is marked: the
+        // next read can work.
         const opens = await baseOpens(check, vaultId, existing);
         // A mark that said why the delete waited goes with the delete. One that
         // a change from the server still needs stays, and so does the one of a
@@ -3261,6 +3270,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (!(vault.reAsk ?? []).includes(existing.id)) {
           dropWaitMarks(existing, opens);
         }
+        if (!opens) addMark(existing, "unreadable");
+        const ofBase = waiting.ofPending === true ? waiting.baseEntryId : waiting.trashEntryId;
         // When the user had an edit that was not pushed, it is given back from
         // its entry in this same commit, whichever of the two entries the user
         // picked: the note is as it was before the delete, the edit included.
@@ -3276,7 +3287,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         await store.commit({
           vaultId,
           items: [record],
-          removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined),
+          removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined).filter((one) => opens || one !== ofBase),
         });
         check();
         return { kind: "cancelled" };
