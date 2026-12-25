@@ -850,10 +850,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     report: Report,
     finish: (change: VaultCommit, waits: string[]) => void,
   ): Promise<void> {
+    let stoppedByCap: Decision[] = [];
     const build = async (trashTakes: boolean): Promise<VaultCommit> => {
       const change: VaultCommit = { vaultId };
       const capped = await capAsides(check, vaultId, decisions.flatMap((one) => one.records), decisions.flatMap((one) => one.trash), trashTakes);
-      for (const one of decisions) if (capped.stoppedId !== null && one.note?.record.id === capped.stoppedId) one.trashFullStop = true;
+      stoppedByCap = decisions.filter((one) => one.note !== undefined && !changeWaits(one) && capped.stoppedIds.includes(one.note.record.id));
+      for (const one of stoppedByCap) one.trashFullStop = true;
       const removedIds = decisions.flatMap((one) => one.removedIds);
       // A rule that is not carried out takes nothing out of the trash either.
       const removedTrash = decisions.flatMap((one) => (changeWaits(one) ? [] : one.removedTrash));
@@ -873,6 +875,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       if (change.trash === undefined) throw error;
       for (const one of decided) putBack(one.record, one.as);
+      for (const one of stoppedByCap) one.trashFullStop = false; // the second build decides again
       for (const one of decisions) {
         if (one.trash.length === 0 || one.note === undefined) continue;
         if (one.copyId !== null) report.conflictCopies -= 1; // the copy is not made
@@ -912,19 +915,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /**
    * r7 line 245: at most 100 versions aside in one vault. Run where a commit
    * writes asides: when the vault would then hold more than 100 records with
-   * an aside, the one kept first (the smallest keptAt; the smaller id breaks a
-   * tie) loses its aside. Its mark stays. The state of this run's records that
+   * an aside, the ones kept first (the smallest keptAt; the smaller id breaks a
+   * tie) lose their aside, until 100 are left. Their marks stay. The state of this run's records that
    * the commit carries is overlayed on the store's, so asides kept in the same
    * run count too.
    * r7a line 251: the one that makes room goes to the trash, marked
    * "kept-aside", when it passes the door of B1; one that is refused never
    * goes to the trash: it is not kept any more and the note is marked
    * aside-refused-gone.
-   * `stoppedId` is the id whose change was not carried out, because the trash
-   * could not take the one that makes room: that change waits (section 9).
+   * `stoppedIds` are the ids whose change was not carried out, because the
+   * trash could not take the one that makes room: those changes wait (section 9).
    * `trashTakes` is false when a write of a trash copy failed just now.
    */
-  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[], trashTakes: boolean): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null }> {
+  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[], trashTakes: boolean): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedIds: string[] }> {
     const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
     const byId = new Map<string, StoredItem>();
     for (const item of records) byId.set(item.id, item);
@@ -937,41 +940,49 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     for (const item of byId.values()) {
       if (item.aside !== null) holding.push({ id: item.id, keptAt: item.aside.keptAt ?? 0, record: item });
     }
-    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar, stoppedId: null };
+    const stoppedIds: string[] = [];
+    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar, stoppedIds };
     holding.sort((a, b) => (a.keptAt !== b.keptAt ? a.keptAt - b.keptAt : a.id < b.id ? -1 : 1));
-    const loser = holding[0];
+    const all = [...records];
     // The entries made so far in this commit count for line 257's check too.
-    const trash: TrashEntry[] = [...trashSoFar];
-    // Section 9: when the trash cannot take the copy of the one that makes
-    // room, the swap is not carried out at all: the one kept aside stays, the
-    // new version is not kept aside, and nothing is saved or pushed for it.
-    // The note whose aside is new in this commit is given back as the store
-    // holds it, marked: the trash is full, and none of its copies is written.
-    const swapStops = (): { records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null } => {
+    let trash: TrashEntry[] = [...trashSoFar];
+    let tooMany = holding.length - MAX_ASIDES;
+    for (let at = 0; tooMany > 0 && at < holding.length;) {
+      const loser = holding[at].record ?? stored.find((one) => one.id === holding[at].id);
+      if (loser === undefined || loser.aside === null) {
+        at += 1; // its new version was given back below
+        continue;
+      }
+      if (await asideMakesRoom(check, vaultId, loser, trash, trashTakes)) {
+        check();
+        loser.aside = null;
+        if (holding[at].record === null) {
+          loser.updatedAt = now();
+          all.push(loser);
+        }
+        at += 1;
+        tooMany -= 1;
+        continue;
+      }
+      // Section 9: when the trash cannot take the copy of the one that makes
+      // room, the swap is not carried out at all: the one kept aside stays, the
+      // new version is not kept aside, and nothing is saved or pushed for it.
+      // The note whose aside is new in this commit is given back as the store
+      // holds it, marked: the trash is full, and none of its copies is written.
       const storedOf = (id: string): StoredItem | undefined => stored.find((one) => one.id === id);
       let newest: StoredItem | null = null;
       for (const item of records) {
         if (item.aside === null || (storedOf(item.id)?.aside ?? null) !== null) continue; // it held one before: not the one that is too many
         if (newest === null || (item.aside.keptAt ?? 0) >= (newest.aside?.keptAt ?? 0)) newest = item;
       }
-      if (newest === null) return { records, trash: trashSoFar, stoppedId: null };
+      if (newest === null) break;
       const id = newest.id;
       giveBack(newest, storedOf(id) ?? freshRecord(vaultId, id));
-      return { records, trash: trashSoFar.filter((entry) => entry.itemId !== id), stoppedId: id };
-    };
-    if (loser.record !== null) {
-      if (!(await asideMakesRoom(check, vaultId, loser.record, trash, trashTakes))) return swapStops();
-      check();
-      loser.record.aside = null;
-      return { records, trash, stoppedId: null };
+      trash = trash.filter((entry) => entry.itemId !== id);
+      stoppedIds.push(id);
+      tooMany -= 1;
     }
-    const storedLoser = stored.find((one) => one.id === loser.id);
-    if (storedLoser === undefined) return { records, trash, stoppedId: null };
-    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash, trashTakes))) return swapStops();
-    check();
-    storedLoser.aside = null;
-    storedLoser.updatedAt = now();
-    return { records: [...records, storedLoser], trash, stoppedId: null };
+    return { records: all, trash, stoppedIds };
   }
 
   /**
