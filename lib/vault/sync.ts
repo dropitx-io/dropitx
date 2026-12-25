@@ -2185,14 +2185,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       let soFar: Decision[] = [];
       const stoppedIds = new Set<string>();
       const decidedIds = new Set<string>();
-      const noteStops = (waits: string[]): void => { for (const id of waits) stoppedIds.add(id); };
       for (const remote of page.value.items) {
         if (soFar.some((one) => one.trash.length > 0)) {
           // Section 9: the bound of the trash counts the copies on disk, so
           // the copies of this page are written before the next item is
           // decided. The cursor does not move yet: a run that ends here
           // pulls the page again.
-          await commitDecisions(check, vaultId, soFar, report, (_change, waits) => noteStops(waits));
+          let stopped: string[] = []; // a second try of the write decides again, so the last answer counts
+          await commitDecisions(check, vaultId, soFar, report, (_change, waits) => { stopped = waits; });
+          for (const id of stopped) stoppedIds.add(id);
           soFar = [];
         }
         const stored = await store.getItem(vaultId, remote.id);
@@ -2219,10 +2220,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // commit. One carried out by this page waits no more.
       let next = waiting;
       await commitDecisions(check, vaultId, soFar, report, (change, waits) => {
-        noteStops(waits);
+        const stopped = new Set([...stoppedIds, ...waits]); // of this try only
         change.cursor = page.value.cursor;
-        next = waiting.filter((id) => stoppedIds.has(id) || !decidedIds.has(id));
-        for (const id of stoppedIds) if (!next.includes(id)) next.push(id);
+        next = waiting.filter((id) => stopped.has(id) || !decidedIds.has(id));
+        for (const id of stopped) if (!next.includes(id)) next.push(id);
         if (next.length !== waiting.length || next.some((id, at) => id !== waiting[at])) change.reAsk = next;
       });
       waiting = next;
