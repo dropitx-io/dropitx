@@ -2994,6 +2994,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         return { trashEntryId: null }; // already a tombstone here
       }
+      const waiting = existing.pendingDelete;
+      if (waiting !== null && waiting.trashEntryId !== undefined && existing.pending === null) {
+        // The note is deleted here already. The delete that waits keeps its
+        // copies as they are: it still knows which one is the user's edit, so
+        // taking it back gives the note as it was before the first delete.
+        const entries = await waitingDeleteEntries(check, vaultId, waiting);
+        return { trashEntryId: entries.find((one) => one.entryId === waiting.trashEntryId)?.entryId ?? null };
+      }
       // Contract section 9: the last container on this device goes to the trash
       // at once, in the same commit that records the delete — the pending when
       // there is one (the user's edit that was not pushed: the last version
