@@ -1719,9 +1719,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   // --- 4.1: the pull half ----------------------------------------------------
 
-  /** One event-loop turn, so a session change made between awaits is observed at the next check. */
+  /**
+   * One event-loop turn, so a session change made between awaits is observed
+   * at the next check. A message channel is in every browser and in node;
+   * `setImmediate` is in node only, and a browser slows down timers in a tab
+   * that is not in front.
+   */
   function loopTurn(): Promise<void> {
-    return new Promise((resolve) => setImmediate(resolve));
+    return new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        resolve();
+      };
+      port2.postMessage(null);
+    });
   }
 
   async function pullHalf(vaultId: string, check: Check, report: Report): Promise<void> {
