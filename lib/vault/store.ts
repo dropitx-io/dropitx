@@ -88,6 +88,14 @@ export interface StoredItem {
      * edit back (contract section 9).
      */
     ofPending?: boolean;
+    /**
+     * The trash entry this delete made of the last synced version, when the
+     * entry of `trashEntryId` is an edit (contract section 9: the edit goes to
+     * the trash "as a trash copy of its own"). Absent when there was no edit,
+     * when a copy of that container was in the trash already, and in deletes
+     * stored before it.
+     */
+    baseEntryId?: string;
   } | null;
   /** A refused version kept aside because this device has no version of its own (contract section 9). */
   aside: {

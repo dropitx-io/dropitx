@@ -783,15 +783,45 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
-   * The trash entry a waiting delete made when the user deleted (contract
-   * section 9). Null when this delete made none: the device held no container,
-   * or the shape predates the entry.
+   * The trash entries a waiting delete made (contract section 9): the one of
+   * the text the user saw, and the one of the last synced version when that
+   * text was an edit. An entry the user removed, or that was purged, is not
+   * in the answer.
    */
-  async function waitingDeleteTrashEntry(check: Check, vaultId: string, pendingDelete: { trashEntryId?: string }): Promise<TrashEntry | null> {
-    if (pendingDelete.trashEntryId === undefined) return null;
+  async function waitingDeleteEntries(check: Check, vaultId: string, pendingDelete: NonNullable<StoredItem["pendingDelete"]>): Promise<TrashEntry[]> {
+    const ids = [pendingDelete.trashEntryId, pendingDelete.baseEntryId].filter((id) => id !== undefined);
+    if (ids.length === 0) return [];
     const entries = await store.listTrash(vaultId);
     check();
-    return entries.find((one) => one.entryId === pendingDelete.trashEntryId) ?? null;
+    return entries.filter((one) => ids.includes(one.entryId));
+  }
+
+  /**
+   * The trash copy of the last synced version, for a delete. Null when a copy
+   * of that container is in the trash already.
+   */
+  async function baseCopyForDelete(check: Check, vaultId: string, record: StoredItem, base: { blob: Uint8Array; dekWrapped: string }, madeHere: TrashEntry[]): Promise<TrashEntry | null | "trash-full"> {
+    const copy = await trashContainerCopy(check, vaultId, record.id, base, {}, madeHere);
+    check();
+    if (copy.where === "trash-full") return "trash-full";
+    if (copy.where !== "unreadable") return copy.entry;
+    // A base that does not open goes to the trash as it is, as on every delete.
+    if (!(await trashHasRoom(check, vaultId, madeHere, 1, base.blob.byteLength))) return "trash-full";
+    const entry = await trashEntryOf(check, vaultId, record.id, base.blob, base.dekWrapped, null, record.highestCount ?? 0);
+    check();
+    return entry;
+  }
+
+  /**
+   * True when a waiting delete did not write the trash copy of the version
+   * this device synced last. Deletes stored by an older app are so: the first
+   * shape made no trash entry at all, and a later one made only the entry of
+   * the edit.
+   */
+  function deleteLacksBaseCopy(record: StoredItem): record is StoredItem & { base: NonNullable<StoredItem["base"]>; pendingDelete: NonNullable<StoredItem["pendingDelete"]> } {
+    const waiting = record.pendingDelete;
+    if (waiting === null || record.base === null) return false;
+    return waiting.trashEntryId === undefined || (waiting.ofPending === true && waiting.baseEntryId === undefined);
   }
 
   /**
@@ -986,22 +1016,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     if (record.pendingDelete !== null) {
-      // A3: the server did what this device asked. Contract section 9: the entry
-      // the delete made keeps its entryId and gains the tombstone's revision, in
-      // this same commit; no second entry is made.
-      const made = await waitingDeleteTrashEntry(check, vaultId, record.pendingDelete);
-      if (made !== null) {
-        made.tombstoneRevision = remote.revision;
-        decision.trash.push(made);
-        record.base = null;
-      } else if (record.pendingDelete.trashEntryId !== undefined) {
-        record.base = null; // the entry was purged: nothing is trashed again
-      } else if (record.base !== null) {
-        if (!(await trashHasRoom(check, vaultId, decision.trash, 1, record.base.blob.byteLength))) return trashFullStop(record, decision);
-        decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
+      // A3: the server did what this device asked. Contract section 9: the
+      // entries the delete made keep their entryId and gain the tombstone's
+      // revision, in this same commit; no second entry is made.
+      decision.trash.push(...(await waitingDeleteEntries(check, vaultId, record.pendingDelete)));
+      if (deleteLacksBaseCopy(record)) {
+        const copy = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
         check();
-        record.base = null;
+        if (copy === "trash-full") return trashFullStop(record, decision);
+        if (copy !== null) decision.trash.push(copy);
       }
+      for (const entry of decision.trash) entry.tombstoneRevision = remote.revision;
+      record.base = null;
       record.pendingDelete = null;
       record.server = meta;
       if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A3: r7a-1: the kept-aside goes to the trash first
@@ -1067,14 +1093,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     if (record.pendingDelete !== null && !(record.server !== null && record.server.deleted)) {
       // r6: the user deleted the note here and the delete is not pushed. A refused or replayed version
       // is not a change: nothing is answered and no copy is made; the delete aims at the revision the
-      // server reports, and keeps the trash entry it made.
+      // server reports, and keeps the trash entries it made.
       addMark(record, "refused-version");
       moveServerMeta(record, remote);
-      record.pendingDelete = {
-        atRevision: remote.revision,
-        ...(record.pendingDelete.ofPending ? { ofPending: true } : {}),
-        ...(record.pendingDelete.trashEntryId !== undefined ? { trashEntryId: record.pendingDelete.trashEntryId } : {}),
-      };
+      record.pendingDelete = { ...record.pendingDelete, atRevision: remote.revision };
       decision.records.push(record);
       decision.changed = true;
       return decision;
@@ -2144,69 +2166,77 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     report: Report,
     check: Check,
   ): Promise<void> {
-    const trashBase = async (tombstoneRevision: number | null): Promise<TrashEntry[]> => {
-      if (record.base === null) return [];
-      const trash = [await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, tombstoneRevision, record.highestCount ?? 0)];
+    // Section 9: when the trash cannot take a copy the delete needs, the
+    // delete waits. The note keeps what it holds and is marked, nothing goes
+    // to the trash, and the delete is tried again in the next run. The other
+    // notes are still pushed.
+    const deleteWaits = async (before: StoredItem): Promise<void> => {
+      giveBack(record, before);
+      await store.commit({ vaultId, items: [record] });
       check();
-      return trash;
     };
-    // Contract section 9: the delete is done. The entry the delete made keeps
-    // its entryId and gains the tombstone's revision, in this same commit; no
-    // second entry is made. The legacy shape (a delete that made no entry)
-    // trashes the base as before.
-    const finishDelete = async (meta: ServerState, remove: boolean): Promise<void> => {
-      const made = record.pendingDelete !== null ? await waitingDeleteTrashEntry(check, vaultId, record.pendingDelete) : null;
-      let trash: TrashEntry[] = [];
-      if (made !== null) {
-        made.tombstoneRevision = meta.revision;
-        trash = [made];
-        record.base = null;
-      } else if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) {
-        record.base = null; // the entry was purged: nothing is trashed again
-      } else {
-        trash = await trashBase(meta.revision);
-        check();
-        record.base = null;
-      }
+    // Contract section 9: the delete is done. The entries the delete made keep
+    // their entryId and gain the tombstone's revision, in this same commit; no
+    // second entry is made. An entry that was purged is not made again.
+    const finishDelete = async (meta: ServerState): Promise<void> => {
+      const entries = record.pendingDelete === null ? [] : await waitingDeleteEntries(check, vaultId, record.pendingDelete);
+      for (const entry of entries) entry.tombstoneRevision = meta.revision;
+      record.base = null;
       record.server = meta;
       record.pendingDelete = null;
       record.updatedAt = now();
-      const change: VaultCommit = remove ? { vaultId, removedItems: [record.id] } : { vaultId, items: [record] };
-      if (trash.length > 0) change.trash = trash;
-      await store.commit(change);
+      try {
+        await store.commit({ vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
+      } catch (error) {
+        check();
+        if (entries.length === 0) throw error;
+        // The copies are on disk already; only their new revision was not
+        // written, and the record holds that revision too.
+        await store.commit({ vaultId, items: [record] });
+      }
       check();
       report.pushed += 1;
     };
     // The server has no row for the item (or the delete was never pushed): the
-    // item is removed, and the entry the delete made stays as it is (contract
-    // section 9). The legacy shape trashes the base as before. The kept-aside
-    // version goes to the trash first, as on every clearing road (Low-1 of 22
-    // Dec); when the trash cannot take a copy, the delete waits: the note
-    // keeps both texts, is marked, and the delete is sent again in the next
-    // run. The other notes are still pushed.
+    // item is removed, and the entries the delete made stay as they are
+    // (contract section 9). The kept-aside version goes to the trash first, as
+    // on every clearing road (Low-1 of 22 Dec).
     const removeItemNoRow = async (): Promise<void> => {
       const trash: TrashEntry[] = [];
       const before = snapshotOf(record);
-      const deleteWaits = async (): Promise<void> => {
-        giveBack(record, before);
-        await store.commit({ vaultId, items: [record] });
+      if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits(before);
+      try {
+        await store.commit({ vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}) });
+      } catch (error) {
         check();
-      };
-      if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits();
-      if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) {
-        record.base = null;
-      } else {
-        if (record.base !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.base.blob.byteLength))) return deleteWaits();
-        trash.push(...(await trashBase(null))); // push, not assign: the entries the kept-aside clearing made stay in the commit
-        check();
-        record.base = null;
+        if (trash.length === 0) throw error;
+        return deleteWaits(before); // the write failed
       }
-      const change: VaultCommit = { vaultId, removedItems: [record.id] };
-      if (trash.length > 0) change.trash = trash;
-      await store.commit(change);
       check();
       report.pushed += 1;
     };
+    // Section 9: "every trash copy a delete needs is written ... before
+    // anything is sent, and the delete is sent only when they are on disk". A
+    // delete an older app stored can lack the copy of the last synced version.
+    if (deleteLacksBaseCopy(record)) {
+      const before = snapshotOf(record);
+      const copy = await baseCopyForDelete(check, vaultId, record, record.base, []);
+      check();
+      if (copy === "trash-full") return deleteWaits(before);
+      if (copy !== null) {
+        record.pendingDelete = record.pendingDelete.ofPending === true
+          ? { ...record.pendingDelete, baseEntryId: copy.entryId }
+          : { ...record.pendingDelete, trashEntryId: copy.entryId };
+        record.updatedAt = now();
+        try {
+          await store.commit({ vaultId, items: [record], trash: [copy] });
+        } catch {
+          check();
+          return deleteWaits(before); // the write failed
+        }
+        check();
+      }
+    }
     // At most three attempts per item per cycle. A refused or replayed current
     // takes C0': the delete stays and aims at the revision the server reports,
     // and the DELETE is sent again at that revision in this same call.
@@ -2222,7 +2252,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const result = await transport.deleteItem(vaultId, record.id, atRevision);
       check();
       if (result.ok) {
-        await finishDelete(metaOf(result.value), false);
+        await finishDelete(metaOf(result.value));
         return;
       }
       const refusal = result.refusal;
@@ -2253,7 +2283,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (current !== null && current.item.deleted) {
           // As success: the server already holds the tombstone this device asked for.
-          await finishDelete(remoteMeta(current.item), false);
+          await finishDelete(remoteMeta(current.item));
           return;
         }
         if (current === null) {
@@ -2329,6 +2359,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     check();
     const expired = entries.filter((entry) => entry.deletedAt + TRASH_KEEP_MS <= now()).map((entry) => entry.entryId);
     if (expired.length > 0) await store.removeTrash(expired);
+    check();
+  }
+
+  /** The commit of a delete the user makes. Section 9: refused when the write of its trash copies fails, and nothing changes. */
+  async function commitDelete(check: Check, change: VaultCommit): Promise<void> {
+    try {
+      await store.commit(change);
+    } catch (error) {
+      check();
+      if ((change.trash ?? []).length === 0) throw error;
+      throw new Stop("trash-full");
+    }
     check();
   }
 
@@ -2694,7 +2736,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           vaultId,
           items: [{ ...existing, pending, pendingDelete: null, marks: [], updatedAt: now() }],
         };
-        if (existing.pendingDelete !== null && existing.pendingDelete.trashEntryId !== undefined) change.removedTrash = [existing.pendingDelete.trashEntryId];
+        // The last synced version is held again, so its trash copy goes. An
+        // edit that the delete put in the trash is not live again: its copy stays.
+        const ofBase = existing.pendingDelete?.ofPending === true ? existing.pendingDelete.baseEntryId : existing.pendingDelete?.trashEntryId;
+        if (ofBase !== undefined) change.removedTrash = [ofBase];
         await store.commit(change);
         check();
         return { kind: "saved", count: pending.count };
@@ -2758,8 +2803,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (!(await trashHasRoom(check, vaultId, [], 1, existing.pending.blob.byteLength))) throw new Stop("trash-full");
         const entry = await trashEntryOf(check, vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
         check();
-        await store.commit({ vaultId, removedItems: [id], trash: [entry] });
-        check();
+        await commitDelete(check, { vaultId, removedItems: [id], trash: [entry] });
         return { trashEntryId: entry.entryId };
       }
       check();
@@ -2769,7 +2813,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           if (!(await trashHasRoom(check, vaultId, [], 1, existing.pending.blob.byteLength))) throw new Stop("trash-full");
           const entry = await trashEntryOf(check, vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
           check();
-          await store.commit({
+          await commitDelete(check, {
             vaultId,
             items: [{ ...existing, pending: null, marks: [], updatedAt: now() }],
             trash: [entry],
@@ -2782,25 +2826,32 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // at once, in the same commit that records the delete — the pending when
       // there is one (the user's edit that was not pushed: the last version
       // they saw), else the base. `trashEntryId` is null only when the device
-      // holds no container at all. Section 9: the delete is refused until the
-      // trash can take the copy.
+      // holds no container at all. With an edit, the base goes there too, as a
+      // trash copy of its own. Section 9: the delete is refused until the
+      // trash can take every copy it needs.
       const container = existing.pending ?? existing.base;
       if (container !== null && !(await trashHasRoom(check, vaultId, [], 1, container.blob.byteLength))) throw new Stop("trash-full");
       const entry = container === null
         ? null
         : await trashEntryOf(check, vaultId, id, container.blob, container.dekWrapped, null, existing.pending?.count ?? existing.highestCount ?? 0);
       check();
+      const trash = entry === null ? [] : [entry];
+      const baseCopy = existing.pending === null || existing.base === null ? null : await baseCopyForDelete(check, vaultId, existing, existing.base, trash);
+      check();
+      if (baseCopy === "trash-full") throw new Stop("trash-full");
+      if (baseCopy !== null) trash.push(baseCopy);
       const pendingDelete: StoredItem["pendingDelete"] = {
         atRevision: existing.server?.revision ?? 0,
         // The entry came from the pending (the user's edit that was not
         // pushed): taking the delete back gives that edit back.
         ...(existing.pending !== null ? { ofPending: true } : {}),
         ...(entry !== null ? { trashEntryId: entry.entryId } : {}),
+        ...(baseCopy !== null ? { baseEntryId: baseCopy.entryId } : {}),
       };
-      await store.commit({
+      await commitDelete(check, {
         vaultId,
         items: [{ ...existing, pending: null, pendingDelete, updatedAt: now() }],
-        ...(entry !== null ? { trash: [entry] } : {}),
+        ...(trash.length > 0 ? { trash } : {}),
       });
       return { trashEntryId: entry === null ? null : entry.entryId };
     }),
@@ -2814,25 +2865,26 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (entry === undefined) throw new Stop("not-found");
       const existing = await store.getItem(vaultId, entry.itemId);
       check();
-      // Contract section 9: the record of the entry's item has a waiting delete
-      // whose trashEntryId is this entry — the user's own delete, not pushed.
-      // The delete is cancelled: `pendingDelete` null and the entry removed, in
-      // one commit. No version is made and nothing is sent. This check comes
-      // before the live check: a record with a waiting delete still holds its base.
-      if (existing !== null && existing.pendingDelete !== null && existing.pendingDelete.trashEntryId === entryId) {
-        // When the entry was made from the pending (the user's edit that was
-        // not pushed), the pending is given back from the entry in this same
-        // commit: the note is as it was before the delete, the edit included
-        // (contract section 9). Otherwise the cancel path of today.
-        const record: StoredItem = existing.pendingDelete.ofPending === true
+      // Contract section 9: the entry is one that a waiting delete of its item
+      // made — the user's own delete, not pushed. The delete is cancelled:
+      // `pendingDelete` null and its entries removed, in one commit. No version
+      // is made and nothing is sent. This check comes before the live check: a
+      // record with a waiting delete still holds its base.
+      const waiting = existing?.pendingDelete ?? null;
+      if (existing !== null && waiting !== null && (waiting.trashEntryId === entryId || waiting.baseEntryId === entryId)) {
+        // When the user had an edit that was not pushed, it is given back from
+        // its entry in this same commit, whichever of the two entries the user
+        // picked: the note is as it was before the delete, the edit included.
+        const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
+        const record: StoredItem = edit !== undefined
           ? {
               ...existing,
               pending: {
-                blob: entry.blob,
-                dekWrapped: entry.dekWrapped,
-                count: entry.count,
+                blob: edit.blob,
+                dekWrapped: edit.dekWrapped,
+                count: edit.count,
                 pushAtRevision: existing.server?.revision ?? 0,
-                createdAt: entry.deletedAt,
+                createdAt: edit.deletedAt,
                 copyOf: null,
                 neverPush: false,
               },
@@ -2843,7 +2895,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         await store.commit({
           vaultId,
           items: [record],
-          removedTrash: [entryId],
+          removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined),
         });
         check();
         return { kind: "cancelled" };
