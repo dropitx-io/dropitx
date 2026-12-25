@@ -471,7 +471,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * disk, and that does not open, is not written: the one on the disk stays.
    * It is the same container when it has the same data key (every container
    * is sealed with one of its own) or the same bytes. One that opens is
-   * written: a good trash copy heals a damaged version that way.
+   * written: a good trash copy heals a damaged version that way. When neither
+   * opens, an open can have failed just now, so the write is not carried out:
+   * it could remove the trash copy that the good container came from.
    */
   async function asOnDisk(check: Check, record: StoredItem): Promise<StoredItem> {
     if (record.base === null && record.pending === null && record.aside === null) return record;
@@ -486,7 +488,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (read === null || there === null) return read;
       const sameKey = read.dekWrapped === there.dekWrapped;
       if (sameKey === sameBytes(read.blob, there.blob)) return read; // as on the disk, or another container
-      return (await saveCountOf(check, record.id, read)) !== null ? read : { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
+      if ((await saveCountOf(check, record.id, read)) !== null) return read;
+      if ((await saveCountOf(check, record.id, there)) === null) throw new Stop("internal");
+      return { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
     };
     return {
       ...record,
@@ -3293,8 +3297,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // The note is deleted here already. The delete that waits keeps its
         // copies as they are: it still knows which one is the user's edit, so
         // taking it back gives the note as it was before the first delete.
-        const entries = await waitingDeleteEntries(check, vaultId, waiting);
-        return { trashEntryId: entries.find((one) => one.entryId === waiting.trashEntryId)?.entryId ?? null };
+        const shown = await store.getTrash(vaultId, waiting.trashEntryId);
+        check();
+        return { trashEntryId: shown?.entryId ?? null };
       }
       // Contract section 9: the last container on this device goes to the trash
       // at once, in the same commit that records the delete — the pending when

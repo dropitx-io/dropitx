@@ -177,7 +177,10 @@ export interface VaultStore {
   commit(change: VaultCommit): Promise<void>;
   /** Every trash copy with its bytes: up to 1 GiB in memory at once. The sync engine never calls it. */
   listTrash(vaultId: string): Promise<TrashEntry[]>;
-  /** Every trash copy without its bytes. Holds the bytes of a few copies at a time. */
+  /**
+   * Every trash copy without its bytes, in the order of the store, which no
+   * rule may depend on. Holds the bytes of a few copies at a time.
+   */
   listTrashInfo(vaultId: string): Promise<TrashInfo[]>;
   /** One trash copy with its bytes, or null when the vault has no such copy. */
   getTrash(vaultId: string, entryId: string): Promise<TrashEntry | null>;
