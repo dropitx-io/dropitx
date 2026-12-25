@@ -332,6 +332,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
   }
 
+  /** Nothing waits for this note any more: the marks that said why go. */
+  function dropWaitMarks(record: StoredItem): void {
+    record.marks = record.marks.filter((mark) => !isWaitMark(mark));
+  }
+
   /**
    * The change that waited for this note is carried out: the marks that said
    * why it waited go in the same commit. A version that was refused is no
@@ -341,7 +346,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const record = decision.note?.record;
     if (record === undefined || changeWaits(decision) || decision.refused > 0 || record.pendingDelete !== null) return;
     if (!record.marks.some(isWaitMark)) return;
-    record.marks = record.marks.filter((mark) => !isWaitMark(mark));
+    dropWaitMarks(record);
     if (!decision.records.includes(record)) decision.records.push(record);
   }
 
@@ -1244,6 +1249,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.base = null;
       record.pendingDelete = null;
       record.server = meta;
+      dropWaitMarks(record); // the delete is done
       if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A3: r7a-1: the kept-aside goes to the trash first
       return decision;
     }
@@ -1263,6 +1269,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (last.entry !== null) decision.trash.push(last.entry);
     record.base = null;
+    dropWaitMarks(record); // the delete is done
     if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A4: r7a-1: the kept-aside goes to the trash first
     record.server = meta;
     return decision;
@@ -2515,6 +2522,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       record.base = null;
       record.server = meta;
       record.pendingDelete = null;
+      dropWaitMarks(record);
       record.updatedAt = now();
       try {
         await store.commit({ vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
@@ -2546,6 +2554,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       report.pushed += 1;
     };
+    // When the last synced version does not open, the note takes the good
+    // container of its trash copy back, so the delete goes on with that one.
+    const opens = await baseOpens(check, vaultId, record);
+    check();
     // Section 9: "every trash copy a delete needs is written ... before
     // anything is sent, and the delete is sent only when they are on disk". A
     // delete an older app stored can lack the copy of the last synced version.
@@ -2573,8 +2585,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
     }
     // Section 9: "Every trash copy opens". No delete is sent on a copy that
-    // does not: it would be the only one left.
-    if (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete)))) {
+    // does not: it would be the only one left. Nor when the user removed the
+    // copy and the last synced version does not open: that container stays on
+    // the device, and the delete waits.
+    if (!opens || (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete))))) {
       await deleteWaits(snapshotOf(record), "unreadable");
       return [];
     }
