@@ -1950,12 +1950,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     let removed = false;
     let stoppedTrashFull = false;
     const before = snapshotOf(record);
-    const asideTrash: TrashEntry[] = [];
+    const trash: TrashEntry[] = [];
+    // The third rule of Conflicts: the container of the last version this
+    // device synced goes to the trash first, as B4 does it, unless its text is
+    // the text that stays. A device holds one here when the server lost the
+    // item and the edit was sent once more as a create.
+    const baseToTrash = async (textThatStays: string): Promise<"none" | "in-trash" | "unreadable" | "trash-full"> => {
+      if (record.base === null) return "none";
+      let baseText: string | null = null;
+      try {
+        const baseOpen = await openContainer(crypto.open, record.base.blob, record.base.dekWrapped);
+        check();
+        baseText = decodeUtf8(baseOpen.plaintext);
+      } catch (error) {
+        if (error instanceof Stop || error instanceof AccountMoved) throw error;
+      }
+      if (baseText !== null && sameTextWithoutCount(baseText, textThatStays)) return "none";
+      const copy = await baseCopyForDelete(check, vaultId, record, record.base, trash);
+      check();
+      if (copy === "trash-full") return "trash-full";
+      if (copy !== null) trash.push(copy);
+      return baseText === null ? "unreadable" : "in-trash";
+    };
     const take = async () => {
       if (current === null) {
-        // Low-1 of 22 Dec: the record leaves, and the kept-aside version goes
-        // to the trash first, as every clearing road does.
-        if (!(await clearAside(check, vaultId, record, asideTrash))) stoppedTrashFull = true;
+        // Low-1 of 22 Dec: the record leaves, and the last synced version and
+        // the kept-aside one go to the trash first, as every clearing road does.
+        if ((await baseToTrash(pendingText)) === "trash-full" || !(await clearAside(check, vaultId, record, trash))) stoppedTrashFull = true;
         removed = true; // the record's text lives on in the copy
         return;
       }
@@ -1964,33 +1985,52 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         return;
       }
       if (currentLive) {
-        if (!(await takeRemote(check, vaultId, record, current.item, digest, currentCount, asideTrash))) stoppedTrashFull = true;
+        const currentOpen = await openContainer(crypto.open, current.item.blob as Uint8Array, current.item.dek_wrapped as string);
+        check();
+        const sent = await baseToTrash(decodeUtf8(currentOpen.plaintext));
+        if (sent === "trash-full" || !(await takeRemote(check, vaultId, record, current.item, digest, currentCount, trash))) stoppedTrashFull = true;
+        else if (sent === "in-trash") addMark(record, "earlier-text-in-trash");
       } else record.server = remoteMeta(current.item);
     };
     const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
     check();
-    if (stoppedTrashFull) {
-      // Section 9: the rule is not carried out — the device keeps what it
-      // holds, nothing goes to the trash, and the note is marked: the trash
-      // is full.
+    // Section 9: the rule is not carried out — the device keeps what it holds,
+    // nothing goes to the trash, and the note is marked: the trash is full.
+    // The edit aims at the revision this device synced last again (it was sent
+    // as a create), and a change the server showed is asked for again.
+    const ruleStops = async (): Promise<{ copyIds: string[] }> => {
       giveBack(record, before);
-      await store.commit({ vaultId, items: [record] });
+      if (record.pending !== null) record.pending = { ...record.pending, pushAtRevision: record.server?.revision ?? 0 };
+      const stop: VaultCommit = { vaultId, items: [record] };
+      if (current !== null) {
+        const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
+        check();
+        if (!waiting.includes(record.id)) stop.reAsk = [...waiting, record.id];
+      }
+      await store.commit(stop);
       check();
       return { copyIds: [] };
-    }
+    };
+    if (stoppedTrashFull) return ruleStops();
     const change: VaultCommit = { vaultId };
     if (made.copyRecord !== null) {
       change.items = [made.copyRecord];
       if (removed) change.removedItems = [record.id];
       else change.items.push(record);
-      report.conflictCopies += 1;
     } else {
       // No copy could be named: the pending stays (neverPush), so the record stays.
       change.items = [record];
     }
-    if (asideTrash.length > 0) change.trash = asideTrash;
-    await store.commit(change);
+    if (trash.length > 0) change.trash = trash;
+    try {
+      await store.commit(change);
+    } catch (error) {
+      check();
+      if (trash.length === 0) throw error;
+      return ruleStops(); // the write failed
+    }
     check();
+    if (made.copyRecord !== null) report.conflictCopies += 1;
     return { copyIds: made.copyId !== null ? [made.copyId] : [] };
   }
 
