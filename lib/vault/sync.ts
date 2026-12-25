@@ -501,6 +501,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return true;
   }
 
+  /** Every container is sealed with a data key of its own, so one of the two says that it is the same one. */
+  function sameContainer(one: { blob: Uint8Array; dekWrapped: string | null }, other: { blob: Uint8Array; dekWrapped: string | null }): boolean {
+    return one.dekWrapped === other.dekWrapped || sameBytes(one.blob, other.blob);
+  }
+
   /**
    * Every write of notes goes through here. The check of the call runs right
    * before the write, so nothing is written after a lock or for another account.
@@ -629,17 +634,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * refused and is gone. A mark that was there stays.
    */
   async function asideMakesRoom(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[], trashTakes = true): Promise<boolean> {
+    if (record.aside === null) return true;
+    if (!(await versionPassesDoor(check, record.id, record.aside.blob, record.aside.dekWrapped))) {
+      // Only a version that is refused on the disk too is dropped: this read
+      // can have a wrong byte. When the disk cannot be read, nothing is cleared.
+      let onDisk: StoredItem["aside"];
+      try {
+        onDisk = (await store.getItem(vaultId, record.id))?.aside ?? null;
+      } catch {
+        check();
+        return false;
+      }
+      check();
+      const good = onDisk !== null && sameContainer(onDisk, record.aside) && (await versionPassesDoor(check, record.id, onDisk.blob, onDisk.dekWrapped));
+      if (!good) {
+        addMark(record, "aside-refused-gone");
+        return true;
+      }
+      record.aside = onDisk;
+    }
     const aside = record.aside;
     if (aside === null) return true;
-    if (!(await versionPassesDoor(check, record.id, aside.blob, aside.dekWrapped))) {
-      addMark(record, "aside-refused-gone");
-      return true;
-    }
     const trashed = await trashContainerCopy(check, vaultId, record.id, { blob: aside.blob, dekWrapped: aside.dekWrapped }, { label: "kept-aside" }, trash);
     check();
-    if (trashed.where === "trash-full" || (trashed.entry !== null && !trashTakes)) return false; // the clearing rule is not carried out (section 9)
+    // The clearing rule is not carried out (section 9). "unreadable" is a read
+    // that failed just now: the version passed the door above.
+    if (trashed.where === "trash-full" || trashed.where === "unreadable" || (trashed.entry !== null && !trashTakes)) return false;
     if (trashed.entry !== null) trash.push(trashed.entry);
-    if (trashed.where === "unreadable") addMark(record, "aside-refused-gone");
     return true;
   }
 
