@@ -463,6 +463,55 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
   }
 
+  /**
+   * The record to write, without the damage of a wrong read. A write puts the
+   * whole record back, with the containers as they were read, and a disk can
+   * give a wrong byte without an error. So a container that is not as on the
+   * disk, and that does not open, is not written: the one on the disk stays.
+   * It is the same container when it has the same data key (every container
+   * is sealed with one of its own) or the same bytes. One that opens is
+   * written: a good trash copy heals a damaged version that way.
+   */
+  async function asOnDisk(check: Check, record: StoredItem): Promise<StoredItem> {
+    if (record.base === null && record.pending === null && record.aside === null) return record;
+    let held: StoredItem | null = null;
+    try {
+      held = await store.getItem(record.vaultId, record.id);
+    } catch {
+      // nothing to compare with: the write goes on, as before
+    }
+    if (held === null) return record;
+    const good = async <T extends { blob: Uint8Array; dekWrapped: string | null }>(read: T | null, there: T | null): Promise<T | null> => {
+      if (read === null || there === null) return read;
+      const sameKey = read.dekWrapped === there.dekWrapped;
+      if (sameKey === sameBytes(read.blob, there.blob)) return read; // as on the disk, or another container
+      return (await saveCountOf(check, record.id, read)) !== null ? read : { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
+    };
+    return {
+      ...record,
+      base: await good(record.base, held.base),
+      pending: await good(record.pending, held.pending),
+      aside: await good(record.aside, held.aside),
+    };
+  }
+
+  function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
+    if (one.byteLength !== other.byteLength) return false;
+    for (let i = 0; i < one.byteLength; i += 1) if (one[i] !== other[i]) return false;
+    return true;
+  }
+
+  /**
+   * Every write of notes goes through here. The check of the call runs right
+   * before the write, so nothing is written after a lock or for another account.
+   */
+  async function commit(check: Check, change: VaultCommit): Promise<void> {
+    const items: StoredItem[] = [];
+    for (const item of change.items ?? []) items.push(await asOnDisk(check, item));
+    check();
+    await store.commit(change.items === undefined ? change : { ...change, items });
+  }
+
   /** True when one of these trash copies of a note does not open. */
   async function holdsUnreadable(check: Check, itemId: string, entries: TrashEntry[]): Promise<boolean> {
     for (const entry of entries) if ((await saveCountOf(check, itemId, entry)) === null) return true;
@@ -778,7 +827,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const decided = decisions.flatMap((one) => one.records).map((record) => ({ record, as: snapshotOf(record) }));
     const change = await build(true);
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if (change.trash === undefined) throw error;
@@ -789,7 +838,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         giveBack(one.note.record, one.note.before);
         trashFullStop(one.note.record, one);
       }
-      await store.commit(await build(false));
+      await commit(check, await build(false));
     }
     check();
   }
@@ -961,7 +1010,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function refuseUnreadableDelete(check: Check, vaultId: string, record: StoredItem): Promise<never> {
     addMark(record, "unreadable");
     record.updatedAt = now();
-    await store.commit({ vaultId, items: [record] });
+    await commit(check, { vaultId, items: [record] });
     check();
     throw new Stop("unreadable");
   }
@@ -2136,7 +2185,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           check();
           if (held === null) {
             waiting = waiting.filter((one) => one !== id);
-            await store.commit({ vaultId, reAsk: waiting });
+            await commit(check, { vaultId, reAsk: waiting });
             check();
           }
         }
@@ -2200,7 +2249,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (error instanceof Stop || error instanceof AccountMoved) throw error;
       addMark(record, "unreadable");
       record.updatedAt = now();
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { copyIds: [] };
     }
@@ -2208,7 +2257,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // The create of a conflict copy got a 409: the client stops.
       record.pending = { ...pending, neverPush: true };
       addMark(record, "conflict-copy-not-pushed");
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { copyIds: [] };
     }
@@ -2232,7 +2281,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.highestCountDigest = await sha256hex(check, current.item.blob);
         check();
         record.pending = null;
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return { copyIds: [] };
       }
@@ -2312,7 +2361,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         check();
         if (!waiting.includes(record.id)) stop.reAsk = [...waiting, record.id];
       }
-      await store.commit(stop);
+      await commit(check, stop);
       check();
       return { copyIds: [] };
     };
@@ -2328,7 +2377,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (trash.length > 0) change.trash = trash;
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if (trash.length === 0) throw error;
@@ -2370,7 +2419,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (error instanceof Stop || error instanceof AccountMoved) throw error;
         addMark(record, "unreadable");
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return copyIds;
       }
@@ -2391,7 +2440,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // The note holds the version that was opened for this push, and nothing else.
         if (!((await requireVault(check, vaultId)).reAsk ?? []).includes(record.id)) dropWaitMarks(record);
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         report.pushed += 1;
         return copyIds;
@@ -2404,7 +2453,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // it is applied, and the note is marked.
           addMark(record, "push-stopped");
           record.updatedAt = now();
-          await store.commit({ vaultId, items: [record] });
+          await commit(check, { vaultId, items: [record] });
           check();
           return copyIds;
         }
@@ -2427,7 +2476,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           if (pending.pushAtRevision >= 1) {
             // The server lost the item: the same container is sent once more as a create.
             record.pending = { ...pending, pushAtRevision: 0 };
-            await store.commit({ vaultId, items: [record] });
+            await commit(check, { vaultId, items: [record] });
             check();
             continue;
           }
@@ -2479,7 +2528,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // r6: a pending that stays is pushed at the revision the server reports.
           if (record.pending.pushAtRevision !== current.item.revision) {
             record.pending = { ...record.pending, pushAtRevision: current.item.revision };
-            await store.commit({ vaultId, items: [record] });
+            await commit(check, { vaultId, items: [record] });
             check();
           }
           continue; // ours, merged, an answer or a kept-own: the push is tried again
@@ -2488,20 +2537,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       if (refusal.code === "item_limit_reached") {
         addMark(record, "vault-full");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         ctx.noMoreCreates = true;
         return copyIds;
       }
       if (refusal.code === "storage_limit") {
         addMark(record, "storage-limit");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         throw new Stop("storage-limit");
       }
       if (refusal.code === "item_too_large") {
         addMark(record, "storage-limit");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return copyIds;
       }
@@ -2525,28 +2574,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // notes are still pushed.
     const deleteWaits = async (before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): Promise<void> => {
       giveBack(record, before, mark);
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
     };
     // Contract section 9: the delete is done. The entries the delete made keep
     // their entryId and gain the tombstone's revision, in this same commit; no
     // second entry is made. An entry that was purged is not made again.
     const finishDelete = async (meta: ServerState): Promise<void> => {
-      const entries = record.pendingDelete === null ? [] : await waitingDeleteEntries(check, vaultId, record.pendingDelete);
-      for (const entry of entries) entry.tombstoneRevision = meta.revision;
+      const entries: TrashEntry[] = [];
+      for (const entry of record.pendingDelete === null ? [] : await waitingDeleteEntries(check, vaultId, record.pendingDelete)) {
+        // This writes the copy again with the bytes read here. When they do
+        // not open, the copy on the disk stays as it is, without its new
+        // revision: the record holds that revision too.
+        if ((await saveCountOf(check, record.id, entry)) !== null) entries.push({ ...entry, tombstoneRevision: meta.revision });
+      }
       record.base = null;
       record.server = meta;
       record.pendingDelete = null;
       dropWaitMarks(record);
       record.updatedAt = now();
       try {
-        await store.commit({ vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
+        await commit(check, { vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
       } catch (error) {
         check();
         if (entries.length === 0) throw error;
         // The copies are on disk already; only their new revision was not
         // written, and the record holds that revision too.
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
       }
       check();
       report.pushed += 1;
@@ -2560,7 +2614,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const before = snapshotOf(record);
       if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits(before);
       try {
-        await store.commit({ vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}), ...ended });
+        await commit(check, { vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}), ...ended });
       } catch (error) {
         check();
         if (trash.length === 0) throw error;
@@ -2590,7 +2644,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           : { ...record.pendingDelete, trashEntryId: copy.entryId };
         record.updatedAt = now();
         try {
-          await store.commit({ vaultId, items: [record], trash: [copy] });
+          await commit(check, { vaultId, items: [record], trash: [copy] });
         } catch {
           check();
           await deleteWaits(before); // the write failed
@@ -2632,7 +2686,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // body is left for the next run; the waiting delete stays.
           addMark(record, "push-stopped");
           record.updatedAt = now();
-          await store.commit({ vaultId, items: [record] });
+          await commit(check, { vaultId, items: [record] });
           check();
           return [];
         }
@@ -2746,7 +2800,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /** The commit of a delete the user makes. Section 9: refused when the write of its trash copies fails, and nothing changes. */
   async function commitDelete(check: Check, change: VaultCommit): Promise<void> {
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if ((change.trash ?? []).length === 0) throw error;
@@ -3078,7 +3132,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         copyOf: null,
         neverPush: false,
       };
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { id };
     }),
@@ -3125,7 +3179,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // only when the version the note holds opens. An edit that the delete put in the trash is not live again: its copy stays.
         const ofBase = existing.pendingDelete?.ofPending === true ? existing.pendingDelete.baseEntryId : existing.pendingDelete?.trashEntryId;
         if (ofBase !== undefined && opens) change.removedTrash = [ofBase];
-        await store.commit(change);
+        await commit(check, change);
         check();
         return { kind: "saved", count: pending.count };
       };
@@ -3171,7 +3225,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const copy = makeConflictCopyText(prepared.text, existing.id, now(), livePaths);
       if (copy === null) throw new Stop("internal"); // nothing is written
       const copyRecord = await sealConflictCopyRecord(check, vaultId, existing.id, copy);
-      await store.commit({ vaultId, items: [copyRecord] });
+      await commit(check, { vaultId, items: [copyRecord] });
       check();
       return { kind: "conflict-copy", copyId: copyRecord.id };
     }),
@@ -3288,7 +3342,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               updatedAt: now(),
             }
           : { ...existing, pendingDelete: null, updatedAt: now() };
-        await store.commit({
+        await commit(check, {
           vaultId,
           items: [record],
           removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined).filter((one) => opens || one !== ofBase),
@@ -3335,7 +3389,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.pendingDelete = null;
         record.updatedAt = now();
         // Section 9: "A trash copy that comes back stays in the trash for the rest of its 30 days."
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return { kind: "restored", path };
       }
@@ -3373,7 +3427,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         copyOf: entry.itemId,
         neverPush: false,
       };
-      await store.commit({ vaultId, items: [copyRecord] }); // the trash copy stays, as above
+      await commit(check, { vaultId, items: [copyRecord] }); // the trash copy stays, as above
       check();
       return { kind: "conflict-copy", copyId: copyRecord.id };
     }),
