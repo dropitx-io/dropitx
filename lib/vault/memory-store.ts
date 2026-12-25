@@ -9,9 +9,10 @@ import type {
   StoredVault,
   SyncMeta,
   TrashEntry,
+  TrashInfo,
   VaultStore,
 } from "./store.ts";
-import { validateCommit } from "./store.ts";
+import { trashInfoOf, validateCommit } from "./store.ts";
 
 function copyBytes(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(bytes);
@@ -110,6 +111,19 @@ export function createMemoryVaultStore(): VaultStore {
         if (entry.vaultId === vaultId) out.push(copyTrash(entry));
       }
       return out;
+    },
+
+    async listTrashInfo(vaultId) {
+      const out: TrashInfo[] = [];
+      for (const entry of trash.values()) {
+        if (entry.vaultId === vaultId) out.push(trashInfoOf(entry));
+      }
+      return out;
+    },
+
+    async getTrash(vaultId, entryId) {
+      const entry = trash.get(entryId);
+      return entry === undefined || entry.vaultId !== vaultId ? null : copyTrash(entry);
     },
 
     async removeTrash(entryIds) {
