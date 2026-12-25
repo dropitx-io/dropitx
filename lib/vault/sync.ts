@@ -432,6 +432,31 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   /**
+   * The save count of a container of this device, or null when it does not
+   * open or has no save count in the form section 9 gives: such a container
+   * is never a trash copy.
+   */
+  async function saveCountOf(check: Check, itemId: string, container: { blob: Uint8Array; dekWrapped: string | null }): Promise<number | null> {
+    if (container.dekWrapped === null || container.dekWrapped === "") return null;
+    try {
+      const opened = await openContainer(crypto.open, container.blob, container.dekWrapped);
+      check();
+      const read = readNote(opened.plaintext, itemId);
+      return read.ok && read.saveCount !== null && read.saveCount.ok ? read.saveCount.value : null;
+    } catch (error) {
+      if (error instanceof Stop || error instanceof AccountMoved) throw error;
+      check(); // a lock is never "unreadable"
+      return null;
+    }
+  }
+
+  /** True when one of these trash copies of a note does not open. */
+  async function holdsUnreadable(check: Check, itemId: string, entries: TrashEntry[]): Promise<boolean> {
+    for (const entry of entries) if ((await saveCountOf(check, itemId, entry)) === null) return true;
+    return false;
+  }
+
+  /**
    * r7a: the trash copy that the roads of section 9 make when a container
    * leaves the note (lines 244, 251, 261 and 270). It opens and its save
    * count is read (line 257: "Every trash copy opens and has a save count in
@@ -439,8 +464,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * a version kept aside, the label "kept-aside". A rule sends nothing to
    * the trash when a copy of that container is in the trash already
    * (line 257): the check is the digest for the same item, over the store
-   * and over the entries this decision made already. "unreadable" makes no
-   * entry: the caller decides what that means for its rule.
+   * and over the entries this decision made already; `thereId` is the entry
+   * that holds it. "unreadable" makes no entry: the caller decides what that
+   * means for its rule.
    */
   async function trashContainerCopy(
     check: Check,
@@ -449,25 +475,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     container: { blob: Uint8Array; dekWrapped: string | null },
     opts: { tombstoneRevision?: number | null; label?: "kept-aside" },
     madeHere: TrashEntry[],
-  ): Promise<{ entry: TrashEntry | null; where: "made" | "already-there" | "unreadable" | "trash-full" }> {
+  ): Promise<{ entry: TrashEntry | null; where: "made" | "already-there" | "unreadable" | "trash-full"; thereId?: string }> {
     const dekWrapped = container.dekWrapped;
-    if (dekWrapped === null || dekWrapped === "") return { entry: null, where: "unreadable" };
-    let count: number;
-    try {
-      const opened = await openContainer(crypto.open, container.blob, dekWrapped);
-      check();
-      const read = readNote(opened.plaintext, itemId);
-      if (!read.ok || read.saveCount === null || !read.saveCount.ok) return { entry: null, where: "unreadable" };
-      count = read.saveCount.value;
-    } catch (error) {
-      if (error instanceof Stop || error instanceof AccountMoved) throw error;
-      return { entry: null, where: "unreadable" };
-    }
+    const count = await saveCountOf(check, itemId, container);
+    if (dekWrapped === null || count === null) return { entry: null, where: "unreadable" };
     const digest = await sha256hex(check, container.blob);
     const sameCopy = (entry: TrashEntry): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
     const stored = await store.listTrash(vaultId);
     check();
-    if (stored.some(sameCopy) || madeHere.some(sameCopy)) return { entry: null, where: "already-there" };
+    const there = stored.find(sameCopy) ?? madeHere.find(sameCopy);
+    if (there !== undefined) return { entry: null, where: "already-there", thereId: there.entryId };
     // Section 9: no container over the size limit of section 3 is kept in the
     // trash, and the bound of 1,000 copies and 1 GiB holds. When the copy
     // cannot be added, the rule that needs it is not carried out.
@@ -731,7 +748,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const capped = await capAsides(check, vaultId, decisions.flatMap((one) => one.records), decisions.flatMap((one) => one.trash), trashTakes);
       for (const one of decisions) if (capped.stoppedId !== null && one.note?.record.id === capped.stoppedId) one.trashFullStop = true;
       const removedIds = decisions.flatMap((one) => one.removedIds);
-      const removedTrash = decisions.flatMap((one) => one.removedTrash);
+      // A rule that is not carried out takes nothing out of the trash either.
+      const removedTrash = decisions.flatMap((one) => (changeWaits(one) ? [] : one.removedTrash));
       if (capped.records.length > 0) change.items = capped.records;
       if (removedIds.length > 0) change.removedItems = removedIds;
       if (capped.trash.length > 0) change.trash = capped.trash;
@@ -854,18 +872,43 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   /**
    * The trash copy of the last synced version, for a delete. Null when a copy
-   * of that container is in the trash already.
+   * of that container is in the trash already. Section 9: a container that
+   * does not open never goes there, so a delete that needs it is not carried
+   * out.
    */
-  async function baseCopyForDelete(check: Check, vaultId: string, record: StoredItem, base: { blob: Uint8Array; dekWrapped: string }, madeHere: TrashEntry[]): Promise<TrashEntry | null | "trash-full"> {
+  async function baseCopyForDelete(check: Check, vaultId: string, record: StoredItem, base: { blob: Uint8Array; dekWrapped: string }, madeHere: TrashEntry[]): Promise<TrashEntry | null | "trash-full" | "unreadable"> {
     const copy = await trashContainerCopy(check, vaultId, record.id, base, {}, madeHere);
     check();
-    if (copy.where === "trash-full") return "trash-full";
-    if (copy.where !== "unreadable") return copy.entry;
-    // A base that does not open goes to the trash as it is, as on every delete.
-    if (!(await trashHasRoom(check, vaultId, madeHere, 1, base.blob.byteLength))) return "trash-full";
-    const entry = await trashEntryOf(check, vaultId, record.id, base.blob, base.dekWrapped, null, record.highestCount ?? 0);
+    if (copy.where === "trash-full" || copy.where === "unreadable") return copy.where;
+    return copy.entry;
+  }
+
+  /**
+   * The trash copy of the text the user sees, for a delete. Section 9: when
+   * the trash cannot take it (it is full, or the container is over the size
+   * limit) the delete is refused and nothing changes.
+   */
+  async function shownCopyForDelete(check: Check, vaultId: string, record: StoredItem, container: { blob: Uint8Array; dekWrapped: string }): Promise<{ entryId: string; trash: TrashEntry[] }> {
+    const copy = await trashContainerCopy(check, vaultId, record.id, container, {}, []);
     check();
-    return entry;
+    if (copy.where === "trash-full") throw new Stop("trash-full");
+    if (copy.entry !== null) return { entryId: copy.entry.entryId, trash: [copy.entry] };
+    if (copy.thereId !== undefined) return { entryId: copy.thereId, trash: [] };
+    return refuseUnreadableDelete(check, vaultId, record);
+  }
+
+  /**
+   * Section 9: a container of this device that does not open "stays on the
+   * device as a version that is not pushed, and the note is marked:
+   * unreadable"; the delete that would have sent it to the trash is not
+   * carried out.
+   */
+  async function refuseUnreadableDelete(check: Check, vaultId: string, record: StoredItem): Promise<never> {
+    addMark(record, "unreadable");
+    record.updatedAt = now();
+    await store.commit({ vaultId, items: [record] });
+    check();
+    throw new Stop("unreadable");
   }
 
   /**
@@ -1038,6 +1081,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const trashed = await trashContainerCopy(check, vaultId, record.id, record.base, { tombstoneRevision: remote.revision }, decision.trash);
           check();
           if (trashed.where === "trash-full") return trashFullStop(record, decision);
+          if (trashed.where === "unreadable") {
+            decision.unreadableStop = true;
+            return decision;
+          }
           if (trashed.entry !== null) decision.trash.push(trashed.entry);
         }
         const opened = await openContainer(crypto.open, record.pending.blob, record.pending.dekWrapped);
@@ -1076,10 +1123,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // entries the delete made keep their entryId and gain the tombstone's
       // revision, in this same commit; no second entry is made.
       decision.trash.push(...(await waitingDeleteEntries(check, vaultId, record.pendingDelete)));
+      // A copy of the delete that does not open: the version this device
+      // synced last stays, and the change waits.
+      if (await holdsUnreadable(check, record.id, decision.trash)) {
+        decision.unreadableStop = true;
+        return decision;
+      }
       if (deleteLacksBaseCopy(record)) {
         const copy = await baseCopyForDelete(check, vaultId, record, record.base, decision.trash);
         check();
         if (copy === "trash-full") return trashFullStop(record, decision);
+        if (copy === "unreadable") {
+          decision.unreadableStop = true;
+          return decision;
+        }
         if (copy !== null) decision.trash.push(copy);
       }
       for (const entry of decision.trash) entry.tombstoneRevision = remote.revision;
@@ -1096,9 +1153,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     // A4: the base goes to the trash; the counts stay.
-    if (!(await trashHasRoom(check, vaultId, decision.trash, 1, record.base.blob.byteLength))) return trashFullStop(record, decision);
-    decision.trash.push(await trashEntryOf(check, vaultId, record.id, record.base.blob, record.base.dekWrapped, remote.revision, record.highestCount ?? 0));
+    const last = await trashContainerCopy(check, vaultId, record.id, record.base, { tombstoneRevision: remote.revision }, decision.trash);
     check();
+    if (last.where === "trash-full") return trashFullStop(record, decision);
+    if (last.where === "unreadable") {
+      decision.unreadableStop = true;
+      return decision;
+    }
+    if (last.entry !== null) decision.trash.push(last.entry);
     record.base = null;
     if (!(await clearAside(check, vaultId, record, decision.trash))) return trashFullStop(record, decision); // A4: r7a-1: the kept-aside goes to the trash first
     record.server = meta;
@@ -1786,7 +1848,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     check();
     decision.note = { record, before };
     if (decision.trashFullStop === true) giveBack(record, before);
-    else if (decision.unreadableStop === true) giveBack(record, before, "unreadable");
+    else if (decision.unreadableStop === true) {
+      decision.trash = []; // the rule is not carried out in any part
+      giveBack(record, before, "unreadable");
+    }
     return decision;
   }
 
@@ -2003,7 +2068,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const digest = current !== null && current.item.blob !== null ? await sha256hex(check, current.item.blob) : "";
     check();
     let removed = false;
-    let stoppedTrashFull = false;
+    let stopped: "trash-full" | "unreadable" | null = null;
     const before = snapshotOf(record);
     const trash: TrashEntry[] = [];
     // The third rule of Conflicts: the container of the last version this
@@ -2023,15 +2088,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (baseText !== null && sameTextWithoutCount(baseText, textThatStays)) return "none";
       const copy = await baseCopyForDelete(check, vaultId, record, record.base, trash);
       check();
-      if (copy === "trash-full") return "trash-full";
+      if (copy === "trash-full" || copy === "unreadable") return copy;
       if (copy !== null) trash.push(copy);
-      return baseText === null ? "unreadable" : "in-trash";
+      return "in-trash";
     };
     const take = async () => {
       if (current === null) {
         // Low-1 of 22 Dec: the record leaves, and the last synced version and
         // the kept-aside one go to the trash first, as every clearing road does.
-        if ((await baseToTrash(pendingText)) === "trash-full" || !(await clearAside(check, vaultId, record, trash))) stoppedTrashFull = true;
+        const sent = await baseToTrash(pendingText);
+        if (sent === "unreadable") stopped = "unreadable";
+        else if (sent === "trash-full" || !(await clearAside(check, vaultId, record, trash))) stopped = "trash-full";
         removed = true; // the record's text lives on in the copy
         return;
       }
@@ -2043,18 +2110,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const currentOpen = await openContainer(crypto.open, current.item.blob as Uint8Array, current.item.dek_wrapped as string);
         check();
         const sent = await baseToTrash(decodeUtf8(currentOpen.plaintext));
-        if (sent === "trash-full" || !(await takeRemote(check, vaultId, record, current.item, digest, currentCount, trash))) stoppedTrashFull = true;
+        if (sent === "unreadable") stopped = "unreadable";
+        else if (sent === "trash-full" || !(await takeRemote(check, vaultId, record, current.item, digest, currentCount, trash))) stopped = "trash-full";
         else if (sent === "in-trash") addMark(record, "earlier-text-in-trash");
       } else record.server = remoteMeta(current.item);
     };
     const made = await makeConflictCopy(check, vaultId, record, pendingText, take);
     check();
     // Section 9: the rule is not carried out — the device keeps what it holds,
-    // nothing goes to the trash, and the note is marked: the trash is full.
-    // The edit aims at the revision this device synced last again (it was sent
-    // as a create), and a change the server showed is asked for again.
-    const ruleStops = async (): Promise<{ copyIds: string[] }> => {
-      giveBack(record, before);
+    // nothing goes to the trash, and the note is marked: the trash is full, or
+    // the last synced version does not open. The edit aims at the revision this
+    // device synced last again (it was sent as a create), and a change the
+    // server showed is asked for again.
+    const ruleStops = async (mark: "trash-full" | "unreadable"): Promise<{ copyIds: string[] }> => {
+      giveBack(record, before, mark);
       if (record.pending !== null) record.pending = { ...record.pending, pushAtRevision: record.server?.revision ?? 0 };
       const stop: VaultCommit = { vaultId, items: [record] };
       if (current !== null) {
@@ -2066,7 +2135,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       return { copyIds: [] };
     };
-    if (stoppedTrashFull) return ruleStops();
+    if (stopped !== null) return ruleStops(stopped);
     const change: VaultCommit = { vaultId };
     if (made.copyRecord !== null) {
       change.items = [made.copyRecord];
@@ -2082,7 +2151,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     } catch (error) {
       check();
       if (trash.length === 0) throw error;
-      return ruleStops(); // the write failed
+      return ruleStops("trash-full"); // the write failed
     }
     check();
     if (made.copyRecord !== null) report.conflictCopies += 1;
@@ -2265,8 +2334,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // delete waits. The note keeps what it holds and is marked, nothing goes
     // to the trash, and the delete is tried again in the next run. The other
     // notes are still pushed.
-    const deleteWaits = async (before: StoredItem): Promise<void> => {
-      giveBack(record, before);
+    const deleteWaits = async (before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): Promise<void> => {
+      giveBack(record, before, mark);
       await store.commit({ vaultId, items: [record] });
       check();
     };
@@ -2317,7 +2386,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const before = snapshotOf(record);
       const copy = await baseCopyForDelete(check, vaultId, record, record.base, []);
       check();
-      if (copy === "trash-full") return deleteWaits(before);
+      if (copy === "trash-full" || copy === "unreadable") return deleteWaits(before, copy);
       if (copy !== null) {
         record.pendingDelete = record.pendingDelete.ofPending === true
           ? { ...record.pendingDelete, baseEntryId: copy.entryId }
@@ -2331,6 +2400,11 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         check();
       }
+    }
+    // Section 9: "Every trash copy opens". No delete is sent on a copy that
+    // does not: it would be the only one left.
+    if (record.pendingDelete !== null && (await holdsUnreadable(check, record.id, await waitingDeleteEntries(check, vaultId, record.pendingDelete)))) {
+      return deleteWaits(snapshotOf(record), "unreadable");
     }
     // At most three attempts per item per cycle. A refused or replayed current
     // takes C0': the delete stays and aims at the revision the server reports,
@@ -2902,25 +2976,21 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (existing.pending !== null && existing.server === null) {
         // A note that was never pushed: the container goes to the trash.
         // Section 9: the delete is refused until the trash can take the copy.
-        if (!(await trashHasRoom(check, vaultId, [], 1, existing.pending.blob.byteLength))) throw new Stop("trash-full");
-        const entry = await trashEntryOf(check, vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
-        check();
-        await commitDelete(check, { vaultId, removedItems: [id], trash: [entry] });
-        return { trashEntryId: entry.entryId };
+        const shown = await shownCopyForDelete(check, vaultId, existing, existing.pending);
+        await commitDelete(check, { vaultId, removedItems: [id], trash: shown.trash });
+        return { trashEntryId: shown.entryId };
       }
       check();
       if (existing.server !== null && existing.server.deleted) {
         // The user deletes a note that holds an edit made after the delete: the edit goes to the trash.
         if (existing.pending !== null) {
-          if (!(await trashHasRoom(check, vaultId, [], 1, existing.pending.blob.byteLength))) throw new Stop("trash-full");
-          const entry = await trashEntryOf(check, vaultId, id, existing.pending.blob, existing.pending.dekWrapped, null, existing.pending.count);
-          check();
+          const shown = await shownCopyForDelete(check, vaultId, existing, existing.pending);
           await commitDelete(check, {
             vaultId,
             items: [{ ...existing, pending: null, marks: [], updatedAt: now() }],
-            trash: [entry],
+            trash: shown.trash,
           });
-          return { trashEntryId: entry.entryId };
+          return { trashEntryId: shown.entryId };
         }
         return { trashEntryId: null }; // already a tombstone here
       }
@@ -2932,22 +3002,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // trash copy of its own. Section 9: the delete is refused until the
       // trash can take every copy it needs.
       const container = existing.pending ?? existing.base;
-      if (container !== null && !(await trashHasRoom(check, vaultId, [], 1, container.blob.byteLength))) throw new Stop("trash-full");
-      const entry = container === null
-        ? null
-        : await trashEntryOf(check, vaultId, id, container.blob, container.dekWrapped, null, existing.pending?.count ?? existing.highestCount ?? 0);
-      check();
-      const trash = entry === null ? [] : [entry];
+      const shown = container === null ? null : await shownCopyForDelete(check, vaultId, existing, container);
+      const trash = shown === null ? [] : [...shown.trash];
       const baseCopy = existing.pending === null || existing.base === null ? null : await baseCopyForDelete(check, vaultId, existing, existing.base, trash);
       check();
       if (baseCopy === "trash-full") throw new Stop("trash-full");
+      if (baseCopy === "unreadable") return refuseUnreadableDelete(check, vaultId, existing);
       if (baseCopy !== null) trash.push(baseCopy);
       const pendingDelete: StoredItem["pendingDelete"] = {
         atRevision: existing.server?.revision ?? 0,
         // The entry came from the pending (the user's edit that was not
         // pushed): taking the delete back gives that edit back.
         ...(existing.pending !== null ? { ofPending: true } : {}),
-        ...(entry !== null ? { trashEntryId: entry.entryId } : {}),
+        ...(shown !== null ? { trashEntryId: shown.entryId } : {}),
         ...(baseCopy !== null ? { baseEntryId: baseCopy.entryId } : {}),
       };
       await commitDelete(check, {
@@ -2955,7 +3022,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         items: [{ ...existing, pending: null, pendingDelete, updatedAt: now() }],
         ...(trash.length > 0 ? { trash } : {}),
       });
-      return { trashEntryId: entry === null ? null : entry.entryId };
+      return { trashEntryId: shown === null ? null : shown.entryId };
     }),
 
     restoreFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
