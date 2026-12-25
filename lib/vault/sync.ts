@@ -245,6 +245,8 @@ interface Decision {
   unreadableStop?: boolean;
   /** Section 9: the road stopped — the trash cannot take the copy the rule needs. */
   trashFullStop?: boolean;
+  /** The record of the note the version came for, and that record before the version was decided. */
+  note?: { record: StoredItem; before: StoredItem };
 }
 
 function emptyDecision(): Decision {
@@ -375,10 +377,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return { ...record, marks: [...record.marks], answered: [...record.answered] };
   }
 
-  /** Section 9: "The device keeps what it holds and marks the note": the trash is full, or unreadable. */
-  function giveBack(record: StoredItem, before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): void {
+  /** The record is what it was, in the same object: a road goes on with the record it was given. */
+  function putBack(record: StoredItem, before: StoredItem): void {
     for (const key of Object.keys(record)) delete (record as unknown as Record<string, unknown>)[key];
     Object.assign(record, snapshotOf(before));
+  }
+
+  /** Section 9: "The device keeps what it holds and marks the note": the trash is full, or unreadable. */
+  function giveBack(record: StoredItem, before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): void {
+    putBack(record, before);
     addMark(record, mark);
     record.updatedAt = now();
   }
@@ -538,7 +545,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * not kept any more, and the note is marked: a version kept aside was
    * refused and is gone. A mark that was there stays.
    */
-  async function asideMakesRoom(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[]): Promise<boolean> {
+  async function asideMakesRoom(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[], trashTakes = true): Promise<boolean> {
     const aside = record.aside;
     if (aside === null) return true;
     if (!(await versionPassesDoor(check, record.id, aside.blob, aside.dekWrapped))) {
@@ -547,7 +554,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     const trashed = await trashContainerCopy(check, vaultId, record.id, { blob: aside.blob, dekWrapped: aside.dekWrapped }, { label: "kept-aside" }, trash);
     check();
-    if (trashed.where === "trash-full") return false; // the clearing rule is not carried out (section 9)
+    if (trashed.where === "trash-full" || (trashed.entry !== null && !trashTakes)) return false; // the clearing rule is not carried out (section 9)
     if (trashed.entry !== null) trash.push(trashed.entry);
     if (trashed.where === "unreadable") addMark(record, "aside-refused-gone");
     return true;
@@ -700,22 +707,70 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return vault;
   }
 
-  /** The commit of one decision. A swap of the cap of 100 that a full trash stops is a stop of the decision. */
-  async function changeOf(check: Check, vaultId: string, decision: Decision): Promise<{ change: VaultCommit; stoppedId: string | null }> {
-    const change: VaultCommit = { vaultId };
-    const capped = await capAsides(check, vaultId, decision.records, decision.trash);
-    if (capped.stoppedId !== null) decision.trashFullStop = true;
-    if (capped.records.length > 0) change.items = capped.records;
-    if (decision.removedIds.length > 0) change.removedItems = decision.removedIds;
-    if (capped.trash.length > 0) change.trash = capped.trash;
-    if (decision.removedTrash.length > 0) change.removedTrash = decision.removedTrash;
-    return { change, stoppedId: capped.stoppedId };
+  /**
+   * The commit of what versions from the server decided. `finish` adds what
+   * belongs in the same commit (the cursor, the waiting ids) and gets the ids
+   * whose change was not carried out.
+   *
+   * Section 9, "Deletes": a write that fails is one of the three causes of
+   * "the trash is full". So when a commit that carries a trash copy fails,
+   * every rule in it that needs a trash copy is carried out in no part: its
+   * note is given back as it was and marked, its change waits, and the rest is
+   * written without a trash copy. When that write fails too, the call ends as
+   * for any store that does not write.
+   */
+  async function commitDecisions(
+    check: Check,
+    vaultId: string,
+    decisions: Decision[],
+    report: Report,
+    finish: (change: VaultCommit, waits: string[]) => void,
+  ): Promise<void> {
+    const build = async (trashTakes: boolean): Promise<VaultCommit> => {
+      const change: VaultCommit = { vaultId };
+      const capped = await capAsides(check, vaultId, decisions.flatMap((one) => one.records), decisions.flatMap((one) => one.trash), trashTakes);
+      for (const one of decisions) if (capped.stoppedId !== null && one.note?.record.id === capped.stoppedId) one.trashFullStop = true;
+      const removedIds = decisions.flatMap((one) => one.removedIds);
+      const removedTrash = decisions.flatMap((one) => one.removedTrash);
+      if (capped.records.length > 0) change.items = capped.records;
+      if (removedIds.length > 0) change.removedItems = removedIds;
+      if (capped.trash.length > 0) change.trash = capped.trash;
+      if (removedTrash.length > 0) change.removedTrash = removedTrash;
+      finish(change, decisions.filter(changeWaits).flatMap((one) => (one.note === undefined ? [] : [one.note.record.id])));
+      return change;
+    };
+    // The cap changes the records it is given, so a second build starts from these.
+    const decided = decisions.flatMap((one) => one.records).map((record) => ({ record, as: snapshotOf(record) }));
+    const change = await build(true);
+    try {
+      await store.commit(change);
+    } catch (error) {
+      check();
+      if (change.trash === undefined) throw error;
+      for (const one of decided) putBack(one.record, one.as);
+      for (const one of decisions) {
+        if (one.trash.length === 0 || one.note === undefined) continue;
+        if (one.copyId !== null) report.conflictCopies -= 1; // the copy is not made
+        giveBack(one.note.record, one.note.before);
+        trashFullStop(one.note.record, one);
+      }
+      await store.commit(await build(false));
+    }
+    check();
   }
 
-  async function writeDecision(check: Check, vaultId: string, decision: Decision): Promise<void> {
-    const { change } = await changeOf(check, vaultId, decision);
-    await store.commit(change);
+  /**
+   * The commit of one decision of the push half. Section 9: a change that is
+   * not carried out is asked for again in every run, wherever the device
+   * learned of it, so its id waits from this same commit on.
+   */
+  async function writeDecision(check: Check, vaultId: string, decision: Decision, report: Report): Promise<void> {
+    const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
     check();
+    await commitDecisions(check, vaultId, [decision], report, (change, waits) => {
+      const added = waits.filter((id) => !waiting.includes(id));
+      if (added.length > 0) change.reAsk = [...waiting, ...added];
+    });
   }
 
   /**
@@ -731,8 +786,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * aside-refused-gone.
    * `stoppedId` is the id whose change was not carried out, because the trash
    * could not take the one that makes room: that change waits (section 9).
+   * `trashTakes` is false when a write of a trash copy failed just now.
    */
-  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[]): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null }> {
+  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[], trashTakes: boolean): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null }> {
     const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
     const byId = new Map<string, StoredItem>();
     for (const item of records) byId.set(item.id, item);
@@ -768,14 +824,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { records, trash: trashSoFar.filter((entry) => entry.itemId !== id), stoppedId: id };
     };
     if (loser.record !== null) {
-      if (!(await asideMakesRoom(check, vaultId, loser.record, trash))) return swapStops();
+      if (!(await asideMakesRoom(check, vaultId, loser.record, trash, trashTakes))) return swapStops();
       check();
       loser.record.aside = null;
       return { records, trash, stoppedId: null };
     }
     const storedLoser = stored.find((one) => one.id === loser.id);
     if (storedLoser === undefined) return { records, trash, stoppedId: null };
-    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash))) return swapStops();
+    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash, trashTakes))) return swapStops();
     check();
     storedLoser.aside = null;
     storedLoser.updatedAt = now();
@@ -1728,6 +1784,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const before = snapshotOf(record);
     const decision = remote.deleted ? await applyTombstone(vaultId, record, remote, check) : await applyLive(check, vaultId, record, remote, report);
     check();
+    decision.note = { record, before };
     if (decision.trashFullStop === true) giveBack(record, before);
     else if (decision.unreadableStop === true) giveBack(record, before, "unreadable");
     return decision;
@@ -1758,7 +1815,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     });
   }
 
-  async function pullHalf(vaultId: string, check: Check, report: Report): Promise<void> {
+  /** Answers the waiting ids for which the server says it has no such item (see pushHalf). */
+  async function pullHalf(vaultId: string, check: Check, report: Report): Promise<Set<string>> {
     const vault = await requireVault(check, vaultId);
     check();
     let since = vault.cursor;
@@ -1777,20 +1835,18 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         throw new Stop("internal"); // stopForRefusal never returns
       }
       check();
-      let soFar = emptyDecision();
+      let soFar: Decision[] = [];
       const stoppedIds = new Set<string>();
       const decidedIds = new Set<string>();
+      const noteStops = (waits: string[]): void => { for (const id of waits) stoppedIds.add(id); };
       for (const remote of page.value.items) {
-        if (soFar.trash.length > 0) {
+        if (soFar.some((one) => one.trash.length > 0)) {
           // Section 9: the bound of the trash counts the copies on disk, so
           // the copies of this page are written before the next item is
           // decided. The cursor does not move yet: a run that ends here
           // pulls the page again.
-          const { change, stoppedId } = await changeOf(check, vaultId, soFar);
-          if (stoppedId !== null) stoppedIds.add(stoppedId);
-          await store.commit(change);
-          check();
-          soFar = emptyDecision();
+          await commitDecisions(check, vaultId, soFar, report, (_change, waits) => noteStops(waits));
+          soFar = [];
         }
         const stored = await store.getItem(vaultId, remote.id);
         check();
@@ -1805,32 +1861,30 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           report.skipped += 1;
           continue;
         }
-        (changeWaits(decision) ? stoppedIds : decidedIds).add(remote.id);
+        decidedIds.add(remote.id);
         if (decision.changed) report.pulled += 1;
         report.refused += decision.refused;
-        soFar.records.push(...decision.records);
-        soFar.removedIds.push(...decision.removedIds);
-        soFar.trash.push(...decision.trash);
-        soFar.removedTrash.push(...decision.removedTrash);
+        soFar.push(decision);
       }
-      const { change, stoppedId } = await changeOf(check, vaultId, soFar);
-      if (stoppedId !== null) stoppedIds.add(stoppedId);
-      change.cursor = page.value.cursor;
       // The cursor moves past the changes that stopped, so the pull never
       // brings them back: the list of the waiting ones goes in the same
       // commit. One carried out by this page waits no more.
-      const next = waiting.filter((id) => stoppedIds.has(id) || !decidedIds.has(id));
-      for (const id of stoppedIds) if (!next.includes(id)) next.push(id);
-      if (next.length !== waiting.length || next.some((id, at) => id !== waiting[at])) change.reAsk = next;
+      let next = waiting;
+      await commitDecisions(check, vaultId, soFar, report, (change, waits) => {
+        noteStops(waits);
+        change.cursor = page.value.cursor;
+        next = waiting.filter((id) => stoppedIds.has(id) || !decidedIds.has(id));
+        for (const id of stoppedIds) if (!next.includes(id)) next.push(id);
+        if (next.length !== waiting.length || next.some((id, at) => id !== waiting[at])) change.reAsk = next;
+      });
       waiting = next;
-      await store.commit(change);
-      check();
       since = page.value.cursor;
       if (!page.value.has_more) break;
     }
     // Section 9, "Deletes": the client asks for a waiting item again (API
     // `GET`) in every run until its change is carried out, for at most 100
     // items in one run, the one that has waited longest first.
+    const notOnServer = new Set<string>();
     for (const id of waitedBefore.filter((one) => waiting.includes(one)).slice(0, MAX_REASK_PER_RUN)) {
       await loopTurn();
       check();
@@ -1840,6 +1894,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // "A read that fails changes nothing: the item is asked for again in
         // the next run." An answer about this one item does not stop the
         // others; every other refusal ends the run, as for a page.
+        if (fetched.refusal.code === "item_not_found") notOnServer.add(id);
         if (fetched.refusal.code === "item_not_found" || fetched.refusal.code === "bad_response" || fetched.refusal.code === "server_error") continue;
         await stopForRefusal(check, fetched.refusal, vaultId);
         throw new Stop("internal"); // stopForRefusal never returns
@@ -1857,16 +1912,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         report.skipped += 1;
         continue;
       }
-      const { change } = await changeOf(check, vaultId, again);
-      if (!changeWaits(again)) {
-        waiting = waiting.filter((one) => one !== id);
-        change.reAsk = waiting;
-      }
-      await store.commit(change);
-      check();
+      let left = waiting;
+      await commitDecisions(check, vaultId, [again], report, (change, waits) => {
+        left = waits.includes(id) ? waiting : waiting.filter((one) => one !== id);
+        if (left !== waiting) change.reAsk = left;
+      });
+      waiting = left;
       if (again.changed) report.pulled += 1;
       report.refused += again.refused;
     }
+    return notOnServer;
   }
 
   // --- 4.4 and 4.5: the push half ---------------------------------------------
@@ -2129,9 +2184,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           const decision = await applyRemote(check, vaultId, record, current.item, report);
           check();
           report.refused += decision.refused;
-          await writeDecision(check, vaultId, decision);
+          await writeDecision(check, vaultId, decision, report);
           check();
-          if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
+          if (changeWaits(decision)) return copyIds; // section 9: no push for it, the change waits
           continue;
         }
         if (pending.pushAtRevision === 0) {
@@ -2143,9 +2198,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               const decision = await applyRemote(check, vaultId, record, current.item, report);
               check();
               report.refused += decision.refused;
-              await writeDecision(check, vaultId, decision);
+              await writeDecision(check, vaultId, decision, report);
               check();
-              if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
+              if (changeWaits(decision)) return copyIds; // section 9: no push for it, the change waits
               if (record.pending !== null && !record.pending.neverPush) continue; // the answer is pushed as a replace
               return copyIds;
             }
@@ -2159,9 +2214,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const decision = await applyRemote(check, vaultId, record, current.item, report);
         check();
         report.refused += decision.refused;
-        await writeDecision(check, vaultId, decision);
+        await writeDecision(check, vaultId, decision, report);
         check();
-        if (decision.trashFullStop === true) return copyIds; // section 9: no push for it, the change waits
+        if (changeWaits(decision)) return copyIds; // section 9: no push for it, the change waits
         if (decision.copyId !== null) copyIds.push(decision.copyId);
         if (record.pending !== null && !record.pending.neverPush) {
           // r6: a pending that stays is pushed at the revision the server reports.
@@ -2338,9 +2393,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         const decision = await applyRemote(check, vaultId, record, current.item, report);
         check();
         report.refused += decision.refused;
-        await writeDecision(check, vaultId, decision);
+        await writeDecision(check, vaultId, decision, report);
         check();
-        if (decision.trashFullStop === true) return; // section 9: the change waits, and the delete with it
+        if (changeWaits(decision)) return; // section 9: the change waits, and the delete with it
         if (record.pendingDelete !== null) continue;
         return;
       }
@@ -2356,9 +2411,16 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
 
-  async function pushHalf(vaultId: string, check: Check, report: Report): Promise<void> {
-    await requireVault(check, vaultId);
+  /**
+   * Section 9: while the change of an item waits for the trash, the device
+   * "sends nothing for it". `notOnServer` holds the waiting ids the server
+   * said it does not have, in this run: no change from the server can come
+   * for those, so an edit of one is pushed and never held back for good.
+   */
+  async function pushHalf(vaultId: string, check: Check, report: Report, notOnServer: Set<string> = new Set()): Promise<void> {
+    const vault = await requireVault(check, vaultId);
     check();
+    const held = new Set((vault.reAsk ?? []).filter((id) => !notOnServer.has(id)));
     const items = await store.listItems(vaultId);
     check();
     const ctx: PushContext = { noMoreCreates: false };
@@ -2366,7 +2428,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const seen = new Set<string>();
     for (const item of items) {
       const work = (item.pending !== null && !item.pending.neverPush) || item.pendingDelete !== null;
-      if (work && !seen.has(item.id)) {
+      if (work && !held.has(item.id) && !seen.has(item.id)) {
         seen.add(item.id);
         queue.push(item.id);
       }
@@ -2689,9 +2751,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       check();
       await purgeTrash(check, vaultId);
       check();
-      await pullHalf(vaultId, check, report);
+      const notOnServer = await pullHalf(vaultId, check, report);
       check();
-      await pushHalf(vaultId, check, report);
+      await pushHalf(vaultId, check, report, notOnServer);
       check();
       return { ...report, code: "ok" as SyncCode, pausedUntil: null };
     }),
