@@ -39,12 +39,15 @@ async function signedFetch(path: string): Promise<Response> {
 
 /**
  * A file too big, or of the wrong kind, to be read by the web server. A public
- * file is linked straight from the API; anything else is fetched by the browser.
+ * video, audio file or image is played straight from the API; anything else is
+ * fetched by the browser. So is a PDF: it shows in a frame, and the API refuses
+ * to be framed (`X-Frame-Options: DENY`).
  */
 export function StreamedShareContent({ slug, filename, mimeType, delivery, viaAccount }: StreamedShareContentProps) {
   const api = `/api/shares/${encodeURIComponent(slug)}`;
   const name = filename?.trim() || "shared file";
-  const fetches = delivery === "text" || (delivery === "media" && viaAccount);
+  const framed = baseMime(mimeType) === "application/pdf";
+  const fetches = delivery === "text" || (delivery === "media" && (viaAccount || framed));
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [saveError, setSaveError] = useState<string | null>(null);
 
