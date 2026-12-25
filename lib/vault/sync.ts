@@ -1102,19 +1102,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return decision;
     }
     // C2: kept aside.
-    // Section 9: a container over the size limit of section 3 is never kept
-    // aside (the low of 22 Dec): the version gets nothing. When the device
-    // never held the id, no record is written at all. (Base, pending and
-    // waiting delete are all null on this road.)
-    if (remoteBlob.byteLength > MAX_CONTAINER_BYTES) {
-      const heldSomething = record.server !== null || record.aside !== null
-        || record.marks.length > 0 || record.answered.length > 0;
-      if (heldSomething) {
-        addMark(record, "refused-version");
-        moveServerMeta(record, remote);
-        decision.records.push(record);
-        decision.changed = true;
-      }
+    // Section 9: "No container over the size limit of section 3 is kept
+    // aside: when such a one would be kept, it is not kept, and the note is
+    // marked." The one kept aside before stays: nothing takes its place.
+    if ((remote.blob?.byteLength ?? 0) > MAX_CONTAINER_BYTES) {
+      addMark(record, "refused-version");
+      moveServerMeta(record, remote);
+      decision.records.push(record);
+      decision.changed = true;
       return decision;
     }
     // r7a-1 (line 251): when another version of the same id takes its place,
@@ -2107,7 +2102,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // Dec); when the trash cannot take a copy, the delete waits: the road
     // stops with trash-full and the delete is sent again in the next run.
     const removeItemNoRow = async (): Promise<void> => {
-      let trash: TrashEntry[] = [];
+      const trash: TrashEntry[] = [];
       if (record.aside !== null && !(await trashHasRoom(check, vaultId, trash, 1, record.aside.blob.byteLength))) throw new Stop("trash-full");
       await clearAside(check, vaultId, record, trash);
       if (record.pendingDelete !== null && record.pendingDelete.trashEntryId !== undefined) {
