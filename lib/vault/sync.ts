@@ -332,21 +332,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
   }
 
-  /** Nothing waits for this note any more: the marks that said why go. */
-  function dropWaitMarks(record: StoredItem): void {
-    record.marks = record.marks.filter((mark) => !isWaitMark(mark));
+  /**
+   * Nothing waits for this note any more: the marks that said why go. The mark
+   * of a last synced version that still does not open stays.
+   */
+  function dropWaitMarks(record: StoredItem, opens = true): void {
+    record.marks = record.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
   }
 
   /**
-   * The change that waited for this note is carried out: the marks that said
-   * why it waited go in the same commit. A version that was refused is no
-   * change, and a delete of the user that still waits keeps its mark.
+   * The change that waited for this note is carried out, or the server has a
+   * refused version in its place: the marks that said why it waited go in the
+   * same commit. A delete of the user that still waits keeps its mark.
    */
-  function waitIsOver(decision: Decision): void {
+  async function waitIsOver(check: Check, decision: Decision): Promise<void> {
     const record = decision.note?.record;
-    if (record === undefined || changeWaits(decision) || decision.refused > 0 || record.pendingDelete !== null) return;
+    if (record === undefined || changeWaits(decision) || record.pendingDelete !== null) return;
     if (!record.marks.some(isWaitMark)) return;
-    dropWaitMarks(record);
+    dropWaitMarks(record, record.base === null || (await saveCountOf(check, record.id, record.base)) !== null);
     if (!decision.records.includes(record)) decision.records.push(record);
   }
 
@@ -983,14 +986,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * 30 days, also when the delete is dropped because the item changed": that
    * holds for each of the three rules, so a delete without that copy (one an
    * older app stored, or a copy that does not open) writes it here, before a rule can let the container go.
-   * A last synced version that does not open any more is taken from its trash
-   * copy. Every answer but "dropped" is a stop: the change waits.
+   * A last synced version that does not open was taken from its trash copy
+   * before (applyRemote); without a copy that opens, the change waits. Every
+   * answer but "dropped" is a stop.
    */
   async function dropWaitingDelete(check: Check, vaultId: string, record: StoredItem, decision: Decision): Promise<"dropped" | "trash-full" | "unreadable"> {
     const waiting = record.pendingDelete;
     if (waiting === null) return "dropped";
     const entries = await waitingDeleteEntries(check, vaultId, waiting);
-    if (!(await baseOpens(check, vaultId, record))) return "unreadable";
     record.pendingDelete = null;
     addMark(record, "not-deleted-changed");
     const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
@@ -2007,6 +2010,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     else if (decision.unreadableStop === true) {
       decision.trash = []; // the rule is not carried out in any part
       giveBack(record, before, "unreadable");
+    } else if (before.pendingDelete !== null && record.pendingDelete === null) {
+      // The version ended a delete that waited. The mark that said why goes
+      // with it, unless the note is on the list of the changes that wait.
+      const waiting = (await requireVault(check, vaultId)).reAsk ?? [];
+      check();
+      if (!waiting.includes(record.id)) await waitIsOver(check, decision);
     }
     return decision;
   }
@@ -2082,7 +2091,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           report.skipped += 1;
           continue;
         }
-        if (waiting.includes(remote.id)) waitIsOver(decision);
+        if (waiting.includes(remote.id)) await waitIsOver(check, decision);
         decidedIds.add(remote.id);
         if (decision.changed) report.pulled += 1;
         report.refused += decision.refused;
@@ -2137,7 +2146,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       try {
         again = await applyRemote(check, vaultId, stored, fetched.value, report);
         check();
-        waitIsOver(again);
+        await waitIsOver(check, again);
       } catch (error) {
         if (error instanceof Stop) throw error;
         if (error instanceof AccountMoved) throw error;
@@ -3250,7 +3259,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // last synced version that does not open.
         const vault = await requireVault(check, vaultId);
         if (!(vault.reAsk ?? []).includes(existing.id)) {
-          existing.marks = existing.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
+          dropWaitMarks(existing, opens);
         }
         // When the user had an edit that was not pushed, it is given back from
         // its entry in this same commit, whichever of the two entries the user
