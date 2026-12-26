@@ -13,7 +13,7 @@
  */
 
 import type { ItemDto, ItemMetaDto, Refusal, VaultTransport } from "./transport.ts";
-import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, VaultCommit, VaultStore } from "./store.ts";
+import type { StoredItem, StoredPending, StoredVault, SyncMark, SyncMeta, TrashEntry, TrashInfo, VaultCommit, VaultStore } from "./store.ts";
 import { findKeyLine, makeConflictCopyText, normalizeLineEnds, setPathLine, setSaveCountLine } from "./note-text.ts";
 import { randomUuid } from "./uuid.ts";
 import { utf8Encode } from "../crypto/bytes.ts";
@@ -116,6 +116,13 @@ export interface SyncEngine {
   saveNote(vaultId: string, id: string, text: string, writtenOn?: { text: string }): Promise<SyncOutcome<SaveResult>>;
   deleteNote(vaultId: string, id: string): Promise<SyncOutcome<{ trashEntryId: string | null }>>;
   restoreFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<RestoreResult>>;
+  /**
+   * Removes one trash copy for good (contract section 9: "The user can remove
+   * trash copies for good"), also one that does not open. Nothing else changes:
+   * the note, a delete that waits and the other copies stay as they are.
+   * "not-found" when the vault has no such copy.
+   */
+  removeFromTrash(vaultId: string, entryId: string): Promise<SyncOutcome<null>>;
 }
 
 /** What a save did (contract section 9, "The version a save was written on"). */
@@ -407,16 +414,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * Section 9, "Deletes": the room a trash copy needs. The bound is at most
    * 1,000 copies and at most 1 GiB in one vault, counted over the store and
    * over the entries this decision made already. False when the copy cannot
-   * be added: the rule that needs it is then not carried out.
+   * be added: the rule that needs it is then not carried out. `listed` is
+   * the list of the store, when the caller has read it just now.
    */
-  async function trashHasRoom(check: Check, vaultId: string, madeHere: TrashEntry[], incomingCount: number, incomingBytes: number): Promise<boolean> {
-    const stored = await store.listTrash(vaultId);
+  async function trashHasRoom(check: Check, vaultId: string, madeHere: TrashEntry[], incomingCount: number, incomingBytes: number, listed?: TrashInfo[]): Promise<boolean> {
+    const stored = listed ?? (await store.listTrashInfo(vaultId));
     check();
     // An entry made here can take the place of a stored one (a waiting delete's, when its tombstone comes).
     const kept = stored.filter((one) => !madeHere.some((made) => made.entryId === one.entryId));
     if (kept.length + madeHere.length + incomingCount > MAX_TRASH_ITEMS) return false;
     let bytes = incomingBytes;
-    for (const one of kept) bytes += one.blob.byteLength;
+    for (const one of kept) bytes += one.size;
     for (const one of madeHere) bytes += one.blob.byteLength;
     return bytes <= MAX_TRASH_BYTES;
   }
@@ -463,6 +471,75 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
   }
 
+  /**
+   * The record to write, without the damage of a wrong read. A write puts the
+   * whole record back, with the containers as they were read, and a disk can
+   * give a wrong byte without an error. So a container that is not as on the
+   * disk, and that does not open, is not written: the one on the disk stays.
+   * It is the same container when it has the same data key (every container
+   * is sealed with one of its own) or the same bytes. One that opens is
+   * written: a good trash copy heals a damaged version that way. When neither
+   * opens, an open can have failed just now. The one on the disk stays then,
+   * and the next run can heal it. Only a write that removes the trash copy the
+   * good container came from is not carried out.
+   */
+  async function asOnDisk(check: Check, record: StoredItem, removedTrash: string[]): Promise<StoredItem> {
+    if (record.base === null && record.pending === null && record.aside === null) return record;
+    let held: StoredItem | null = null;
+    try {
+      held = await store.getItem(record.vaultId, record.id);
+    } catch (error) {
+      check();
+      // Nothing to compare with, so only containers that open are written. When
+      // one does not, the write is not carried out: the disk can hold a good one.
+      for (const one of [record.base, record.pending, record.aside]) if (one !== null && (await saveCountOf(check, record.id, one)) === null) throw error;
+      return record;
+    }
+    if (held === null) return record;
+    const good = async <T extends { blob: Uint8Array; dekWrapped: string | null }>(read: T | null, there: T | null): Promise<T | null> => {
+      if (read === null || there === null) return read;
+      const sameKey = read.dekWrapped === there.dekWrapped;
+      if (sameKey === sameBytes(read.blob, there.blob)) return read; // as on the disk, or another container
+      if ((await saveCountOf(check, record.id, read)) !== null) return read;
+      if ((await saveCountOf(check, record.id, there)) === null) {
+        for (const entryId of removedTrash) {
+          const copy = await store.getTrash(record.vaultId, entryId);
+          check();
+          if (copy !== null && sameContainer(copy, read)) throw new Stop("internal");
+        }
+      }
+      return { ...read, blob: there.blob, dekWrapped: there.dekWrapped };
+    };
+    return {
+      ...record,
+      base: await good(record.base, held.base),
+      pending: await good(record.pending, held.pending),
+      aside: await good(record.aside, held.aside),
+    };
+  }
+
+  function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
+    if (one.byteLength !== other.byteLength) return false;
+    for (let i = 0; i < one.byteLength; i += 1) if (one[i] !== other[i]) return false;
+    return true;
+  }
+
+  /** Every container is sealed with a data key of its own, so one of the two says that it is the same one. */
+  function sameContainer(one: { blob: Uint8Array; dekWrapped: string | null }, other: { blob: Uint8Array; dekWrapped: string | null }): boolean {
+    return one.dekWrapped === other.dekWrapped || sameBytes(one.blob, other.blob);
+  }
+
+  /**
+   * Every write of notes goes through here. The check of the call runs right
+   * before the write, so nothing is written after a lock or for another account.
+   */
+  async function commit(check: Check, change: VaultCommit): Promise<void> {
+    const items: StoredItem[] = [];
+    for (const item of change.items ?? []) items.push(await asOnDisk(check, item, change.removedTrash ?? []));
+    check();
+    await store.commit(change.items === undefined ? change : { ...change, items });
+  }
+
   /** True when one of these trash copies of a note does not open. */
   async function holdsUnreadable(check: Check, itemId: string, entries: TrashEntry[]): Promise<boolean> {
     for (const entry of entries) if ((await saveCountOf(check, itemId, entry)) === null) return true;
@@ -495,20 +572,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const count = await saveCountOf(check, itemId, container);
     if (dekWrapped === null || count === null) return { entry: null, where: "unreadable" };
     const digest = await sha256hex(check, container.blob);
-    const sameCopy = (entry: TrashEntry): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
-    const stored = await store.listTrash(vaultId);
+    const sameCopy = (entry: TrashEntry | TrashInfo): boolean => entry.itemId === itemId && entry.digest !== undefined && entry.digest === digest;
+    const stored = await store.listTrashInfo(vaultId);
     check();
     const madeAlready = madeHere.find(sameCopy); // made from a container that opens
     if (madeAlready !== undefined) return { entry: null, where: "already-there", thereId: madeAlready.entryId };
     const there = stored.filter(sameCopy);
-    for (const one of there) if ((await saveCountOf(check, itemId, one)) !== null) return { entry: null, where: "already-there", thereId: one.entryId };
+    for (const one of there) {
+      const copy = await store.getTrash(vaultId, one.entryId);
+      check();
+      if (copy !== null && (await saveCountOf(check, itemId, copy)) !== null) return { entry: null, where: "already-there", thereId: one.entryId };
+    }
     const damaged = there[0];
     // Section 9: no container over the size limit of section 3 is kept in the
     // trash, and the bound of 1,000 copies and 1 GiB holds. When the copy
     // cannot be added, the rule that needs it is not carried out.
     if (container.blob.byteLength > MAX_CONTAINER_BYTES) return { entry: null, where: "trash-full" };
+    const label = opts.label ?? damaged?.label;
     const entry: TrashEntry = {
-      ...damaged,
       entryId: damaged?.entryId ?? newId(),
       vaultId,
       itemId,
@@ -518,9 +599,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       deletedAt: now(),
       tombstoneRevision: opts.tombstoneRevision ?? damaged?.tombstoneRevision ?? null,
       digest,
-      ...(opts.label !== undefined ? { label: opts.label } : {}),
+      ...(label !== undefined ? { label } : {}),
     };
-    if (!(await trashHasRoom(check, vaultId, [...madeHere, entry], 0, 0))) return { entry: null, where: "trash-full" };
+    if (!(await trashHasRoom(check, vaultId, [...madeHere, entry], 0, 0, stored))) return { entry: null, where: "trash-full" };
     return { entry, where: "made" };
   }
 
@@ -580,17 +661,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * refused and is gone. A mark that was there stays.
    */
   async function asideMakesRoom(check: Check, vaultId: string, record: StoredItem, trash: TrashEntry[], trashTakes = true): Promise<boolean> {
+    if (record.aside === null) return true;
+    if (!(await versionPassesDoor(check, record.id, record.aside.blob, record.aside.dekWrapped))) {
+      // Only a version that is refused on the disk too is dropped: this read
+      // can have a wrong byte. When the disk cannot be read, nothing is cleared.
+      let onDisk: StoredItem["aside"];
+      try {
+        onDisk = (await store.getItem(vaultId, record.id))?.aside ?? null;
+      } catch {
+        check();
+        return false;
+      }
+      check();
+      const good = onDisk !== null && sameContainer(onDisk, record.aside) && (await versionPassesDoor(check, record.id, onDisk.blob, onDisk.dekWrapped));
+      if (!good) {
+        addMark(record, "aside-refused-gone");
+        return true;
+      }
+      record.aside = onDisk;
+    }
     const aside = record.aside;
     if (aside === null) return true;
-    if (!(await versionPassesDoor(check, record.id, aside.blob, aside.dekWrapped))) {
-      addMark(record, "aside-refused-gone");
-      return true;
-    }
     const trashed = await trashContainerCopy(check, vaultId, record.id, { blob: aside.blob, dekWrapped: aside.dekWrapped }, { label: "kept-aside" }, trash);
     check();
-    if (trashed.where === "trash-full" || (trashed.entry !== null && !trashTakes)) return false; // the clearing rule is not carried out (section 9)
+    // The clearing rule is not carried out (section 9). "unreadable" is a read
+    // that failed just now: the version passed the door above.
+    if (trashed.where === "trash-full" || trashed.where === "unreadable" || (trashed.entry !== null && !trashTakes)) return false;
     if (trashed.entry !== null) trash.push(trashed.entry);
-    if (trashed.where === "unreadable") addMark(record, "aside-refused-gone");
     return true;
   }
 
@@ -760,10 +857,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     report: Report,
     finish: (change: VaultCommit, waits: string[]) => void,
   ): Promise<void> {
+    let stoppedByCap: Decision[] = [];
     const build = async (trashTakes: boolean): Promise<VaultCommit> => {
       const change: VaultCommit = { vaultId };
       const capped = await capAsides(check, vaultId, decisions.flatMap((one) => one.records), decisions.flatMap((one) => one.trash), trashTakes);
-      for (const one of decisions) if (capped.stoppedId !== null && one.note?.record.id === capped.stoppedId) one.trashFullStop = true;
+      stoppedByCap = decisions.filter((one) => one.note !== undefined && !changeWaits(one) && capped.stoppedIds.includes(one.note.record.id));
+      for (const one of stoppedByCap) one.trashFullStop = true;
       const removedIds = decisions.flatMap((one) => one.removedIds);
       // A rule that is not carried out takes nothing out of the trash either.
       const removedTrash = decisions.flatMap((one) => (changeWaits(one) ? [] : one.removedTrash));
@@ -778,18 +877,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const decided = decisions.flatMap((one) => one.records).map((record) => ({ record, as: snapshotOf(record) }));
     const change = await build(true);
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if (change.trash === undefined) throw error;
       for (const one of decided) putBack(one.record, one.as);
+      for (const one of stoppedByCap) one.trashFullStop = false; // the second build decides again
       for (const one of decisions) {
         if (one.trash.length === 0 || one.note === undefined) continue;
         if (one.copyId !== null) report.conflictCopies -= 1; // the copy is not made
         giveBack(one.note.record, one.note.before);
         trashFullStop(one.note.record, one);
       }
-      await store.commit(await build(false));
+      await commit(check, await build(false));
     }
     check();
   }
@@ -822,19 +922,19 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /**
    * r7 line 245: at most 100 versions aside in one vault. Run where a commit
    * writes asides: when the vault would then hold more than 100 records with
-   * an aside, the one kept first (the smallest keptAt; the smaller id breaks a
-   * tie) loses its aside. Its mark stays. The state of this run's records that
+   * an aside, the ones kept first (the smallest keptAt; the smaller id breaks a
+   * tie) lose their aside, until 100 are left. Their marks stay. The state of this run's records that
    * the commit carries is overlayed on the store's, so asides kept in the same
    * run count too.
    * r7a line 251: the one that makes room goes to the trash, marked
    * "kept-aside", when it passes the door of B1; one that is refused never
    * goes to the trash: it is not kept any more and the note is marked
    * aside-refused-gone.
-   * `stoppedId` is the id whose change was not carried out, because the trash
-   * could not take the one that makes room: that change waits (section 9).
+   * `stoppedIds` are the ids whose change was not carried out, because the
+   * trash could not take the one that makes room: those changes wait (section 9).
    * `trashTakes` is false when a write of a trash copy failed just now.
    */
-  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[], trashTakes: boolean): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null }> {
+  async function capAsides(check: Check, vaultId: string, records: StoredItem[], trashSoFar: TrashEntry[], trashTakes: boolean): Promise<{ records: StoredItem[]; trash: TrashEntry[]; stoppedIds: string[] }> {
     const holding: { id: string; keptAt: number; record: StoredItem | null }[] = [];
     const byId = new Map<string, StoredItem>();
     for (const item of records) byId.set(item.id, item);
@@ -847,41 +947,49 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     for (const item of byId.values()) {
       if (item.aside !== null) holding.push({ id: item.id, keptAt: item.aside.keptAt ?? 0, record: item });
     }
-    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar, stoppedId: null };
+    const stoppedIds: string[] = [];
+    if (holding.length <= MAX_ASIDES) return { records, trash: trashSoFar, stoppedIds };
     holding.sort((a, b) => (a.keptAt !== b.keptAt ? a.keptAt - b.keptAt : a.id < b.id ? -1 : 1));
-    const loser = holding[0];
+    const all = [...records];
     // The entries made so far in this commit count for line 257's check too.
-    const trash: TrashEntry[] = [...trashSoFar];
-    // Section 9: when the trash cannot take the copy of the one that makes
-    // room, the swap is not carried out at all: the one kept aside stays, the
-    // new version is not kept aside, and nothing is saved or pushed for it.
-    // The note whose aside is new in this commit is given back as the store
-    // holds it, marked: the trash is full, and none of its copies is written.
-    const swapStops = (): { records: StoredItem[]; trash: TrashEntry[]; stoppedId: string | null } => {
+    let trash: TrashEntry[] = [...trashSoFar];
+    let tooMany = holding.length - MAX_ASIDES;
+    for (let at = 0; tooMany > 0 && at < holding.length;) {
+      const loser = holding[at].record ?? stored.find((one) => one.id === holding[at].id);
+      if (loser === undefined || loser.aside === null) {
+        at += 1; // its new version was given back below
+        continue;
+      }
+      if (await asideMakesRoom(check, vaultId, loser, trash, trashTakes)) {
+        check();
+        loser.aside = null;
+        if (holding[at].record === null) {
+          loser.updatedAt = now();
+          all.push(loser);
+        }
+        at += 1;
+        tooMany -= 1;
+        continue;
+      }
+      // Section 9: when the trash cannot take the copy of the one that makes
+      // room, the swap is not carried out at all: the one kept aside stays, the
+      // new version is not kept aside, and nothing is saved or pushed for it.
+      // The note whose aside is new in this commit is given back as the store
+      // holds it, marked: the trash is full, and none of its copies is written.
       const storedOf = (id: string): StoredItem | undefined => stored.find((one) => one.id === id);
       let newest: StoredItem | null = null;
       for (const item of records) {
         if (item.aside === null || (storedOf(item.id)?.aside ?? null) !== null) continue; // it held one before: not the one that is too many
         if (newest === null || (item.aside.keptAt ?? 0) >= (newest.aside?.keptAt ?? 0)) newest = item;
       }
-      if (newest === null) return { records, trash: trashSoFar, stoppedId: null };
+      if (newest === null) break;
       const id = newest.id;
       giveBack(newest, storedOf(id) ?? freshRecord(vaultId, id));
-      return { records, trash: trashSoFar.filter((entry) => entry.itemId !== id), stoppedId: id };
-    };
-    if (loser.record !== null) {
-      if (!(await asideMakesRoom(check, vaultId, loser.record, trash, trashTakes))) return swapStops();
-      check();
-      loser.record.aside = null;
-      return { records, trash, stoppedId: null };
+      trash = trash.filter((entry) => entry.itemId !== id);
+      stoppedIds.push(id);
+      tooMany -= 1;
     }
-    const storedLoser = stored.find((one) => one.id === loser.id);
-    if (storedLoser === undefined) return { records, trash, stoppedId: null };
-    if (!(await asideMakesRoom(check, vaultId, storedLoser, trash, trashTakes))) return swapStops();
-    check();
-    storedLoser.aside = null;
-    storedLoser.updatedAt = now();
-    return { records: [...records, storedLoser], trash, stoppedId: null };
+    return { records: all, trash, stoppedIds };
   }
 
   /**
@@ -891,11 +999,14 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
    * in the answer.
    */
   async function waitingDeleteEntries(check: Check, vaultId: string, pendingDelete: NonNullable<StoredItem["pendingDelete"]>): Promise<TrashEntry[]> {
-    const ids = [pendingDelete.trashEntryId, pendingDelete.baseEntryId].filter((id) => id !== undefined);
-    if (ids.length === 0) return [];
-    const entries = await store.listTrash(vaultId);
-    check();
-    return entries.filter((one) => ids.includes(one.entryId));
+    const entries: TrashEntry[] = [];
+    for (const id of [pendingDelete.trashEntryId, pendingDelete.baseEntryId]) {
+      if (id === undefined) continue;
+      const entry = await store.getTrash(vaultId, id);
+      check();
+      if (entry !== null) entries.push(entry);
+    }
+    return entries;
   }
 
   /**
@@ -913,13 +1024,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const waiting = record.pendingDelete;
     const ofDelete = waiting?.ofPending === true ? waiting.baseEntryId : waiting?.trashEntryId;
     const digest = await sha256hex(check, base.blob);
-    const entries = await store.listTrash(vaultId);
+    const entries = await store.listTrashInfo(vaultId);
     check();
     for (const one of entries) {
       if (one.itemId !== record.id) continue;
       if (one.entryId !== ofDelete && one.dekWrapped !== base.dekWrapped && one.digest !== digest) continue;
-      if ((await saveCountOf(check, record.id, one)) === null) continue;
-      record.base = { blob: one.blob, dekWrapped: one.dekWrapped };
+      const copy = await store.getTrash(vaultId, one.entryId);
+      check();
+      if (copy === null || (await saveCountOf(check, record.id, copy)) === null) continue;
+      record.base = { blob: copy.blob, dekWrapped: copy.dekWrapped };
       return true;
     }
     return false;
@@ -961,7 +1074,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   async function refuseUnreadableDelete(check: Check, vaultId: string, record: StoredItem): Promise<never> {
     addMark(record, "unreadable");
     record.updatedAt = now();
-    await store.commit({ vaultId, items: [record] });
+    await commit(check, { vaultId, items: [record] });
     check();
     throw new Stop("unreadable");
   }
@@ -2072,14 +2185,15 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       let soFar: Decision[] = [];
       const stoppedIds = new Set<string>();
       const decidedIds = new Set<string>();
-      const noteStops = (waits: string[]): void => { for (const id of waits) stoppedIds.add(id); };
       for (const remote of page.value.items) {
         if (soFar.some((one) => one.trash.length > 0)) {
           // Section 9: the bound of the trash counts the copies on disk, so
           // the copies of this page are written before the next item is
           // decided. The cursor does not move yet: a run that ends here
           // pulls the page again.
-          await commitDecisions(check, vaultId, soFar, report, (_change, waits) => noteStops(waits));
+          let stopped: string[] = []; // a second try of the write decides again, so the last answer counts
+          await commitDecisions(check, vaultId, soFar, report, (_change, waits) => { stopped = waits; });
+          for (const id of stopped) stoppedIds.add(id);
           soFar = [];
         }
         const stored = await store.getItem(vaultId, remote.id);
@@ -2106,10 +2220,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // commit. One carried out by this page waits no more.
       let next = waiting;
       await commitDecisions(check, vaultId, soFar, report, (change, waits) => {
-        noteStops(waits);
+        const stopped = new Set([...stoppedIds, ...waits]); // of this try only
         change.cursor = page.value.cursor;
-        next = waiting.filter((id) => stoppedIds.has(id) || !decidedIds.has(id));
-        for (const id of stoppedIds) if (!next.includes(id)) next.push(id);
+        next = waiting.filter((id) => stopped.has(id) || !decidedIds.has(id));
+        for (const id of stopped) if (!next.includes(id)) next.push(id);
         if (next.length !== waiting.length || next.some((id, at) => id !== waiting[at])) change.reAsk = next;
       });
       waiting = next;
@@ -2136,7 +2250,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           check();
           if (held === null) {
             waiting = waiting.filter((one) => one !== id);
-            await store.commit({ vaultId, reAsk: waiting });
+            await commit(check, { vaultId, reAsk: waiting });
             check();
           }
         }
@@ -2200,7 +2314,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       if (error instanceof Stop || error instanceof AccountMoved) throw error;
       addMark(record, "unreadable");
       record.updatedAt = now();
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { copyIds: [] };
     }
@@ -2208,7 +2322,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       // The create of a conflict copy got a 409: the client stops.
       record.pending = { ...pending, neverPush: true };
       addMark(record, "conflict-copy-not-pushed");
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { copyIds: [] };
     }
@@ -2232,7 +2346,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.highestCountDigest = await sha256hex(check, current.item.blob);
         check();
         record.pending = null;
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return { copyIds: [] };
       }
@@ -2312,7 +2426,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         check();
         if (!waiting.includes(record.id)) stop.reAsk = [...waiting, record.id];
       }
-      await store.commit(stop);
+      await commit(check, stop);
       check();
       return { copyIds: [] };
     };
@@ -2328,7 +2442,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     }
     if (trash.length > 0) change.trash = trash;
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if (trash.length === 0) throw error;
@@ -2370,7 +2484,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (error instanceof Stop || error instanceof AccountMoved) throw error;
         addMark(record, "unreadable");
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return copyIds;
       }
@@ -2391,7 +2505,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // The note holds the version that was opened for this push, and nothing else.
         if (!((await requireVault(check, vaultId)).reAsk ?? []).includes(record.id)) dropWaitMarks(record);
         record.updatedAt = now();
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         report.pushed += 1;
         return copyIds;
@@ -2404,7 +2518,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // it is applied, and the note is marked.
           addMark(record, "push-stopped");
           record.updatedAt = now();
-          await store.commit({ vaultId, items: [record] });
+          await commit(check, { vaultId, items: [record] });
           check();
           return copyIds;
         }
@@ -2427,7 +2541,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           if (pending.pushAtRevision >= 1) {
             // The server lost the item: the same container is sent once more as a create.
             record.pending = { ...pending, pushAtRevision: 0 };
-            await store.commit({ vaultId, items: [record] });
+            await commit(check, { vaultId, items: [record] });
             check();
             continue;
           }
@@ -2479,7 +2593,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // r6: a pending that stays is pushed at the revision the server reports.
           if (record.pending.pushAtRevision !== current.item.revision) {
             record.pending = { ...record.pending, pushAtRevision: current.item.revision };
-            await store.commit({ vaultId, items: [record] });
+            await commit(check, { vaultId, items: [record] });
             check();
           }
           continue; // ours, merged, an answer or a kept-own: the push is tried again
@@ -2488,20 +2602,20 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       }
       if (refusal.code === "item_limit_reached") {
         addMark(record, "vault-full");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         ctx.noMoreCreates = true;
         return copyIds;
       }
       if (refusal.code === "storage_limit") {
         addMark(record, "storage-limit");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         throw new Stop("storage-limit");
       }
       if (refusal.code === "item_too_large") {
         addMark(record, "storage-limit");
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return copyIds;
       }
@@ -2525,28 +2639,33 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     // notes are still pushed.
     const deleteWaits = async (before: StoredItem, mark: "trash-full" | "unreadable" = "trash-full"): Promise<void> => {
       giveBack(record, before, mark);
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
     };
     // Contract section 9: the delete is done. The entries the delete made keep
     // their entryId and gain the tombstone's revision, in this same commit; no
     // second entry is made. An entry that was purged is not made again.
     const finishDelete = async (meta: ServerState): Promise<void> => {
-      const entries = record.pendingDelete === null ? [] : await waitingDeleteEntries(check, vaultId, record.pendingDelete);
-      for (const entry of entries) entry.tombstoneRevision = meta.revision;
+      const entries: TrashEntry[] = [];
+      for (const entry of record.pendingDelete === null ? [] : await waitingDeleteEntries(check, vaultId, record.pendingDelete)) {
+        // This writes the copy again with the bytes read here. When they do
+        // not open, the copy on the disk stays as it is, without its new
+        // revision: the record holds that revision too.
+        if ((await saveCountOf(check, record.id, entry)) !== null) entries.push({ ...entry, tombstoneRevision: meta.revision });
+      }
       record.base = null;
       record.server = meta;
       record.pendingDelete = null;
       dropWaitMarks(record);
       record.updatedAt = now();
       try {
-        await store.commit({ vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
+        await commit(check, { vaultId, items: [record], ...(entries.length > 0 ? { trash: entries } : {}) });
       } catch (error) {
         check();
         if (entries.length === 0) throw error;
         // The copies are on disk already; only their new revision was not
         // written, and the record holds that revision too.
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
       }
       check();
       report.pushed += 1;
@@ -2560,7 +2679,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const before = snapshotOf(record);
       if (!(await clearAside(check, vaultId, record, trash))) return deleteWaits(before);
       try {
-        await store.commit({ vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}), ...ended });
+        await commit(check, { vaultId, removedItems: [record.id], ...(trash.length > 0 ? { trash } : {}), ...ended });
       } catch (error) {
         check();
         if (trash.length === 0) throw error;
@@ -2590,7 +2709,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           : { ...record.pendingDelete, trashEntryId: copy.entryId };
         record.updatedAt = now();
         try {
-          await store.commit({ vaultId, items: [record], trash: [copy] });
+          await commit(check, { vaultId, items: [record], trash: [copy] });
         } catch {
           check();
           await deleteWaits(before); // the write failed
@@ -2632,7 +2751,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
           // body is left for the next run; the waiting delete stays.
           addMark(record, "push-stopped");
           record.updatedAt = now();
-          await store.commit({ vaultId, items: [record] });
+          await commit(check, { vaultId, items: [record] });
           check();
           return [];
         }
@@ -2736,7 +2855,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   }
 
   async function purgeTrash(check: Check, vaultId: string): Promise<void> {
-    const entries = await store.listTrash(vaultId);
+    const entries = await store.listTrashInfo(vaultId);
     check();
     const expired = entries.filter((entry) => entry.deletedAt + TRASH_KEEP_MS <= now()).map((entry) => entry.entryId);
     if (expired.length > 0) await store.removeTrash(expired);
@@ -2746,7 +2865,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
   /** The commit of a delete the user makes. Section 9: refused when the write of its trash copies fails, and nothing changes. */
   async function commitDelete(check: Check, change: VaultCommit): Promise<void> {
     try {
-      await store.commit(change);
+      await commit(check, change);
     } catch (error) {
       check();
       if ((change.trash ?? []).length === 0) throw error;
@@ -3078,7 +3197,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         copyOf: null,
         neverPush: false,
       };
-      await store.commit({ vaultId, items: [record] });
+      await commit(check, { vaultId, items: [record] });
       check();
       return { id };
     }),
@@ -3125,7 +3244,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // only when the version the note holds opens. An edit that the delete put in the trash is not live again: its copy stays.
         const ofBase = existing.pendingDelete?.ofPending === true ? existing.pendingDelete.baseEntryId : existing.pendingDelete?.trashEntryId;
         if (ofBase !== undefined && opens) change.removedTrash = [ofBase];
-        await store.commit(change);
+        await commit(check, change);
         check();
         return { kind: "saved", count: pending.count };
       };
@@ -3171,7 +3290,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const copy = makeConflictCopyText(prepared.text, existing.id, now(), livePaths);
       if (copy === null) throw new Stop("internal"); // nothing is written
       const copyRecord = await sealConflictCopyRecord(check, vaultId, existing.id, copy);
-      await store.commit({ vaultId, items: [copyRecord] });
+      await commit(check, { vaultId, items: [copyRecord] });
       check();
       return { kind: "conflict-copy", copyId: copyRecord.id };
     }),
@@ -3208,8 +3327,9 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // The note is deleted here already. The delete that waits keeps its
         // copies as they are: it still knows which one is the user's edit, so
         // taking it back gives the note as it was before the first delete.
-        const entries = await waitingDeleteEntries(check, vaultId, waiting);
-        return { trashEntryId: entries.find((one) => one.entryId === waiting.trashEntryId)?.entryId ?? null };
+        const shown = await store.getTrash(vaultId, waiting.trashEntryId);
+        check();
+        return { trashEntryId: shown?.entryId ?? null };
       }
       // Contract section 9: the last container on this device goes to the trash
       // at once, in the same commit that records the delete — the pending when
@@ -3242,13 +3362,23 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       return { trashEntryId: shown === null ? null : shown.entryId };
     }),
 
+    removeFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
+      await requireVault(check, vaultId);
+      check();
+      const entry = await store.getTrash(vaultId, entryId);
+      check();
+      if (entry === null) throw new Stop("not-found");
+      await store.removeTrash([entryId]);
+      check();
+      return null;
+    }),
+
     restoreFromTrash: (vaultId, entryId) => queued(vaultId, async (check) => {
       await requireVault(check, vaultId);
       check();
-      const entries = await store.listTrash(vaultId);
+      const entry = await store.getTrash(vaultId, entryId);
       check();
-      const entry = entries.find((one) => one.entryId === entryId);
-      if (entry === undefined) throw new Stop("not-found");
+      if (entry === null) throw new Stop("not-found");
       const existing = await store.getItem(vaultId, entry.itemId);
       check();
       // Contract section 9: the entry is one that a waiting delete of its item
@@ -3264,8 +3394,12 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         // That entry is the only copy of the edit, so it goes only when the
         // bytes read here open. When they do not, nothing changes: the delete
         // still waits, both copies stay, and the next read can work.
-        const edit = waiting.ofPending === true ? entries.find((one) => one.entryId === waiting.trashEntryId) : undefined;
-        if (edit !== undefined && (await saveCountOf(check, existing.id, edit)) === null) throw new Stop("unreadable");
+        let edit: TrashEntry | null = null;
+        if (waiting.ofPending === true && waiting.trashEntryId !== undefined) {
+          edit = waiting.trashEntryId === entryId ? entry : await store.getTrash(vaultId, waiting.trashEntryId);
+          check();
+        }
+        if (edit !== null && (await saveCountOf(check, existing.id, edit)) === null) throw new Stop("unreadable");
         // Its trash copies go below. When the one of the last synced version is
         // the only one that opens, the note takes it back first. When that one
         // cannot be read now, it stays in the trash and the note is marked: the
@@ -3280,7 +3414,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         }
         if (!opens) addMark(existing, "unreadable");
         const ofBase = waiting.ofPending === true ? waiting.baseEntryId : waiting.trashEntryId;
-        const record: StoredItem = edit !== undefined
+        const record: StoredItem = edit !== null
           ? {
               ...existing,
               pending: editOfDelete(edit, existing.server?.revision ?? 0),
@@ -3288,7 +3422,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
               updatedAt: now(),
             }
           : { ...existing, pendingDelete: null, updatedAt: now() };
-        await store.commit({
+        await commit(check, {
           vaultId,
           items: [record],
           removedTrash: [waiting.trashEntryId, waiting.baseEntryId].filter((one) => one !== undefined).filter((one) => opens || one !== ofBase),
@@ -3335,7 +3469,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         record.pendingDelete = null;
         record.updatedAt = now();
         // Section 9: "A trash copy that comes back stays in the trash for the rest of its 30 days."
-        await store.commit({ vaultId, items: [record] });
+        await commit(check, { vaultId, items: [record] });
         check();
         return { kind: "restored", path };
       }
@@ -3373,7 +3507,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         copyOf: entry.itemId,
         neverPush: false,
       };
-      await store.commit({ vaultId, items: [copyRecord] }); // the trash copy stays, as above
+      await commit(check, { vaultId, items: [copyRecord] }); // the trash copy stays, as above
       check();
       return { kind: "conflict-copy", copyId: copyRecord.id };
     }),

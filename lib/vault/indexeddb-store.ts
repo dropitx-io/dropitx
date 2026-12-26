@@ -14,11 +14,15 @@ import type {
   StoredVault,
   SyncMeta,
   TrashEntry,
+  TrashInfo,
   VaultStore,
 } from "./store.ts";
-import { validateCommit } from "./store.ts";
+import { trashInfoOf, validateCommit } from "./store.ts";
 
 const SYNC_META_KEY = "sync";
+/** Listing the trash: at most this many copies are read at once, and fewer when they hold more than these bytes. */
+const TRASH_BATCH = 16;
+const TRASH_BATCH_BYTES = 8 * 1024 * 1024;
 
 interface MetaRow {
   name: string;
@@ -153,6 +157,36 @@ export async function openVaultStore(uid: string): Promise<VaultStore> {
         const index = stores.get("trash")!.index("vaultId");
         const rows = await requestAsPromise<TrashEntry[]>(index.getAll(vaultId));
         return rows;
+      });
+    },
+
+    async listTrashInfo(vaultId) {
+      return withStores(db, ["trash"], "readonly", async (stores) => {
+        const store = stores.get("trash")!;
+        const keys = await requestAsPromise<IDBValidKey[]>(store.index("vaultId").getAllKeys(vaultId));
+        const out: TrashInfo[] = [];
+        // A few copies at a time, so that the bytes of all of them are never in
+        // memory together: more of them while they are small, fewer when they are large.
+        let batch = 1;
+        for (let at = 0; at < keys.length;) {
+          const part = keys.slice(at, at + batch);
+          at += part.length;
+          const rows = await Promise.all(part.map((key) => requestAsPromise<TrashEntry>(store.get(key))));
+          let bytes = 0;
+          for (const row of rows) {
+            bytes += row.blob.byteLength;
+            out.push(trashInfoOf(row));
+          }
+          batch = bytes > TRASH_BATCH_BYTES ? Math.max(1, Math.floor(batch / 2)) : Math.min(TRASH_BATCH, batch * 2);
+        }
+        return out;
+      });
+    },
+
+    async getTrash(vaultId, entryId) {
+      return withStores(db, ["trash"], "readonly", async (stores) => {
+        const row = await requestAsPromise<TrashEntry | undefined>(stores.get("trash")!.get(entryId));
+        return row === undefined || row.vaultId !== vaultId ? null : row;
       });
     },
 
