@@ -29,7 +29,8 @@ const MEDIA_TYPES = new Set([
 export function getShareDelivery(file: { mimeType?: string | null; fileSize?: number | null }): ShareDelivery {
   const mime = baseMime(file.mimeType);
   if (MEDIA_TYPES.has(mime)) return "media";
-  if ((file.fileSize ?? 0) <= SERVER_READ_LIMIT) return "server";
+  // A row with no recorded size (an early upload) can be of any size.
+  if (file.fileSize != null && file.fileSize <= SERVER_READ_LIMIT) return "server";
   return mime.startsWith("text/") ? "text" : "download";
 }
 

@@ -75,10 +75,13 @@ export default async function EmbedPage({ params }: EmbedPageProps) {
     );
   }
   if (delivery !== "server") {
+    const message = share.file_size == null
+      ? "This file can't be shown in an embed."
+      : "This file is too large to show in an embed.";
     return (
       <>
         <EmbedViewedTracker slug={slug} />
-        <OpenOnDropItX slug={slug} message="This file is too large to show in an embed." />
+        <OpenOnDropItX slug={slug} message={message} />
       </>
     );
   }
