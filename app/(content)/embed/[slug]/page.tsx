@@ -1,8 +1,10 @@
 import { notFound } from "next/navigation";
 import { EmbedViewedTracker } from "@/components/embed-viewed-tracker";
 import { MarkdownViewerWrapper } from "@/components/markdown-viewer-wrapper";
+import { StreamedShareContent } from "@/components/streamed-share-content";
 import { injectHtmlCsp } from "@/lib/html-csp";
 import { getShareContent, getShareMeta } from "@/lib/share-data";
+import { getShareDelivery } from "@/lib/share-delivery";
 import { textLink } from "@/app/(content)/_ui/public-styles";
 import { isMarkdownMime } from "@/lib/mime";
 
@@ -52,6 +54,34 @@ export default async function EmbedPage({ params }: EmbedPageProps) {
       <>
         <EmbedViewedTracker slug={slug} />
         <OpenOnDropItX slug={slug} message="This content can be opened only once, so it is not shown in an embed." />
+      </>
+    );
+  }
+
+  // A large or media file is never read by this server: see lib/share-delivery.ts.
+  const delivery = getShareDelivery({ mimeType: share.mime_type, fileSize: share.file_size });
+  if (delivery === "media") {
+    return (
+      <div className="min-h-svh bg-background p-2 text-foreground">
+        <EmbedViewedTracker slug={slug} />
+        <StreamedShareContent
+          slug={slug}
+          filename={share.filename}
+          mimeType={share.mime_type}
+          delivery={delivery}
+          viaAccount={false}
+        />
+      </div>
+    );
+  }
+  if (delivery !== "server") {
+    const message = share.file_size == null
+      ? "This file can't be shown in an embed."
+      : "This file is too large to show in an embed.";
+    return (
+      <>
+        <EmbedViewedTracker slug={slug} />
+        <OpenOnDropItX slug={slug} message={message} />
       </>
     );
   }

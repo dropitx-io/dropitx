@@ -9,6 +9,7 @@ import { BookmarkToggle } from "@/components/bookmark-toggle";
 import { QrCodeButton } from "@/components/qr-code-button";
 import { formatFileSize, getShortFileTypeLabel } from "@/lib/file-utils";
 import { getShareMeta } from "@/lib/share-data";
+import { getShareDelivery } from "@/lib/share-delivery";
 import { getShareViewerMode } from "@/lib/share-viewer-mode";
 import { SITE_URL } from "@/lib/site-url";
 import { cn } from "@/lib/utils";
@@ -184,13 +185,19 @@ export default async function SharePage({ params }: SharePageProps) {
   // the visitor reveals it with an explicit click.
   const needsReveal = share.burn_after_reading || share.one_time_download;
 
+  // A large or media file is never read by this server: see lib/share-delivery.ts.
+  const delivery = getShareDelivery({ mimeType: share.mime_type, fileSize: share.file_size });
+
   // The content read below is what counts this visit; the metadata predates it.
-  const viewCount = !gated && !needsReveal ? share.view_count + 1 : share.view_count;
+  // A file offered only as a download is not read by opening the page.
+  const viewCount = !gated && !needsReveal && delivery !== "download" ? share.view_count + 1 : share.view_count;
   const displayName = share.filename ?? share.title ?? slug;
   const expiresIn = share.expires_at ? formatExpiresIn(share.expires_at) : null;
   const shareUrl = `${SITE_URL}/s/${share.slug}`;
 
-  if (getShareViewerMode({ filename: share.filename, mimeType: share.mime_type, groupFileCount: share.group_files.length }) === "html-artifact") {
+  // The full-screen viewer takes its content from this server, so a large page renders as a document instead.
+  const readHere = gated || needsReveal || delivery === "server";
+  if (readHere && getShareViewerMode({ filename: share.filename, mimeType: share.mime_type, groupFileCount: share.group_files.length }) === "html-artifact") {
     return (
       <Suspense fallback={<HtmlArtifactSkeleton />}>
         <HtmlArtifactLoader
@@ -252,6 +259,8 @@ export default async function SharePage({ params }: SharePageProps) {
               slug={slug}
               filename={share.filename}
               mimeType={share.mime_type}
+              fileSize={share.file_size}
+              viaAccount={share.is_private || share.has_password}
               groupFiles={share.group_files}
               gated={gated}
               needsReveal={needsReveal}

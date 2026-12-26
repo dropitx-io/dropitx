@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { authFetch } from "@/lib/api-client";
+import { getGroupFileDelivery } from "@/lib/share-delivery";
 import { unlockShare } from "@/lib/share-unlock";
 import type { GroupShare } from "@/types/share";
 import type { ShareFilePayload } from "@/types/share-content";
@@ -9,7 +10,7 @@ import type { ShareFilePayload } from "@/types/share-content";
 interface UseShareGroupFilesOptions {
   groupFiles: GroupShare[];
   initialSlug: string;
-  initialContent: ShareFilePayload;
+  initialContent?: ShareFilePayload;
   password?: string;
 }
 
@@ -39,9 +40,9 @@ export function useShareGroupFiles({
   password,
 }: UseShareGroupFilesOptions) {
   const [activeSlug, setActiveSlug] = useState(initialSlug);
-  const [fileContents, setFileContents] = useState<Record<string, ShareFilePayload>>({
-    [initialSlug]: initialContent,
-  });
+  const [fileContents, setFileContents] = useState<Record<string, ShareFilePayload>>(
+    (): Record<string, ShareFilePayload> => (initialContent ? { [initialSlug]: initialContent } : {}),
+  );
   const inFlight = useRef(new Set<string>());
   const [notices, setNotices] = useState<Record<string, string>>({});
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(new Set());
@@ -75,6 +76,9 @@ export function useShareGroupFiles({
       if (fileContents[slug] !== undefined) return;
       if (wrongPassword.has(slug)) return;
       if (isSelfDeleting(groupFiles, slug)) return;
+      const file = groupFiles.find((item) => item.slug === slug);
+      // A streamed file is shown by its own component, which asks the API itself.
+      if (file && getGroupFileDelivery(file, password !== undefined)) return;
       if (inFlight.current.has(slug)) return;
       inFlight.current.add(slug);
 
