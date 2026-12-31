@@ -125,6 +125,9 @@ export function VaultDialogs({
                 maxLength={NAME_LIMIT + 20}
                 onChange={(event) => setName(event.target.value)}
                 autoFocus
+                // The name is decrypted text: keep it out of the browser's saved form entries.
+                autoComplete="off"
+                spellCheck={false}
               />
             </Field>
             <Button type="submit" disabled={busy}>
@@ -153,6 +156,9 @@ export function VaultDialogs({
                 maxLength={NAME_LIMIT + 20}
                 onChange={(event) => setName(event.target.value)}
                 autoFocus
+                // The name is decrypted text: keep it out of the browser's saved form entries.
+                autoComplete="off"
+                spellCheck={false}
               />
             </Field>
             <Button type="submit" disabled={busy}>

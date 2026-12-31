@@ -63,7 +63,10 @@ export function VaultBlockedBox({
     <div data-vault-box className="flex min-h-0 flex-1 flex-col">
       <h1 className="text-2xl font-semibold tracking-[-0.01em] text-card-foreground max-sm:text-[22px]">Vault</h1>
       {subtitle !== "" && <p className="mb-5 mt-1 text-sm text-muted-foreground">{subtitle}</p>}
-      <div role="alert" className="flex flex-wrap items-center gap-2.5 rounded-lg border border-border px-3.5 py-3 text-sm">
+      <div
+        role="alert"
+        className={cn("flex flex-wrap items-center gap-2.5 rounded-lg border border-border px-3.5 py-3 text-sm", subtitle === "" && "mt-5")}
+      >
         <Icon className="size-4 shrink-0 text-destructive" strokeWidth={1.5} aria-hidden />
         <span className="min-w-0 flex-1">{message}</span>
         {action}
