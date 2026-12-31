@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { VaultView } from "@/lib/vault/read";
 import type { VaultClient } from "@/lib/vault/client";
@@ -48,6 +48,29 @@ export function VaultReady({
   const [renameVault, setRenameVault] = useState<VaultView | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
   const [noteDialogOpen, setNoteDialogOpen] = useState(false);
+  // While the editor is dirty it registers its leave ask here; every
+  // navigation the vault screen owns — the switcher's vault buttons, the
+  // New note button — holds on it (fix 6). Note rows are anchors and the
+  // editor's own click guard holds those.
+  const leaveGateRef = useRef<((href: string | null) => Promise<boolean>) | null>(null);
+  const maybeLeave = useCallback(
+    (href: string | null): Promise<boolean> => {
+      const gate = leaveGateRef.current;
+      return gate !== null ? gate(href) : Promise.resolve(true);
+    },
+    [],
+  );
+  const guardedSelect = useCallback(
+    (id: string) => {
+      void maybeLeave(`/vault/${id}`).then((leave) => {
+        if (leave) {
+          onSelectVault(id);
+          router.push(`/vault/${id}`);
+        }
+      });
+    },
+    [maybeLeave, onSelectVault, router],
+  );
   const title = variant === "list" ? "Vaults" : "Vault";
   const gate = vaultGate("ready", syncState, data.vaults === null ? null : data.vaults.length);
 
@@ -142,10 +165,14 @@ export function VaultReady({
         progress={data.progress}
         onRename={setRenameVault}
         onCreate={() => setCreateOpen(true)}
-        onCreateNote={() => setNoteDialogOpen(true)}
-        onSelectVault={(id) => {
-          onSelectVault(id);
-          router.push(`/vault/${id}`);
+        onCreateNote={() => {
+          void maybeLeave(null).then((leave) => {
+            if (leave) setNoteDialogOpen(true);
+          });
+        }}
+        onSelectVault={guardedSelect}
+        onRegisterLeaveGate={(gate) => {
+          leaveGateRef.current = gate;
         }}
         client={client}
       />

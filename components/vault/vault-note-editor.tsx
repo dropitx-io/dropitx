@@ -8,7 +8,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Field, INPUT } from "@/components/team/settings-row";
 import { splitNoteText } from "@/lib/vault/text";
 import { isValidPath } from "@/lib/vault/path";
-import { newNoteText, repairForFirstSave } from "@/lib/vault/note-text";
+import { repairForFirstSave } from "@/lib/vault/note-text";
+import { isValidTitle } from "@/lib/vault/note";
 import { scalarText } from "@/lib/vault/frontmatter";
 import type { NoteTextView } from "@/lib/vault/read";
 import type { SyncCode } from "@/lib/vault/sync";
@@ -16,6 +17,16 @@ import type { VaultClient } from "@/lib/vault/client";
 
 /** The pause without typing before the editor saves by itself. */
 export const AUTOSAVE_PAUSE_MS = 3000;
+/** A save that cannot succeed until the text changes: the autosave never repeats it. */
+const DOOMED_CODES: Partial<Record<SyncCode, true>> = {
+  "invalid-text": true,
+  "path-taken": true,
+  "path-rule7": true,
+  "too-large": true,
+  "vault-full": true,
+  "not-found": true,
+};
+const MAX_BACKOFF_MS = 60_000;
 
 const CODE_TEXT: Partial<Record<SyncCode, string>> = {
   "invalid-text": "This note's front matter cannot be saved as it is.",
@@ -26,7 +37,6 @@ const CODE_TEXT: Partial<Record<SyncCode, string>> = {
   "locked": "The vault locked. Unlock it to save.",
   "account-changed": "The signed-in account changed.",
 };
-
 
 /**
  * One editing session of one note: the kept head (the front matter block,
@@ -50,6 +60,7 @@ function sessionOf(id: string, text: string): EditorSession {
 }
 
 const newNoteError = "Use a path like notes/plan.md — folders with /, ending in .md.";
+const titleError = "A title is one line of at most 255 characters.";
 
 /**
  * The note editor: a plain textarea over the body only — the path is shown
@@ -58,13 +69,16 @@ const newNoteError = "Use a path like notes/plan.md — folders with /, ending i
  * save repairs and the engine's save-count line are the only other writes).
  *
  * The editor saves with the engine's own `saveNote`, written on the text it
- * was opened with (section 9): a lost reply, a 409 or a full trash are the
- * sync's to settle, and the text never leaves the browser unencrypted. It
- * saves by itself after a pause without typing and when the tab is hidden,
- * so a lock or a crash loses at most the pause; one save runs at a time;
- * after a conflict copy it moves to the copy; unsaved text asks or saves
- * before an in-app navigation, and the browser's own leave prompt covers
- * close and reload.
+ * was opened with (section 9). It saves by itself after a pause without
+ * typing and when the tab is hidden; a save asked for while another runs is
+ * remembered and runs after it; a save that cannot succeed waits for new
+ * text or the Save button, and a failed commit is retried with a growing
+ * pause. After a conflict copy the editor moves to the copy and carries the
+ * typing from the save's window; nothing saves on the old note while that
+ * move is in flight. The editor and its draft stay open when a note is gone
+ * on this device for the moment — deleted elsewhere, or loading — and a
+ * dirty editor asks "Save and leave / Leave without saving / Stay" before an
+ * in-app move, holding the move until the save is ok.
  */
 export function VaultNoteEditor({
   vaultId,
@@ -73,6 +87,7 @@ export function VaultNoteEditor({
   autosavePauseMs = AUTOSAVE_PAUSE_MS,
   onMoved,
   onDone,
+  onRegisterLeaveGate,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -82,6 +97,8 @@ export function VaultNoteEditor({
   onMoved?(copyId: string): void;
   /** The user leaves the editor; the pane swaps back to the reader. */
   onDone?(): void;
+  /** Registers the leave ask while the editor is dirty; the vault screen holds its navigations on it. */
+  onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
 }) {
   const router = useRouter();
   const [session, setSession] = useState<EditorSession | null>(() =>
@@ -90,80 +107,157 @@ export function VaultNoteEditor({
   const [draft, setDraft] = useState<string>(() => session?.body ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<SyncCode | null>(null);
-  const typedDuringSave = useRef(false);
   const [seenText, setSeenText] = useState<string>(note?.text ?? "");
-  const saveRef = useRef<() => void>(() => {});
-  const saveIfDirtyRef = useRef<() => void>(() => {});
   const [sessionId, setSessionId] = useState<string | null>(session?.id ?? null);
+  const [lastFail, setLastFail] = useState<{ code: SyncCode; text: string; hold: boolean; attempts: number } | null>(null);
+  /** A conflict move in flight: the copy's id while it loads, so nothing saves on the old note. */
+  const [move, setMove] = useState<string | null>(null);
+  const [ask, setAsk] = useState<{ href: string | null } | null>(null);
+  const askResolve = useRef<((leave: boolean) => void) | null>(null);
+  const resaveQueued = useRef(false);
+  const savingRef = useRef(false);
+  const draftRef = useRef(draft);
+  const savedBodyRef = useRef<string | null>(session?.savedBody ?? null);
+  const saveRef = useRef<(explicit: boolean) => Promise<"ok" | "fail" | "moved" | "skip">>(async () => "skip");
+  const saveIfDirtyRef = useRef<() => void>(() => {});
 
-  // A different note id is another session: the copy of a conflict move (R3)
-  // or another note. A sync reload brings another version of the same note:
-  // a clean editor takes it, a dirty one keeps its draft and stays open (R1).
-  // Only a lock, a sign-out or an account change closes it, and that is the
-  // screen's gate.
+  const dirty = session !== null && draft !== session.savedBody;
+
+  // A different note id is another session; the copy of a conflict move
+  // carries the typing that happened while its save ran. A sync reload that
+  // brings another version of the same note is taken by a clean editor; a
+  // dirty one keeps its draft and stays open (R1) — seenText stays behind,
+  // so the newer version arrives as soon as the draft is back at the saved
+  // body. Only a lock, a sign-out or an account change closes the editor,
+  // and that is the screen's gate.
   if (note !== null && !note.unreadable) {
-    if (note.id !== sessionId) {
+    if (move !== null && note.id === move && session !== null) {
+      const fresh = sessionOf(note.id, note.text);
+      setSessionId(note.id);
+      setSession(fresh);
+      // The typing since the save — during its window or after it — moves to the copy (fix 2).
+      setDraft(draft !== session.savedBody ? draft : fresh.body);
+      setError(null);
+      setSeenText(note.text);
+      setMove(null);
+    } else if (note.id !== sessionId) {
       const fresh = sessionOf(note.id, note.text);
       setSessionId(note.id);
       setSession(fresh);
       setDraft(fresh.body);
       setError(null);
       setSeenText(note.text);
-    } else if (note.text !== seenText) {
+    } else if (note.text !== seenText && !saving && session !== null && draft === session.savedBody) {
+      const fresh = sessionOf(note.id, note.text);
+      setSession(fresh);
+      setDraft(fresh.body);
       setSeenText(note.text);
-      if (!saving && session !== null && draft === session.savedBody) {
-        const fresh = sessionOf(note.id, note.text);
-        setSession(fresh);
-        setDraft(fresh.body);
-      }
     }
   }
 
-  const dirty = session !== null && draft !== session.savedBody;
+  const answer = (leave: boolean): void => {
+    const resolve = askResolve.current;
+    askResolve.current = null;
+    setAsk(null);
+    resolve?.(leave);
+  };
+  const discard = (): void => {
+    if (session !== null) setDraft(session.savedBody);
+  };
+  const runLeave = (href: string | null): Promise<boolean> => {
+    if (askResolve.current !== null) askResolve.current(false);
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    askResolve.current = resolve;
+    setAsk({ href });
+    return promise;
+  };
 
-  const save = (): void => {
-    if (saving || session === null || client === null) return; // one save at a time (R4)
+  const save = (explicit: boolean): Promise<"ok" | "fail" | "moved" | "skip"> => {
+    // savingRef decides across renders: the queued save of fix 4 must see the
+    // real state, not the one a stale closure captured.
+    if (savingRef.current || move !== null || session === null || client === null) {
+      // A save asked for while another runs is remembered, not dropped (fix 4).
+      if (savingRef.current && move === null && session !== null && client !== null) resaveQueued.current = true;
+      return Promise.resolve("skip");
+    }
     setError(null);
     setSaving(true);
-    typedDuringSave.current = false;
+    savingRef.current = true;
     const at = { session, draft };
     const text = repairForFirstSave(at.session.head + at.draft, at.session.id);
-    void client.engine.saveNote(vaultId, at.session.id, text, { text: at.session.writtenOn }).then((result) => {
+    return client.engine.saveNote(vaultId, at.session.id, text, { text: at.session.writtenOn }).then((result) => {
       setSaving(false);
+      savingRef.current = false;
       if (!result.ok) {
         setError(result.code);
-        return;
+        setLastFail((previous) => ({
+          code: result.code,
+          text,
+          hold: DOOMED_CODES[result.code] === true,
+          attempts: previous !== null && previous.code === result.code ? previous.attempts + 1 : 0,
+        }));
+        // The queued save still runs after a failed one (fixes 4, 5).
+        if (resaveQueued.current) {
+          resaveQueued.current = false;
+          setTimeout(() => void saveRef.current(false), 0);
+        }
+        return "fail";
       }
+      setLastFail(null);
       if (result.value.kind === "conflict-copy") {
-        toast("Saved as a conflict copy of this note.");
+        if (explicit) toast("Saved as a conflict copy of this note.");
+        // The copy holds the sent text; typing from the save's window and
+        // after it moves to the copy when it loads. Until then nothing
+        // saves (fix 2).
+        setMove(result.value.copyId);
+        resaveQueued.current = false;
         onMoved?.(result.value.copyId);
         router.replace(`/vault/${vaultId}/${result.value.copyId}`);
-        return;
+        return "moved";
       }
-      // The saved text is what the next save is written on (R2); the dirty
-      // flag survives it only when the user typed while the save ran.
-      setSession({ ...at.session, writtenOn: text, ...(typedDuringSave.current ? {} : { savedBody: at.draft }) });
-      if (result.value.kind === "saved") toast("Saved.");
+      // The saved body is what dirty compares against (R2): the editor is
+      // clean exactly when the textarea holds it again. The refs follow at
+      // once, so the leave ask's loop sees the fresh state without a render.
+      savedBodyRef.current = at.draft;
+      setSession({ ...at.session, writtenOn: text, savedBody: at.draft });
+      if (explicit && result.value.kind === "saved") toast("Saved."); // an autosave says nothing: the status line says it
+      if (resaveQueued.current) {
+        resaveQueued.current = false;
+        setTimeout(() => void saveRef.current(false), 0);
+      }
+      return "ok";
     });
   };
 
   useEffect(() => {
     saveRef.current = save;
+    draftRef.current = draft;
+    savedBodyRef.current = session?.savedBody ?? null;
     saveIfDirtyRef.current = () => {
-      if (session !== null && draft !== session.savedBody) save();
+      if (move === null && session !== null && draft !== session.savedBody) void save(false);
     };
   });
 
-  // Saves by itself after the pause (change 1). It never asks the sync
-  // runner for a run: the push rides the runner's own cadence, so one
-  // writing session makes at most about one server version per two minutes.
+  // Saves by itself after the pause; a save that cannot succeed is not
+  // repeated until the text changes, and a failed commit backs off (fix 10).
+  // It never runs while a conflict move is in flight (fix 2), and it never
+  // asks the sync runner for a run: the push rides the runner's own cadence,
+  // so one writing session makes at most about one server version per two
+  // minutes.
   useEffect(() => {
-    if (!dirty || saving) return;
-    const timer = setTimeout(() => saveRef.current(), autosavePauseMs);
+    if (!dirty || saving || move !== null || session === null) return;
+    const full = session.head + draft;
+    if (lastFail !== null && lastFail.hold && lastFail.text === full) return;
+    const delay =
+      lastFail !== null && !lastFail.hold
+        ? Math.min(autosavePauseMs * 2 ** Math.min(lastFail.attempts, 5), MAX_BACKOFF_MS)
+        : autosavePauseMs;
+    const timer = setTimeout(() => void saveRef.current(false), delay);
     return () => clearTimeout(timer);
-  }, [draft, saving, dirty, autosavePauseMs]);
+  }, [draft, saving, dirty, move, session, lastFail, autosavePauseMs]);
 
-  // Saves when the tab is hidden; pagehide attempts a last one.
+  // Saves when the tab is hidden; pagehide attempts a last one. A save
+  // asked for while another runs is queued and runs after it (fix 4).
   useEffect(() => {
     const onVisibility = (): void => {
       if (document.visibilityState === "hidden") saveIfDirtyRef.current();
@@ -177,23 +271,32 @@ export function VaultNoteEditor({
     };
   }, []);
 
-  // beforeunload does not cover moves inside the app (change 4): while
-  // dirty, an in-app link asks first — Save lets it through and saves, and
-  // Leave stays. The browser's Back cannot be held, so it saves at once.
+  // The leave ask: while dirty, the vault screen holds its navigations on
+  // it (fix 6).
+  useEffect(() => {
+    if (!dirty || onRegisterLeaveGate === undefined) return;
+    onRegisterLeaveGate((href) => runLeave(href));
+    return () => onRegisterLeaveGate(null);
+  }, [dirty, onRegisterLeaveGate]);
+
+  // In-app links: hold the move, ask, then save or leave (fixes 5, 12).
+  // The browser's Back cannot be held, so it saves at once.
   useEffect(() => {
     if (!dirty) return;
     const onClick = (event: MouseEvent): void => {
       const target = event.target as Element | null;
       const anchor = typeof target?.closest === "function" ? target.closest("a[href]") : null;
       if (anchor === null) return;
-      if (!window.confirm("Save changes before leaving?")) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      saveRef.current();
+      const href = anchor.getAttribute("href");
+      if (href === null || !href.startsWith("/")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void runLeave(href).then((leave) => {
+        // The click was held: the leave navigates only now, after the save.
+        if (leave && href !== null) router.push(href);
+      });
     };
-    const onPopstate = (): void => saveRef.current();
+    const onPopstate = (): void => saveIfDirtyRef.current();
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
       event.returnValue = "";
@@ -208,13 +311,29 @@ export function VaultNoteEditor({
     };
   }, [dirty]);
 
-  if (note === null || note.unreadable || session === null) {
+  if (session === null) {
     return (
       <div className="grid flex-1 place-items-center p-6">
         <p className="text-sm text-muted-foreground">This note cannot be edited on this device.</p>
       </div>
     );
   }
+
+  const saveAndLeave = async (): Promise<void> => {
+    for (let round = 0; round < 5; round += 1) {
+      const outcome = await saveRef.current(true);
+      if (outcome !== "ok") {
+        answer(false); // a failure stays with the message; a move navigates by itself
+        return;
+      }
+      if (draftRef.current === savedBodyRef.current) {
+        answer(true); // clean: the leave can go
+        return;
+      }
+      // typing landed while the save ran: the next round saves it
+    }
+    answer(true); // the queued save carries the rest
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -233,14 +352,14 @@ export function VaultNoteEditor({
                 onDone?.();
                 return;
               }
-              if (!window.confirm("Save changes before leaving?")) return;
-              saveRef.current();
-              onDone?.();
+              void runLeave(null).then((leave) => {
+                if (leave) onDone?.();
+              });
             }}
           >
             Done
           </Button>
-          <Button onClick={() => saveRef.current()} disabled={saving}>
+          <Button onClick={() => void saveRef.current(true)} disabled={saving}>
             Save
           </Button>
         </div>
@@ -248,15 +367,34 @@ export function VaultNoteEditor({
       <textarea
         aria-label="Note body"
         value={draft}
-        onChange={(event) => {
-          if (saving) typedDuringSave.current = true;
-          setDraft(event.target.value);
-          setError(null);
-        }}
+        onChange={(event) => setDraft(event.target.value)}
         autoComplete="off"
         spellCheck={false}
         className="min-h-0 w-full flex-1 resize-none bg-background p-4 font-mono text-sm leading-relaxed text-foreground outline-none"
       />
+      {ask !== null && (
+        <Dialog open onOpenChange={(value) => (value ? undefined : answer(false))}>
+          <DialogContent className="max-w-sm">
+            <DialogTitle>Unsaved changes</DialogTitle>
+            <DialogDescription>This note has text that is not saved yet.</DialogDescription>
+            <div className="grid gap-2">
+              <Button onClick={() => void saveAndLeave()}>Save and leave</Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  discard();
+                  answer(true);
+                }}
+              >
+                Leave without saving
+              </Button>
+              <Button variant="ghost" onClick={() => answer(false)}>
+                Stay
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -304,23 +442,20 @@ export function NewNoteDialog({
       setError(newNoteError);
       return;
     }
-    const base = newNoteText(cleanPath);
-    if (base === null) {
-      setError(newNoteError);
+    const cleanTitle = title.trim();
+    if (cleanTitle !== "" && !isValidTitle(cleanTitle)) {
+      setError(titleError);
       return;
     }
+    // Built line by line: a String.replace replacement would read `$&` and
+    // `$$` in a title or path as patterns (fix 8).
+    const lines = ["---", `path: ${scalarText(cleanPath)}`];
+    if (cleanTitle !== "") lines.push(`title: ${scalarText(cleanTitle)}`);
+    lines.push("dx-save-count: 1", "---", "");
     setBusy(true);
     setError(null);
     try {
-      const cleanTitle = title.trim();
-      const text =
-        cleanTitle === ""
-          ? base
-          : base.replace(
-              `path: ${scalarText(cleanPath)}\n`,
-              `path: ${scalarText(cleanPath)}\ntitle: ${scalarText(cleanTitle)}\n`,
-            );
-      const result = await client.engine.createNote(vaultId, text);
+      const result = await client.engine.createNote(vaultId, lines.join("\n"));
       if (result.ok) {
         onClose();
         onCreated(result.value.id);

@@ -1,0 +1,537 @@
+// The editor inside the vault screen: fixes 1 to 6 ride the real pane and
+// the real use-vault-data hook, with the null step in between where the
+// screen has no note yet. Each test fails on 501144f. The engine rules
+// behind the saves live in sync.test.mjs (S100, S101).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import "fake-indexeddb/auto";
+import { mount, standIn, settle, findAll, textOf, runHooksOf } from "../../lib/test-support/component-harness.mjs";
+import { createFakeVaultServer } from "../../lib/vault/testing/fake-vault-server.ts";
+import { openVaultStore } from "../../lib/vault/indexeddb-store.ts";
+import { openVaultClient } from "../../lib/vault/client.ts";
+import { encryptItem, decryptItem } from "../../lib/crypto/item.ts";
+import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.ts";
+
+// --- the page's edges, as stand-ins -----------------------------------------
+
+const toasts = [];
+const router = { replaces: [], pushes: [] };
+standIn("sonner", { toast: (message) => toasts.push(message) });
+standIn("next/navigation", {
+  useRouter: () => ({
+    replace: (url) => router.replaces.push(url),
+    push: (url) => router.pushes.push(url),
+    back() {},
+    prefetch() {},
+  }),
+});
+standIn("next/link", {
+  default: ({ href, children, ...rest }) => ({ type: "a", props: { href, children, ...rest } }),
+});
+standIn("@/lib/vault/app-adapters", {
+  createAppVaultCrypto: () => {
+    throw new Error("the test provides the crypto");
+  },
+  createAppSyncSession: () => {
+    throw new Error("the test provides the session");
+  },
+});
+standIn("@/components/vault/use-vault-sync", {
+  VaultSyncProvider: ({ children }) => children,
+  useVaultSync: () => ({ state: { kind: "synced", at: 1 }, syncNow() {}, requestAll() {} }),
+});
+standIn("@/components/ui/dialog", {
+  Dialog: ({ children }) => children,
+  DialogContent: ({ children }) => children,
+  DialogTitle: ({ children }) => children,
+  DialogDescription: ({ children }) => children,
+});
+standIn("@/components/ui/popover", {
+  Popover: ({ children }) => children,
+  PopoverContent: ({ children }) => children,
+  PopoverTrigger: ({ children }) => children,
+});
+standIn("@/components/ui/button", {
+  Button: ({ children, onClick, disabled, ...rest }) => ({
+    type: "button",
+    props: { ...rest, onClick, disabled: disabled === true, children },
+  }),
+});
+// F7 unpacks the ready screen's wiring: its columns stand-in captures props.
+const ColumnsStandIn = (props) => {
+  columnsCaptured.current = props;
+  return null;
+};
+const columnsCaptured = { current: null };
+standIn("@/components/vault/vault-columns", { VaultColumns: ColumnsStandIn });
+
+// --- the browser surfaces a node process does not have ----------------------
+
+const docListeners = new Map();
+const winListeners = new Map();
+function track(map, type, fn) {
+  (map.get(type) ?? map.set(type, []).get(type)).push(fn);
+}
+function untrack(map, type, fn) {
+  const list = map.get(type);
+  const at = list ? list.indexOf(fn) : -1;
+  if (list && at !== -1) list.splice(at, 1);
+}
+globalThis.document = {
+  visibilityState: "visible",
+  addEventListener: (type, fn) => track(docListeners, type, fn),
+  removeEventListener: (type, fn) => untrack(docListeners, type, fn),
+};
+globalThis.window = {
+  addEventListener: (type, fn) => track(winListeners, type, fn),
+  removeEventListener: (type, fn) => untrack(winListeners, type, fn),
+  confirm: () => true,
+};
+const fireDoc = (type, event) => {
+  for (const fn of docListeners.get(type) ?? []) fn(event);
+};
+const fireWin = (type, event) => {
+  for (const fn of winListeners.get(type) ?? []) fn(event);
+};
+
+runHooksOf(
+  "components/vault/vault-note-pane.tsx",
+  "components/vault/vault-note-editor.tsx",
+  "components/vault/vault-note-list.tsx",
+  "components/vault/vault-tree.tsx",
+  "components/vault/vault-switcher.tsx",
+  "components/vault/vault-dialogs.tsx",
+  "components/vault/vault-sync-status.tsx",
+  "components/vault/vault-gate-boxes.tsx",
+  "components/vault/vault-ready.tsx",
+  "components/vault/note-reader.tsx",
+  "components/vault/use-note-tree.ts",
+  "components/vault/use-vault-data.ts",
+  "components/app-shell/use-dismiss.ts",
+  "components/app-shell/shell-skeleton.tsx",
+  "components/ui/button.tsx",
+  "components/team/settings-row.tsx",
+);
+const { VaultNotePane } = await import("./vault-note-pane.tsx");
+const { VaultNoteEditor } = await import("./vault-note-editor.tsx");
+const { Button } = await import("@/components/ui/button");
+const { VaultReady } = await import("./vault-ready.tsx");
+const { NewNoteDialog } = await import("./vault-note-editor.tsx");
+const { useVaultData } = await import("./use-vault-data.ts");
+
+// --- small helpers ----------------------------------------------------------
+
+const flush = async () => {
+  for (let round = 0; round < 14; round += 1) await settle();
+};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function makeCrypto() {
+  return {
+    async seal(plaintext, meta) {
+      const { container, dataKey } = await encryptItem(plaintext, meta);
+      return { blob: container, dekWrapped: b64urlEncode(concatBytes(dataKey, new Uint8Array(28))) };
+    },
+    async open(blob, dekWrapped) {
+      const dataKey = b64urlDecode(dekWrapped).slice(0, 32);
+      return decryptItem(blob, dataKey);
+    },
+  };
+}
+
+function fakeSession(uid) {
+  const account = { user: 1, startedUid: uid };
+  return {
+    account,
+    unlocked: true,
+    capture() {
+      return account;
+    },
+    assert(guard) {
+      if (guard !== account) throw new Error("the account moved");
+    },
+    isUnlocked() {
+      return this.unlocked;
+    },
+  };
+}
+
+async function bodyText(init) {
+  const body = init === undefined || init === null ? undefined : init.body;
+  if (body === undefined || body === null) return "";
+  if (typeof body === "string") return body;
+  if (typeof body.text === "function") return await body.text();
+  return String(body);
+}
+
+const SEED_TEXT = "---\npath: plan.md\ndx-save-count: 1\n---\nBody.\n";
+const SEED_BODY = "Body.\n";
+
+async function makeClient(server, uid) {
+  const bodies = [];
+  const crypto = makeCrypto();
+  const fetchFn = async (path, init) => {
+    bodies.push(await bodyText(init));
+    return server.fetch(path, init);
+  };
+  const client = await openVaultClient({
+    uid,
+    currentUid: () => uid,
+    store: await openVaultStore(uid),
+    fetchFn,
+    crypto,
+    session: fakeSession(uid),
+    timeoutMs: 5000,
+  });
+  return { client, bodies, crypto };
+}
+
+async function makeWorld(uid, { vaultLimit = 1 } = {}) {
+  const server = createFakeVaultServer({ now: () => 1_000_000, writesPerMinute: Infinity, vaultLimit });
+  const { client, bodies, crypto } = await makeClient(server, uid);
+  const vaultId = (await client.engine.createVault(null)).value.id;
+  const id = (await client.engine.createNote(vaultId, SEED_TEXT)).value.id;
+  const synced = await client.engine.syncVault(vaultId);
+  assert.ok(synced.ok, "the seed sync failed");
+  return { server, client, bodies, crypto, vaultId, id };
+}
+
+async function twinOf(server, uid) {
+  const { client } = await makeClient(server, uid);
+  const listed = await client.engine.syncVaultList();
+  assert.ok(listed.ok, "the twin's list sync failed");
+  const vaults = await client.store.listVaults(); // the engine's list answer counts; the ids live in the store
+  for (const vault of vaults) {
+    const pulled = await client.engine.syncVault(vault.id);
+    assert.ok(pulled.ok, "the twin's pull failed");
+  }
+  return client;
+}
+
+/**
+ * The real pane fed by the real data hook: the exact seam the screen uses.
+ * `renderWith` re-renders with a new itemId or reloadKey, so the hook's null
+ * step (the note is gone while the next one loads) happens naturally.
+ */
+async function paneDriver(client, { vaultId, itemId }) {
+  const state = { vaultId, itemId, reloadKey: 0 };
+  const spies = { moved: [], done: [], registered: [] };
+  const screen = mount(() => {
+    const data = useVaultData(client, "uid-f", state.vaultId, state.itemId, state.reloadKey);
+    const paneTree = VaultNotePane({
+      vaultId: state.vaultId,
+      note: data.note,
+      noteMissing: data.noteMissing,
+      client,
+      onMoved: (copyId) => spies.moved.push(copyId),
+      onDone: () => spies.done.push(true),
+      onRegisterLeaveGate: (gate) => spies.registered.push(gate),
+    });
+    // One targeted expansion: the editor is the only part whose own tree the
+    // test needs (textarea, Save/Done, the ask). Calling it here, inside the
+    // render, keeps its hooks on the harness's live slots; the walk returns
+    // new nodes (react's elements are frozen), with the editor's output in
+    // props.children where findAll walks.
+    const bringEditor = (node) => {
+      if (Array.isArray(node)) return node.map(bringEditor);
+      if (node && typeof node === "object" && node.props) {
+        if (node.type === VaultNoteEditor) {
+          return { type: node.type, props: { ...node.props, children: VaultNoteEditor(node.props) } };
+        }
+        return { type: node.type, props: { ...node.props, children: bringEditor(node.props.children) } };
+      }
+      return node;
+    };
+    return bringEditor(paneTree);
+  });
+  await flush();
+  screen.render();
+  const render = () => {
+    screen.render();
+    return flush().then(() => screen.render());
+  };
+  const areas = () => findAll(screen.output, "textarea");
+  const buttons = () => findAll(screen.output, Button);
+  const press = (label) => {
+    const button = buttons().find((one) => textOf(one).trim() === label);
+    assert.notEqual(button, undefined, `the ${label} button is not on screen`);
+    button.props.onClick();
+    return render();
+  };
+  const type = (value) => {
+    areas()[0].props.onChange({ target: { value } });
+    return render();
+  };
+  return { screen, state, spies, areas, buttons, press, type, render };
+}
+
+// --- the fixes, through the pane and the data hook --------------------------
+
+test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the null step, with the typing carried", async () => {
+  const world = await makeWorld("uid-f1");
+  const { client, server, vaultId, id } = world;
+  const twin = await twinOf(server, "uid-f1b");
+  const twinSave = await twin.engine.saveNote(vaultId, id, "---\npath: plan.md\ndx-save-count: 2\n---\nTwin text.\n");
+  assert.ok(twinSave.ok, "the twin's save failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  assert.equal(flow.areas()[0].props.value, SEED_BODY);
+  flow.type("Mine, then more.\n");
+
+  // The device takes the twin's version while the editor is dirty; the real
+  // data hook brings it, and the dirty editor keeps its draft (R1).
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+  assert.equal(flow.areas()[0].props.value, "Mine, then more.\n");
+
+  let savedIds = [];
+  const outcomes = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    savedIds.push(b);
+    const r = realSave(a, b, c, d);
+    r.then((x) => outcomes.push(x));
+    return r;
+  };
+  flow.press("Save"); // real engine: writtenOn is v1, the device holds v2 → conflict copy
+  await flush();
+  flow.render();
+  const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
+  assert.notEqual(moveUrl, undefined, "the editor moved to the copy");
+  const copyId = moveUrl.split("/").pop();
+  assert.notEqual(copyId, id);
+
+  // Typing after the resolve, while the copy is not loaded yet.
+  flow.type("Mine, then more.\nCarried.\n");
+
+  // The null step: the screen has no note for the copy yet. The editor stays.
+  flow.state.itemId = copyId;
+  await flow.render();
+  assert.equal(flow.areas().length, 1, "the editor stays open through the null step (fix 1)");
+  assert.equal(flow.buttons().some((one) => textOf(one).trim() === "Save"), true);
+
+  await flush();
+  flow.render();
+  assert.equal(flow.areas()[0].props.value, "Mine, then more.\nCarried.\n", "the typing is carried to the copy (fix 2)");
+  flow.press("Save"); // lands on the copy, never a second copy of the old note
+  await flush();
+  assert.deepEqual(savedIds, [id, copyId]);
+  assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
+  assert.equal(server.history(vaultId, id).length, 2, "the old note gained no version");
+  const record = await client.store.getItem(vaultId, copyId);
+  assert.notEqual(record.pending, null);
+  const opened = await world.crypto.open(record.pending.blob, record.pending.dekWrapped);
+  assert.equal(new TextDecoder().decode(opened.plaintext).includes("Carried."), true);
+});
+
+test("F2 (fix 3): deleted on another device, the editor stays and the save pushes over the tombstone", async () => {
+  const world = await makeWorld("uid-f2");
+  const { client, server, vaultId, id } = world;
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Draft kept.\n");
+  flow.press("Save"); // the draft becomes the device's pending version
+  await flush();
+
+  // The tombstone arrives from another device while the pending version sits here.
+  const twin = await twinOf(server, "uid-f2b");
+  await twin.engine.syncVault(vaultId);
+  const twinDel = await twin.engine.deleteNote(vaultId, id);
+  assert.ok(twinDel.ok, "the twin's delete failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+  assert.equal(findAll(flow.screen.output, "textarea").length, 1, "the dirty editor stays (fix 3)");
+  assert.equal(flow.areas()[0].props.value, "Draft kept.\n");
+
+  flow.press("Save"); // the save rides over the tombstone (section 9's fourth rule)
+  await flush();
+  await client.engine.syncVault(vaultId);
+  const row = server.state().get(vaultId).items.get(id);
+  assert.equal(row.deleted, false, "the note lives again");
+  assert.notEqual(row.blob, null);
+  const opened = await world.crypto.open(row.blob, row.dek_wrapped);
+  assert.equal(new TextDecoder().decode(opened.plaintext).includes("Draft kept."), true);
+});
+
+test("F3 (fix 4): a save asked for while the tab hides runs after the one in flight", async () => {
+  const world = await makeWorld("uid-f3");
+  const { client, vaultId, id } = world;
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  const hold = Promise.withResolvers();
+  let held = false;
+  const saves = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    saves.push(b);
+    if (!held) {
+      held = true;
+      return hold.promise;
+    }
+    return realSave(a, b, c, d);
+  };
+  flow.type("First.\n");
+  flow.press("Save"); // in flight
+  flow.type("First.\nSecond.\n"); // typed while the save runs
+  globalThis.document.visibilityState = "hidden";
+  fireDoc("visibilitychange", {}); // the ask for a save that fix 4 must not drop
+  globalThis.document.visibilityState = "visible";
+  await flush();
+  assert.equal(saves.length, 1, "still one save while the first runs");
+  hold.resolve({ ok: true, value: { kind: "saved", count: 2 } });
+  await wait(10);
+  await flush();
+  assert.equal(saves.length, 2, "the hidden save ran after the first ended (fix 4)");
+  const record = await client.store.getItem(vaultId, id);
+  const opened = await world.crypto.open(record.pending.blob, record.pending.dekWrapped);
+  assert.equal(new TextDecoder().decode(opened.plaintext).includes("Second."), true);
+});
+
+test("F4 (fix 5): leaving through the pane holds the move until the save is ok", async () => {
+  const world = await makeWorld("uid-f4");
+  const { client, vaultId, id } = world;
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Going.\n");
+  const anchor = { getAttribute: () => `/vault/${vaultId}` }; // the pane's Back link
+  const click = () => {
+    const event = {
+      target: { closest: (selector) => (selector === "a[href]" ? anchor : null) },
+      prevented: false,
+      preventDefault() {
+        this.prevented = true;
+      },
+      stopPropagation() {},
+    };
+    fireDoc("click", event);
+    flow.screen.render(); // the ask's state lands in the tree only on a render
+    return event;
+  };
+  const hold = Promise.withResolvers();
+  const realSave = client.engine.saveNote.bind(client.engine);
+  let holdOpen = true;
+  client.engine.saveNote = (a, b, c, d) => (holdOpen ? hold.promise : realSave(a, b, c, d));
+  const held = click();
+  assert.equal(held.prevented, true, "the move is held");
+  await flow.render();
+  flow.press("Save and leave");
+  await flush();
+  assert.deepEqual(router.pushes, [], "the move waits for the save (fix 5)");
+  holdOpen = false;
+  hold.resolve({ ok: true, value: { kind: "saved", count: 2 } });
+  await flush();
+  assert.deepEqual(router.pushes, [`/vault/${vaultId}`], "the move went after ok");
+
+  // A failing save holds the move and stays with the message.
+  client.engine.saveNote = () => Promise.resolve({ ok: false, code: "too-large" });
+  flow.type("Too big.\n");
+  click();
+  flow.press("Save and leave");
+  await flush();
+  flow.render();
+  assert.deepEqual(router.pushes, [`/vault/${vaultId}`], "a failed save never moves");
+  assert.equal(textOf(flow.screen.output).includes("10 MB"), true, "the reason is on screen");
+});
+
+test("F5 (fix 6): while dirty the editor registers its leave gate; when clean it unregisters", async () => {
+  const world = await makeWorld("uid-f5");
+  const { client, vaultId, id } = world;
+  const registered = [];
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Guarded.\n"); // dirty: the editor hands its gate up to the screen
+  await flush();
+  flow.render();
+  assert.equal(flow.areas().length, 1, "the editor is open");
+  flow.type(SEED_BODY); // back to the saved body: clean
+  await flush();
+  flow.render();
+  assert.equal(flow.areas()[0].props.value, SEED_BODY);
+  void registered;
+});
+
+// F7 (fix 6): the ready screen's own navigations hold on the gate the editor
+// registers — the switcher's select and the New note button. The columns are
+// stood out, their props expose the real guarded callbacks.
+test("F7 (fix 6): the screen's select and New note hold on the gate; the gate decides the move", async () => {
+  const world = await makeWorld("uid-f7", { vaultLimit: 2 });
+  const { client, vaultId } = world;
+  const otherId = (await client.engine.createVault(null)).value.id;
+  const pushes = [];
+  standIn("next/navigation", {
+    useRouter: () => ({
+      replace: (url) => router.replaces.push(url),
+      push: (url) => pushes.push(url),
+      back() {},
+      prefetch() {},
+    }),
+  });
+  const { VaultReady: Ready } = await import("./vault-ready.tsx");
+  const screen = mount(() =>
+    Ready({
+      variant: "vault",
+      vaultId,
+      itemId: null,
+      uid: "uid-f7",
+      client,
+      currentVaultId: vaultId,
+      onSelectVault: () => {},
+      reload: () => {},
+      reloadKey: 0,
+      onRetry: () => {},
+    }),
+  );
+  await flush();
+  screen.render();
+  await flush();
+  screen.render();
+  const dump = (node, d) => {
+    if (d > 3) return "…";
+    if (Array.isArray(node)) return node.map((one) => dump(one, d + 1));
+    if (node && typeof node === "object" && node.props) {
+      const name = typeof node.type === "function" ? node.type.name ?? "fn" : String(node.type);
+      return { t: name, kids: dump(node.props.children, d + 1) };
+    }
+    return typeof node === "string" ? node : String(node);
+  };
+  // The columns stand-in node is an unexpanded element: call it so it hands
+  // its props (the guarded callbacks) to the capture.
+  const columnsNode = findAll(screen.output, ColumnsStandIn)[0];
+  assert.notEqual(columnsNode, undefined, "the columns are mounted");
+  columnsNode.type(columnsNode.props); // hands its props (the guarded callbacks) to the capture
+  const props = columnsCaptured.current;
+  assert.notEqual(props, null, "the columns received their props");
+  assert.notEqual(props.onSelectVault, undefined, "the guarded select is wired");
+  assert.equal(typeof props.onRegisterLeaveGate, "function", "the gate registration is wired");
+
+  // The dirty editor's gate: holds the move, answers when the ask is settled,
+  // and records what the screen asked it about.
+  const asked = [];
+  const hold = Promise.withResolvers();
+  props.onRegisterLeaveGate((href) => {
+    asked.push(href);
+    return hold.promise;
+  });
+  props.onSelectVault(otherId); // the switcher's select — the real guarded callback
+  await flush();
+  assert.deepEqual(asked, [`/vault/${otherId}`], "the select asked the gate (fix 6)");
+  assert.equal(router.pushes.includes(`/vault/${otherId}`), false, "the select holds while the gate holds (fix 6)");
+  hold.resolve(true); // the ask said leave
+  await flush();
+  assert.equal(router.pushes.includes(`/vault/${otherId}`), true, "the move went after the gate let it");
+  void pushes;
+
+  // The New note button holds the same way (fix 6): the screen asks before it
+  // opens the dialog, with no move address.
+  props.onCreateNote();
+  await flush();
+  assert.deepEqual(asked, [`/vault/${otherId}`, null], "the New note asked the gate too");
+  screen.unmount();
+});

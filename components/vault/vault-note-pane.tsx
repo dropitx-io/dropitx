@@ -25,20 +25,25 @@ export function VaultNotePane({
   note,
   noteMissing,
   client,
+  onRegisterLeaveGate,
 }: {
   vaultId: string;
   note: NoteTextView | null;
   noteMissing: boolean;
   client?: VaultClient | null;
+  onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
   const [previousId, setPreviousId] = useState<string | null>(note?.id ?? null);
-  // Another note in the URL opens in Read; the copy of a conflict move keeps
-  // the editor on it (R3).
+  // The copy of a conflict move keeps the editor on it (R3); a note that is
+  // gone on this device for the moment — loading, or deleted elsewhere —
+  // never closes a dirty editor (R5, fixes 1 and 3). Another note does.
   if ((note?.id ?? null) !== previousId) {
     setPreviousId(note?.id ?? null);
-    if (note !== null && note.id === movedTo) {
+    if (note === null) {
+      // a load in flight: keep the editor as it is
+    } else if (note.id === movedTo) {
       setMovedTo(null);
     } else {
       setEditing(false);
@@ -90,13 +95,14 @@ export function VaultNotePane({
           </Button>
         )}
       </header>
-      {editing && note !== null && client != null ? (
+      {editing && client != null ? (
         <VaultNoteEditor
           vaultId={vaultId}
           note={note}
           client={client}
           onMoved={setMovedTo}
           onDone={() => setEditing(false)}
+          onRegisterLeaveGate={onRegisterLeaveGate}
         />
       ) : note !== null ? (
         <NoteReader view={note} />

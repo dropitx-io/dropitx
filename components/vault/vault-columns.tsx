@@ -45,6 +45,7 @@ export function VaultColumns({
   onCreate,
   onCreateNote,
   onSelectVault,
+  onRegisterLeaveGate,
   client,
 }: {
   vaultId: string;
@@ -59,6 +60,7 @@ export function VaultColumns({
   onCreate(): void;
   onCreateNote?(): void;
   onSelectVault(id: string): void;
+  onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
   client?: VaultClient | null;
 }) {
   const sync = useVaultSync();
@@ -176,7 +178,15 @@ export function VaultColumns({
         </nav>
 
         <section aria-label="Note" className={cn("min-h-0 flex-1 flex-col", itemId === null ? "hidden lg:flex" : "flex")}>
-          {itemId === null ? null : <VaultNotePane vaultId={vaultId} note={note} noteMissing={noteMissing} client={client} />}
+          {itemId === null ? null : (
+            <VaultNotePane
+              vaultId={vaultId}
+              note={note}
+              noteMissing={noteMissing}
+              client={client}
+              onRegisterLeaveGate={onRegisterLeaveGate}
+            />
+          )}
         </section>
       </div>
     </div>

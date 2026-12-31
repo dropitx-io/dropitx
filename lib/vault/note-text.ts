@@ -163,7 +163,9 @@ const UNREAD_LINES_LINE = "# the lines below could not be read as front matter a
  * - no block at byte 0: a block with `path: Unsorted/<id>.md` opens the text;
  *   the body is not changed;
  * - a block that cannot be read: a new block with that path and the count,
- *   then the line above, then the unreadable block unchanged, then the body;
+ *   then the line above as the first body line, then the unreadable block
+ *   unchanged, then the body (section 8's order: the line stands between the
+ *   new block and the old one, so no rewrite of the front matter can drop it);
  * - a block with no end: the whole text is the body (section 4), so the new
  *   block and the line open the text the editor showed;
  * - a block that reads but holds no valid `path`: that path written in place
@@ -177,14 +179,14 @@ export function repairForFirstSave(text: string, id: string): string {
   const sorted = unsortedPath(id);
   const split = splitNoteText(text);
   if (split.problem === "fm-no-end") {
-    return `---\npath: ${sorted}\ndx-save-count: 1\n${UNREAD_LINES_LINE}\n---\n${text}`;
+    return `---\npath: ${sorted}\ndx-save-count: 1\n---\n${UNREAD_LINES_LINE}\n${text}`;
   }
   if (split.block === null) {
     return `---\npath: ${sorted}\ndx-save-count: 1\n---\n${text}`;
   }
   const read = readFrontMatter(split.block);
   if (!read.ok) {
-    return `---\npath: ${sorted}\ndx-save-count: 1\n${UNREAD_LINES_LINE}\n---\n---\n${split.block}\n---\n${split.body}`;
+    return `---\npath: ${sorted}\ndx-save-count: 1\n---\n${UNREAD_LINES_LINE}\n---\n${split.block}\n---\n${split.body}`;
   }
   const value = modelValue(read.model, "path");
   if (value !== undefined && value.kind === "string" && isValidPath(value.value).valid) return text;
