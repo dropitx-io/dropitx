@@ -26,7 +26,8 @@ export function OnceOnlyNotice() {
     <>
       <p className="font-medium">This content can be opened only once.</p>
       <p className="max-w-[34em]">
-        Once you reveal it, it is deleted and cannot be viewed again. Copy anything you need to keep.
+        Once you reveal it, the link stops working and it cannot be viewed again. Copy anything you
+        need to keep. Our daily backups can hold a copy for about 7 days.
       </p>
     </>
   );
