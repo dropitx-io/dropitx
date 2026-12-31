@@ -10,6 +10,7 @@ import { useVaultSync } from "@/components/vault/use-vault-sync";
 import { VaultClientGate, VaultFirstRun, VaultNotLoaded, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultColumns } from "@/components/vault/vault-columns";
 import { VaultDialogs } from "@/components/vault/vault-dialogs";
+import { NewNoteDialog } from "@/components/vault/vault-note-editor";
 import { VaultListView } from "@/components/vault/vault-list-view";
 
 /**
@@ -46,6 +47,7 @@ export function VaultReady({
   const [createOpen, setCreateOpen] = useState(false);
   const [renameVault, setRenameVault] = useState<VaultView | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
+  const [noteDialogOpen, setNoteDialogOpen] = useState(false);
   const title = variant === "list" ? "Vaults" : "Vault";
   const gate = vaultGate("ready", syncState, data.vaults === null ? null : data.vaults.length);
 
@@ -140,12 +142,25 @@ export function VaultReady({
         progress={data.progress}
         onRename={setRenameVault}
         onCreate={() => setCreateOpen(true)}
+        onCreateNote={() => setNoteDialogOpen(true)}
         onSelectVault={(id) => {
           onSelectVault(id);
           router.push(`/vault/${id}`);
         }}
+        client={client}
       />
       {dialogs}
+      <NewNoteDialog
+        client={client}
+        vaultId={vaultId as string}
+        open={noteDialogOpen}
+        onClose={() => setNoteDialogOpen(false)}
+        onCreated={(noteId) => {
+          setNoteDialogOpen(false);
+          reload();
+          router.push(`/vault/${vaultId}/${noteId}`);
+        }}
+      />
     </>
   );
 }
