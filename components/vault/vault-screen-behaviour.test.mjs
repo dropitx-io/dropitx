@@ -17,10 +17,11 @@ standIn("@/components/vault/vault-key-dialogs", { VaultKeyDialogs: part("VaultKe
 runHooksOf("components/vault/vault-screen.tsx");
 const { VaultScreen } = await import("./vault-screen.tsx");
 
-const show = (state) => {
+const open = (state) => {
   session = state;
-  return mount(() => VaultScreen({})).output;
+  return mount(() => VaultScreen({}));
 };
+const show = (state) => open(state).output;
 
 test("with no user in the browser the screen waits for the guard, it does not say the vault is broken", () => {
   const out = show({ state: "signed-out", uid: null, client: null });
@@ -35,10 +36,13 @@ test("the notes are mounted only in the ready state", () => {
   assert.equal(findAll(show({ state: "ready", uid: "uid-a", client: {} }), VaultReady).length, 1);
 });
 
-test("a retry from the ready screen opens the vault again", () => {
-  const [ready] = findAll(show({ state: "ready", uid: "uid-a", client: {} }), VaultReady);
+test("a retry from the ready screen opens the vault again and reads again", () => {
+  const screen = open({ state: "ready", uid: "uid-a", client: {} });
+  const [ready] = findAll(screen.output, VaultReady);
   ready.props.onRetry();
   assert.equal(retried, 1);
+  const [after] = findAll(screen.render(), VaultReady);
+  assert.equal(after.props.reloadKey, ready.props.reloadKey + 1);
 });
 
 test("a gate box is the only heading: the screen adds none of its own", () => {

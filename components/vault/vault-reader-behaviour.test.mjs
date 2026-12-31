@@ -40,3 +40,23 @@ test("a link opens only with http or https, and only after a confirm", () => {
   click("https://example.test/a");
   assert.deepEqual(opened, [["https://example.test/a", "_blank", "noopener,noreferrer"]]);
 });
+
+test("an ordinary technical note still renders: snake_case words, a long task list and a table", () => {
+  const words = Array.from({ length: 400 }, (_, i) => `user_account_${i}`).join(" ");
+  const tasks = Array.from({ length: 300 }, (_, i) => `- [${i % 2 ? "x" : " "}] task ${i}`).join("\n");
+  const rows = Array.from({ length: 100 }, (_, i) => `| row_${i} | ${i} |`).join("\n");
+  const out = html(view(`${words}\n\n${tasks}\n\n| name | value |\n| --- | --- |\n${rows}\n`));
+  assert.doesNotMatch(out, /shown as plain text/);
+  assert.match(out, /user_account_399/);
+  assert.equal(out.match(/type="checkbox"/g).length, 300);
+  assert.equal(out.match(/<tr>/g).length, 101);
+});
+
+test("a note past a limit is shown as plain text, never as an error", () => {
+  for (const body of ["a".repeat(65537), "]".repeat(65000), "1. ".repeat(20000), "_".repeat(6001), `${"- ".repeat(101)}a`]) {
+    const out = html(view(body));
+    assert.match(out, /shown as plain text/, body.slice(0, 8));
+    assert.match(out, /<pre /);
+    assert.doesNotMatch(out, /<article|<li>/);
+  }
+});

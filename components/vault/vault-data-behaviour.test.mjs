@@ -49,6 +49,18 @@ test("a read that answers locked keeps nothing", async () => {
   assert.deepEqual([data.vaults, data.notes, data.trashCount, data.note], [null, null, null, null]);
 });
 
+test("a note read that answers locked keeps nothing by itself", async () => {
+  const client = working();
+  const read = reading(client);
+  assert.equal((await read.data()).note.id, "a");
+  // The other reads do not answer, so only the note read can clear.
+  client.vaults = client.notes = client.trashCount = () => new Promise(() => {});
+  client.noteText = () => Promise.resolve({ ok: false, code: "locked" });
+  read.props.reloadKey = 1;
+  const data = await read.data();
+  assert.deepEqual([data.vaults, data.notes, data.trashCount, data.note], [null, null, null, null]);
+});
+
 for (const name of ["vaults", "notes", "trashCount", "noteText"]) {
   test(`a ${name} read that throws is reported, and a reload reads again`, async () => {
     const client = working();
