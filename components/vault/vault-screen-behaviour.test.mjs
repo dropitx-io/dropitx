@@ -40,3 +40,11 @@ test("a retry from the ready screen opens the vault again", () => {
   ready.props.onRetry();
   assert.equal(retried, 1);
 });
+
+test("a gate box is the only heading: the screen adds none of its own", () => {
+  for (const state of ["locked", "no-key", "error"]) {
+    const out = show({ state, uid: "uid-a", client: null });
+    assert.equal(findAll(out, VaultClientGate).length, 1, state);
+    assert.equal(findAll(out, "h1").length, 0, state);
+  }
+});
