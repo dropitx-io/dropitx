@@ -4,7 +4,10 @@ import { Library } from "lucide-react";
 import type { VaultView } from "@/lib/vault/read";
 import { VaultList } from "@/components/vault/vault-list";
 
-/** The vault list page: a normal padded page in the sheet. */
+/**
+ * The vault list. On `/vault/all` the sheet pads it; at an address of no vault it
+ * stands in the column sheet, which pads only what carries `data-vault-box`.
+ */
 export function VaultListView({
   vaults,
   onCreate,
@@ -15,7 +18,7 @@ export function VaultListView({
   onRename(vault: VaultView): void;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
+    <div data-vault-box className="min-h-0 flex-1 overflow-y-auto pb-5">
       <h1 className="text-2xl font-semibold tracking-[-0.01em] text-card-foreground max-sm:text-[22px]">Vaults</h1>
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
         <p className="text-sm text-muted-foreground">
