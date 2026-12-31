@@ -87,11 +87,18 @@ globalThis.window = {
   removeEventListener: (type, fn) => untrack(winListeners, type, fn),
   confirm: () => true,
 };
+// A bounded wait for async outcomes (CI is slower than a dev laptop).
+const until = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return fn();
+};
+
 const fireDoc = (type, event) => {
   for (const fn of docListeners.get(type) ?? []) fn(event);
-};
-const fireWin = (type, event) => {
-  for (const fn of winListeners.get(type) ?? []) fn(event);
 };
 
 runHooksOf(
@@ -115,8 +122,6 @@ runHooksOf(
 const { VaultNotePane } = await import("./vault-note-pane.tsx");
 const { VaultNoteEditor } = await import("./vault-note-editor.tsx");
 const { Button } = await import("@/components/ui/button");
-const { VaultReady } = await import("./vault-ready.tsx");
-const { NewNoteDialog } = await import("./vault-note-editor.tsx");
 const { useVaultData } = await import("./use-vault-data.ts");
 
 // --- small helpers ----------------------------------------------------------
@@ -300,8 +305,12 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   flow.press("Save"); // real engine: writtenOn is v1, the device holds v2 → conflict copy
   await flush();
   flow.render();
+  await until(async () => {
+    await flow.render(); // the move effect lands on a render
+    return router.replaces.some((one) => one.startsWith(`/vault/${vaultId}/`));
+  }, 4000);
   const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
-  assert.notEqual(moveUrl, undefined, "the editor moved to the copy");
+  assert.notEqual(moveUrl, undefined, `the editor moved to the copy (outcomes: ${JSON.stringify(outcomes)})`);
   const copyId = moveUrl.split("/").pop();
   assert.notEqual(copyId, id);
 
@@ -492,15 +501,6 @@ test("F7 (fix 6): the screen's select and New note hold on the gate; the gate de
   screen.render();
   await flush();
   screen.render();
-  const dump = (node, d) => {
-    if (d > 3) return "…";
-    if (Array.isArray(node)) return node.map((one) => dump(one, d + 1));
-    if (node && typeof node === "object" && node.props) {
-      const name = typeof node.type === "function" ? node.type.name ?? "fn" : String(node.type);
-      return { t: name, kids: dump(node.props.children, d + 1) };
-    }
-    return typeof node === "string" ? node : String(node);
-  };
   // The columns stand-in node is an unexpanded element: call it so it hands
   // its props (the guarded callbacks) to the capture.
   const columnsNode = findAll(screen.output, ColumnsStandIn)[0];

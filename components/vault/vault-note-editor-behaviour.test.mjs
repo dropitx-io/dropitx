@@ -75,6 +75,17 @@ globalThis.window = {
 const fireDoc = (type, event) => {
   for (const fn of docListeners.get(type) ?? []) fn(event);
 };
+// A bounded wait for async outcomes (CI is slower than a dev laptop): the
+// test fails with the last state instead of racing a fixed flush.
+const until = async (fn, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return fn();
+};
+
 const fireWin = (type, event) => {
   for (const fn of winListeners.get(type) ?? []) fn(event);
 };
@@ -282,19 +293,10 @@ test("E2 (NEX-68 line 2): a real aborted IndexedDB commit leaves the editor dirt
   const mid = await client.store.getItem(vaultId, id);
   assert.equal(mid.pending, null, "the aborted save wrote nothing");
   abortNext = false;
-  let seen = null;
-  const realSave2 = client.engine.saveNote.bind(client.engine);
-  client.engine.saveNote = (a, b, c, d) => {
-    const r = realSave2(a, b, c, d);
-    r.then((x) => {
-      seen = x;
-    });
-    return r;
-  };
-  editor.press("Save");
+  editor.press("Save"); // the same text, now on a working store: it goes through
   await flush();
+  assert.equal(await until(() => toasts.includes("Saved.")), true, "the retry saved");
   editor.screen.render();
-  assert.equal(toasts.includes("Saved."), true, "the retry saved");
   const record = await client.store.getItem(vaultId, id);
   assert.notEqual(record.pending, null);
   const opened = await crypto.open(record.pending.blob, record.pending.dekWrapped);
