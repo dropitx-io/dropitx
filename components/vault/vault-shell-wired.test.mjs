@@ -82,7 +82,9 @@ test("W6: the new files hold no console, storage, HTML or theme leaks", () => {
     /sessionStorage/,
     /document\.cookie/,
     /dangerouslySetInnerHTML/,
-    /rehype/,
+    // The reader hands the worker's finished tree to ReactMarkdown through
+    // rehypePlugins, so the ban names the raw-HTML mechanisms, not the word.
+    /rehype-raw|rehypeRaw|allowDangerousHtml/,
     /next-themes/,
     /dark:/,
     /prefers-color-scheme/,

@@ -1,11 +1,8 @@
 /**
- * The guard in front of the Markdown renderer. The parser is slow on some
- * shapes (tables of `|---|`, runs of `*`, `]`, `_` and `~`, `[[ ]]`, list
- * markers nested on one line, and `> ` quotes throw out of the parse at
- * 64 KiB), and the page cannot react, not even to a lock, while it parses.
- * So a body renders only while it is small, holds few of the trigger
- * characters and nests no line deeply. Past the guard the note is shown as
- * plain text in a wrapping `pre`.
+ * A cheap look at a note body before it is parsed. Bodies past these limits
+ * are known to be slow or to throw, so they are shown as plain text at once.
+ * This is not what keeps the page able to react: the parse runs in a worker
+ * with a time limit and a size limit (note-tree.ts, note-prepare.ts).
  */
 
 export const MARKDOWN_MAX_BYTES = 65536;

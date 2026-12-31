@@ -2,7 +2,6 @@
 
 import { useMemo } from "react";
 import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
 import { cn } from "@/lib/utils";
 import { splitNoteText } from "@/lib/vault/text";
@@ -10,7 +9,8 @@ import { canRenderMarkdown } from "@/lib/vault/markdown-guard";
 import type { MarkInput } from "@/lib/vault/ui-marks";
 import type { NoteTextView } from "@/lib/vault/read";
 import { MarkBanner } from "@/components/vault/note-marks";
-import { NoteErrorBoundary } from "@/components/vault/note-error-boundary";
+import { NoteErrorBoundary, PlainNote } from "@/components/vault/note-error-boundary";
+import { useNoteTree } from "@/components/vault/use-note-tree";
 import "@/app/markdown-viewer.css";
 
 /**
@@ -75,27 +75,34 @@ export function NoteReader({ view }: { view: NoteTextView }) {
     neverPush: view.neverPush,
   };
   const body = splitNoteText(view.text).body;
-  const renders = !view.unreadable && canRenderMarkdown(body);
-  // The rendered article is computed once per note text (round 1, F6): the
-  // element keeps its identity across the shell's re-renders, so React
-  // skips the Markdown parse until the note or the guard decision changes.
+  // The parse runs in a worker: the page stays able to lock and to switch
+  // away whatever the note holds. The guard only saves a parse of a body that
+  // is plainly too much.
+  const parses = !view.unreadable && canRenderMarkdown(body);
+  const tree = useNoteTree(parses ? body : null);
+  const preparing = parses && tree === undefined;
+  const renders = parses && tree !== null;
+  // The rendered article is computed once per tree (round 1, F6): the element
+  // keeps its identity across the shell's re-renders.
   const rendered = useMemo(
     () =>
-      renders ? (
+      view.unreadable ? null : preparing ? (
+        <p role="status" className="pt-4 text-[13px] text-muted-foreground">
+          Preparing this note…
+        </p>
+      ) : parses && tree ? (
         <NoteErrorBoundary key={view.id} body={body}>
           <article className="markdown-body w-full max-w-[65ch] pt-4">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-              {body}
+            {/* The worker's tree takes the place of the parse of the empty text, so the page never parses the note. */}
+            <ReactMarkdown rehypePlugins={[() => () => tree]} components={components}>
+              {""}
             </ReactMarkdown>
           </article>
         </NoteErrorBoundary>
-      ) : view.unreadable ? null : (
-        <div className="w-full max-w-[65ch] pt-4">
-          <p className="mb-3 text-[13px] text-muted-foreground">This note is shown as plain text because it is large.</p>
-          <pre className="whitespace-pre-wrap break-words text-[15px] text-foreground">{body}</pre>
-        </div>
+      ) : (
+        <PlainNote body={body} />
       ),
-    [renders, body, view.id, view.unreadable],
+    [parses, preparing, tree, body, view.id, view.unreadable],
   );
 
   return (

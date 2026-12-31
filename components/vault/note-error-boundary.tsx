@@ -3,6 +3,16 @@
 import { Component } from "react";
 import type { ReactNode } from "react";
 
+/** The body as it is written, with the one notice that is true whatever stopped the formatted view. */
+export function PlainNote({ body }: { body: string }) {
+  return (
+    <div className="w-full max-w-[65ch] pt-4">
+      <p className="mb-3 text-[13px] text-muted-foreground">This note is shown as plain text because it could not be formatted here.</p>
+      <pre className="whitespace-pre-wrap break-words text-[15px] text-foreground">{body}</pre>
+    </div>
+  );
+}
+
 interface NoteErrorBoundaryProps {
   /** The body shown as plain text when the Markdown render throws. */
   body: string;
@@ -15,8 +25,7 @@ interface NoteErrorBoundaryState {
 
 /**
  * The small boundary around the Markdown render only. When the render
- * throws (the quote shape throws a RangeError out of the parser), the body
- * is shown as plain text. There is deliberately no componentDidCatch: an
+ * throws, the body is shown as plain text. There is deliberately no componentDidCatch: an
  * error that carries note text must never reach a log (contract rules 16
  * and 18).
  */
@@ -29,7 +38,7 @@ export class NoteErrorBoundary extends Component<NoteErrorBoundaryProps, NoteErr
 
   override render() {
     if (this.state.failed) {
-      return <pre className="whitespace-pre-wrap break-words text-[15px] text-foreground">{this.props.body}</pre>;
+      return <PlainNote body={this.props.body} />;
     }
     return this.props.children;
   }

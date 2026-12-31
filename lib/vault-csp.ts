@@ -37,6 +37,8 @@ export function vaultCsp({ nonce, apiUrl, authDomain, development }: VaultCspOpt
   const directives: Record<string, (string | null)[]> = {
     "default-src": ["'self'"],
     "script-src": ["'self'", `'nonce-${nonce}'`, "'strict-dynamic'", development ? "'unsafe-eval'" : null],
+    // The note parser runs in a worker of the app's own origin.
+    "worker-src": ["'self'"],
     // Inline style attributes and the toasts' style tag.
     "style-src": ["'self'", "'unsafe-inline'"],
     "img-src": ["'self'", "data:"],
