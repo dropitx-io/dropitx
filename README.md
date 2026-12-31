@@ -11,7 +11,7 @@ Drop HTML and Markdown files, write in the built-in editor, and get short sharea
 - **Private shares**: `is_private` flag hides shares from search and public listing
 - **Password Protection**: Passwords verified by the API; unlocked content renders in place
 - **End-to-End Encryption**: pages are sealed in the browser from the editor and opened by the key in their link or by the owner's account key
-- **Burn-After-Reading**: Share self-destructs on first view
+- **Burn-After-Reading**: The link opens only once
 - **Expiration**: Configurable share expiration (default 30 days)
 - **Multi-File**: View multi-file shares with tabs (creating them from the web upload box is not available)
 - **Comments**: Thread discussion on shared content
