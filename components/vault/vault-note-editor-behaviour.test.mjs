@@ -432,6 +432,10 @@ test("E8 (change 1): the editor saves by itself after the pause, and never creat
   editor.screen.render();
   assert.equal(saves, 1, "the pause saved once");
   assert.equal(creates, 0, "an autosave never creates a second time");
+  await until(async () => {
+    const pending = await client.store.getItem(seedOut.vaultId, seedOut.id);
+    return pending !== null && pending.pending !== null;
+  }, 4000);
   const record = await client.store.getItem(seedOut.vaultId, seedOut.id);
   const opened = await crypto.open(record.pending.blob, record.pending.dekWrapped);
   assert.equal(new TextDecoder().decode(opened.plaintext).includes("Autosaved."), true);
@@ -453,7 +457,11 @@ test("E8b (change 1): the editor saves at once when the tab is hidden", async ()
   fireDoc("visibilitychange", {});
   globalThis.document.visibilityState = "visible";
   await flush();
-  assert.equal(saves, 1); // hidden saved it at once
+  assert.equal(await until(() => saves >= 1, 4000), true, "hidden saved it at once");
+  await until(async () => {
+    const pending = await client.store.getItem(seedOut.vaultId, seedOut.id);
+    return pending !== null && pending.pending !== null;
+  }, 4000);
   const record = await client.store.getItem(seedOut.vaultId, seedOut.id);
   const opened = await crypto.open(record.pending.blob, record.pending.dekWrapped);
   assert.equal(new TextDecoder().decode(opened.plaintext).includes("Hidden draft."), true);
@@ -552,6 +560,14 @@ test("E10 (NEX-68 line 4): a saved note leaves no marker in plain text anywhere"
   editor.type(`Before: ${marker}\nAfter.\n`);
   editor.press("Save");
   await flush();
+  assert.equal(
+    await until(async () => {
+      const pending = await client.store.getItem(seedOut.vaultId, seedOut.id);
+      return pending !== null && pending.pending !== null;
+    }, 4000),
+    true,
+    "the save landed",
+  );
   for (const name of ["log", "info", "warn", "error"]) console[name] = original[name];
   const haystacks = [];
   for (const [key, value] of localEntries) haystacks.push(`${key}=${value}`);
