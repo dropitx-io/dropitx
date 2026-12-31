@@ -1,0 +1,145 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import type { VaultView } from "@/lib/vault/read";
+import type { VaultClient } from "@/lib/vault/client";
+import { vaultGate } from "@/lib/vault/ui-marks";
+import { readLastVaultId, saveLastVaultId, useVaultData } from "@/components/vault/use-vault-data";
+import { useVaultSync } from "@/components/vault/use-vault-sync";
+import { VaultFirstRun, VaultNotLoaded, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
+import { VaultColumns } from "@/components/vault/vault-columns";
+import { VaultDialogs } from "@/components/vault/vault-dialogs";
+import { VaultListView } from "@/components/vault/vault-list-view";
+
+/**
+ * The signed-in vault screen once its client is ready: the gate of the sync
+ * state and vault count, then the vault list or the three columns.
+ */
+export function VaultReady({
+  variant,
+  vaultId,
+  itemId,
+  uid,
+  client,
+  currentVaultId,
+  onSelectVault,
+  reload,
+  reloadKey,
+}: {
+  variant: "vault" | "list";
+  vaultId: string | undefined;
+  itemId: string | null;
+  uid: string;
+  client: VaultClient;
+  currentVaultId: string | null;
+  onSelectVault(id: string | null): void;
+  reload(): void;
+  reloadKey: number;
+}) {
+  const router = useRouter();
+  const data = useVaultData(client, uid, vaultId ?? null, itemId, reloadKey);
+  const { state: syncState, syncNow, requestAll } = useVaultSync();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [renameVault, setRenameVault] = useState<VaultView | null>(null);
+  const [limitOpen, setLimitOpen] = useState(false);
+  const title = variant === "list" ? "Vaults" : "Vault";
+  const gate = vaultGate("ready", syncState, data.vaults === null ? null : data.vaults.length);
+
+  // `/vault` with no vault of its own in the URL: the last vault, else the first. The URL then names the vault.
+  useEffect(() => {
+    if (variant !== "vault" || vaultId !== undefined || data.vaults === null) return;
+    const last = readLastVaultId(uid);
+    const pick = (last !== null && data.vaults.some((vault) => vault.id === last) ? last : (data.vaults[0]?.id ?? null)) ?? null;
+    if (pick === null) return;
+    onSelectVault(pick);
+    router.replace(`/vault/${pick}`);
+  }, [variant, vaultId, data.vaults, uid, router, onSelectVault]);
+
+  // The last vault id is kept on the device: a vault id, nothing else (rule 16).
+  useEffect(() => {
+    if (variant === "vault" && currentVaultId !== null) saveLastVaultId(uid, currentVaultId);
+  }, [variant, currentVaultId, uid]);
+
+  const done = useCallback(
+    (createdVaultId: string | null) => {
+      setCreateOpen(false);
+      setRenameVault(null);
+      reload();
+      requestAll();
+      if (createdVaultId !== null) {
+        onSelectVault(createdVaultId);
+        router.push(`/vault/${createdVaultId}`);
+      }
+    },
+    [reload, requestAll, router, onSelectVault],
+  );
+
+  const unknownId = vaultId !== undefined && data.vaults !== null && !data.vaults.some((vault) => vault.id === vaultId);
+  const dialogs = (
+    <VaultDialogs
+      client={client}
+      createOpen={createOpen}
+      onCloseCreate={() => setCreateOpen(false)}
+      renameVault={renameVault}
+      onCloseRename={() => setRenameVault(null)}
+      limitOpen={limitOpen}
+      onCloseLimit={() => setLimitOpen(false)}
+      vaultCount={data.vaults?.length ?? 0}
+      onDone={done}
+      onLimitReached={() => {
+        setCreateOpen(false);
+        setLimitOpen(true);
+      }}
+    />
+  );
+
+  if (gate.state === "loading") {
+    return <VaultSkeleton label="Opening your vault…" />;
+  }
+  if (gate.state === "first-run") {
+    return (
+      <>
+        <VaultFirstRun title={title} onCreate={() => setCreateOpen(true)} />
+        {dialogs}
+      </>
+    );
+  }
+  if (gate.state === "offline-empty" || gate.state === "not-loaded") {
+    return (
+      <>
+        <VaultNotLoaded gate={gate.state} title={title} onTryAgain={() => { reload(); syncNow(); }} />
+        {dialogs}
+      </>
+    );
+  }
+  if (variant === "list" || unknownId) {
+    return (
+      <>
+        <VaultListView vaults={data.vaults ?? []} onCreate={() => setCreateOpen(true)} onRename={setRenameVault} />
+        {dialogs}
+      </>
+    );
+  }
+  return (
+    <>
+      <VaultColumns
+        vaultId={vaultId as string}
+        itemId={itemId}
+        vaults={data.vaults ?? []}
+        notes={data.notes}
+        trashCount={data.trashCount}
+        note={data.note}
+        noteMissing={data.noteMissing}
+        progress={data.progress}
+        onRename={setRenameVault}
+        onCreate={() => setCreateOpen(true)}
+        onSelectVault={(id) => {
+          onSelectVault(id);
+          router.push(`/vault/${id}`);
+        }}
+      />
+      {dialogs}
+    </>
+  );
+}

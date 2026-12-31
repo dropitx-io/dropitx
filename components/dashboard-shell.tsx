@@ -12,6 +12,8 @@ interface DashboardShellProps {
   storageUsedBytes: number | null;
   /** Classes for the sheet, e.g. the editor's fixed-height column. */
   sheetClassName?: string;
+  /** The account is on the vault switch's list. */
+  vaultEnabled?: boolean;
   children: React.ReactNode;
 }
 
@@ -20,14 +22,14 @@ interface DashboardShellProps {
  * between them; the page is a sheet inset 8px from the right and bottom edges, 1px edge, no shadow.
  * Each page renders its own h1 inside the sheet.
  */
-export function DashboardShell({ user, teams, storageUsedBytes, sheetClassName, children }: DashboardShellProps) {
+export function DashboardShell({ user, teams, storageUsedBytes, sheetClassName, vaultEnabled, children }: DashboardShellProps) {
   return (
     <div className="min-h-svh bg-frame font-sans text-foreground md:grid md:grid-cols-[228px_minmax(0,1fr)] md:grid-rows-[48px_minmax(0,1fr)]">
       <aside
         aria-label="Main navigation"
         className="sticky top-0 hidden h-svh flex-col overflow-y-auto px-3 pb-3 md:row-span-2 md:flex"
       >
-        <SidebarContent user={user} teams={teams} storageUsedBytes={storageUsedBytes} />
+        <SidebarContent user={user} teams={teams} storageUsedBytes={storageUsedBytes} vaultEnabled={vaultEnabled} />
       </aside>
 
       <header className="hidden grid-cols-[1fr_minmax(0,548px)_1fr] items-center gap-4 pr-6 md:grid">
@@ -39,7 +41,7 @@ export function DashboardShell({ user, teams, storageUsedBytes, sheetClassName, 
         </div>
       </header>
 
-      <DashboardMobileNav user={user} teams={teams} storageUsedBytes={storageUsedBytes} />
+      <DashboardMobileNav user={user} teams={teams} storageUsedBytes={storageUsedBytes} vaultEnabled={vaultEnabled} />
 
       <main
         className={cn(
