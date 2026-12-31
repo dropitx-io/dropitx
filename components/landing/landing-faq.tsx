@@ -5,7 +5,7 @@ import { CLI_INSTALL_COMMAND } from "@/lib/cli-install";
 const QUESTIONS: Array<{ q: string; a: React.ReactNode[] }> = [
   { q: "Which files can I share?", a: ["Markdown (.md) and HTML files become rendered pages. Plain text, PDFs, Office documents, images, audio, video and archives can be shared too, as files to open or download."] },
   { q: "How big can a file be?", a: ["Up to 50 MB per file. Free accounts hold 1 GB in total, Pro 5 GB."] },
-  { q: "How does burn after reading work?", a: ["The first time someone opens the link, the page is shown and the share is marked as burned. Anyone who opens it after that is told it is gone. Our daily backups can hold a copy for about 7 days."] },
+  { q: "How does burn after reading work?", a: ["The first time someone opens the link, the page is shown and the share is marked as burned. Anyone who opens it after that is told it is gone. Our daily backups can hold a copy, usually for about 7 days."] },
   {
     q: "What does encryption protect?",
     a: [
@@ -19,7 +19,7 @@ const QUESTIONS: Array<{ q: string; a: React.ReactNode[] }> = [
   },
   {
     q: "Can I delete a link before it expires?",
-    a: [<>Yes. Open it in your dashboard and choose Delete, or call <code>DELETE /api/v1/documents/&lt;id&gt;</code> with your API key. The link stops working at once. Our daily backups can hold a copy for about 7 days, also after a link expires.</>],
+    a: [<>Yes. Open it in your dashboard and choose Delete, or call <code>DELETE /api/v1/documents/&lt;id&gt;</code> with your API key. The link stops working at once. Our daily backups can hold a copy, usually for about 7 days, also after a link expires.</>],
   },
 ];
 

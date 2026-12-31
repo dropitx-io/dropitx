@@ -681,7 +681,7 @@ export function EditorPublishBar({
           </DialogTitle>
           <DialogDescription className="text-sm text-muted-foreground">
             {encryptConfirm === "on"
-              ? "Earlier versions and previews stored on the server are deleted when you next update. The current link then stops working: readers need the new link, which carries its key."
+              ? "When you next update, earlier versions and previews on the server are deleted, and the current link stops working: readers need the new link, which carries its key. Our daily backups can hold an unencrypted copy, usually for about 7 days."
               : "From now on the server stores this page as plain text. Earlier encrypted versions stay encrypted."}
           </DialogDescription>
           <div className="flex items-center justify-end gap-2">
