@@ -129,7 +129,6 @@ const { useVaultData } = await import("./use-vault-data.ts");
 const flush = async () => {
   for (let round = 0; round < 14; round += 1) await settle();
 };
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function makeCrypto() {
   return {
@@ -250,6 +249,8 @@ async function paneDriver(client, { vaultId, itemId }) {
     return bringEditor(paneTree);
   });
   await flush();
+  screen.render();
+  await flush(); // the note read can need one more tick on a loaded runner
   screen.render();
   const render = () => {
     screen.render();
@@ -395,8 +396,10 @@ test("F3 (fix 4): a save asked for while the tab hides runs after the one in fli
   await flush();
   assert.equal(saves.length, 1, "still one save while the first runs");
   hold.resolve({ ok: true, value: { kind: "saved", count: 2 } });
+  // The queued save fires on a setTimeout(0): a macrotask, which flush's
+  // microtask loops never run. until's real sleeps let it land.
+  assert.equal(await until(() => saves.length >= 2, 4000), true, "the hidden save ran after the first ended (fix 4)");
   await flush();
-  assert.equal(saves.length, 2, "the hidden save ran after the first ended (fix 4)");
   assert.equal(
     await until(async () => {
       const pending = await client.store.getItem(vaultId, id);
