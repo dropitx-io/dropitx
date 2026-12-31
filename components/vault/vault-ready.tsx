@@ -98,12 +98,7 @@ export function VaultReady({
   );
 
   if (data.failed) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col">
-        <h1>{title}</h1>
-        <VaultClientGate kind="error" onRetry={onRetry} onSetUp={() => {}} onUnlock={() => {}} />
-      </div>
-    );
+    return <VaultClientGate kind="error" onRetry={onRetry} onSetUp={() => {}} onUnlock={() => {}} />;
   }
   if (gate.state === "loading") {
     return <VaultSkeleton label="Opening your vault…" />;
