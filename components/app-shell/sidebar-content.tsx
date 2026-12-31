@@ -15,10 +15,11 @@ interface SidebarContentProps {
   /** Rendered above the nav: the phone sheet puts its search here. */
   top?: React.ReactNode;
   onNavigate?: () => void;
+  vaultEnabled?: boolean;
 }
 
 /** The sidebar's body, shared by the desktop L-frame and the phone menu sheet. */
-export function SidebarContent({ user, teams, storageUsedBytes, brandAction, top, onNavigate }: SidebarContentProps) {
+export function SidebarContent({ user, teams, storageUsedBytes, brandAction, top, onNavigate, vaultEnabled }: SidebarContentProps) {
   return (
     <>
       <div className="flex h-12 shrink-0 items-center justify-between px-2">
@@ -27,7 +28,7 @@ export function SidebarContent({ user, teams, storageUsedBytes, brandAction, top
       </div>
       {top}
       <div className="mt-1">
-        <DashboardSidebarNav teams={teams} onNavigate={onNavigate} />
+        <DashboardSidebarNav teams={teams} onNavigate={onNavigate} vaultEnabled={vaultEnabled} />
       </div>
       <div className="mt-auto grid gap-2 pt-3">
         {storageUsedBytes !== null && (

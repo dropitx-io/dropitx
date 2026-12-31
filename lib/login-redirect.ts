@@ -12,8 +12,8 @@ export const DEFAULT_NEXT = "/dashboard";
 export const REQUEST_PATH_HEADER = "x-request-path";
 
 /**
- * Same-origin paths sign-in may return to: a share, an invite, the editor, or
- * a dashboard page. (The list that lived on the sign-in page.)
+ * Same-origin paths sign-in may return to: a share, an invite, the editor, the
+ * vault, or a dashboard page. (The list that lived on the sign-in page.)
  */
 export function isValidRedirect(path: string | null | undefined): boolean {
   if (!path) return false;
@@ -22,6 +22,8 @@ export function isValidRedirect(path: string | null | undefined): boolean {
     path.startsWith("/invite/") ||
     path === "/editor" ||
     path.startsWith("/editor?") ||
+    path === "/vault" ||
+    path.startsWith("/vault/") ||
     path === "/dashboard" ||
     path.startsWith("/dashboard/") ||
     path.startsWith("/dashboard?");

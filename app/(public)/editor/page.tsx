@@ -33,6 +33,7 @@ export default async function EditorPage() {
         teams={shell.teams}
         storageUsedBytes={shell.storageUsedBytes}
         sheetClassName={EDITOR_SHEET}
+        vaultEnabled={shell.vaultEnabled}
       >
         <AccountKeyProvider>
           <EditorShell />

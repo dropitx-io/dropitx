@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChartLine, Link2, SquarePen, Star, Users, type LucideIcon } from "lucide-react";
+import { ChartLine, Library, Link2, SquarePen, Star, Users, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface NavEntry {
@@ -16,6 +16,7 @@ const NAV: NavEntry[] = [
   { href: "/dashboard", label: "Links", icon: Link2, active: (p) => p === "/dashboard" },
   { href: "/dashboard/analytics", label: "Analytics", icon: ChartLine, active: (p) => p.startsWith("/dashboard/analytics") },
   { href: "/editor", label: "Editor", icon: SquarePen, active: (p) => p.startsWith("/editor") },
+  { href: "/vault", label: "Vault", icon: Library, active: (p) => p.startsWith("/vault") },
   { href: "/dashboard/favorites", label: "Favorites", icon: Star, active: (p) => p.startsWith("/dashboard/favorites") },
   {
     href: "/dashboard/teams",
@@ -35,16 +36,18 @@ interface DashboardSidebarNavProps {
   teams: { slug: string; name: string }[];
   /** Called after a link is followed, so the phone menu sheet can close. */
   onNavigate?: () => void;
+  /** Without it the Vault entry is left out. */
+  vaultEnabled?: boolean;
 }
 
 /** The screens list plus one entry per team, with the current route as a neutral pill. */
-export function DashboardSidebarNav({ teams, onNavigate }: DashboardSidebarNavProps) {
+export function DashboardSidebarNav({ teams, onNavigate, vaultEnabled }: DashboardSidebarNavProps) {
   const pathname = usePathname();
 
   return (
     <>
       <nav className="grid gap-0.5" aria-label="Screens">
-        {NAV.map(({ href, label, icon: Icon, active }) => {
+        {NAV.filter((entry) => vaultEnabled || entry.href !== "/vault").map(({ href, label, icon: Icon, active }) => {
           const current = active(pathname);
           return (
             <Link
