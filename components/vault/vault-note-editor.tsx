@@ -28,6 +28,26 @@ const DOOMED_CODES: Partial<Record<SyncCode, true>> = {
 };
 const MAX_BACKOFF_MS = 60_000;
 
+/**
+ * The dirty draft, handed outside React's life: browser Back runs Next.js's
+ * own popstate handler, which unmounts this component mid-dispatch (Back
+ * leaves the item route segment), and React's cleanup removes a listener
+ * registered in an effect before the dispatch reaches it. A listener at
+ * module level is never removed on unmount, so it still fires and the save
+ * runs through the engine alone — the text survives on disk (fix 14).
+ */
+let backSave: (() => void) | null = null;
+let backListenerInstalled = false;
+function installBackSave(): void {
+  if (backListenerInstalled || typeof window === "undefined") return;
+  backListenerInstalled = true;
+  window.addEventListener("popstate", () => {
+    const run = backSave;
+    backSave = null;
+    run?.();
+  });
+}
+
 const CODE_TEXT: Partial<Record<SyncCode, string>> = {
   "invalid-text": "This note's front matter cannot be saved as it is.",
   "path-taken": "Another note already uses this path.",
@@ -253,6 +273,10 @@ export function VaultNoteEditor({
         ? Math.min(autosavePauseMs * 2 ** Math.min(lastFail.attempts, 5), MAX_BACKOFF_MS)
         : autosavePauseMs;
     const timer = setTimeout(() => void saveRef.current(false), delay);
+    // Node's Timeout, untyped here: a test process would otherwise wait the
+    // pause out; browsers return a number and ignore this.
+    const cancellable = timer as unknown as { unref?: () => void };
+    cancellable.unref?.();
     return () => clearTimeout(timer);
   }, [draft, saving, dirty, move, session, lastFail, autosavePauseMs]);
 
@@ -280,9 +304,16 @@ export function VaultNoteEditor({
   }, [dirty, onRegisterLeaveGate]);
 
   // In-app links: hold the move, ask, then save or leave (fixes 5, 12).
-  // The browser's Back cannot be held, so it saves at once.
+  // Browser Back cannot be held: its save rides the module-level listener
+  // (fix 14), which Next's own handler cannot remove, so the unmounting
+  // editor still saves. Clean hands the registration back.
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty) {
+      backSave = null;
+      return;
+    }
+    installBackSave();
+    backSave = () => saveIfDirtyRef.current();
     const onClick = (event: MouseEvent): void => {
       const target = event.target as Element | null;
       const anchor = typeof target?.closest === "function" ? target.closest("a[href]") : null;
@@ -296,17 +327,14 @@ export function VaultNoteEditor({
         if (leave && href !== null) router.push(href);
       });
     };
-    const onPopstate = (): void => saveIfDirtyRef.current();
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
       event.preventDefault();
       event.returnValue = "";
     };
     document.addEventListener("click", onClick, true);
-    window.addEventListener("popstate", onPopstate);
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => {
       document.removeEventListener("click", onClick, true);
-      window.removeEventListener("popstate", onPopstate);
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
   }, [dirty]);

@@ -395,9 +395,16 @@ test("F3 (fix 4): a save asked for while the tab hides runs after the one in fli
   await flush();
   assert.equal(saves.length, 1, "still one save while the first runs");
   hold.resolve({ ok: true, value: { kind: "saved", count: 2 } });
-  await wait(10);
   await flush();
   assert.equal(saves.length, 2, "the hidden save ran after the first ended (fix 4)");
+  assert.equal(
+    await until(async () => {
+      const pending = await client.store.getItem(vaultId, id);
+      return pending !== null && pending.pending !== null;
+    }, 4000),
+    true,
+    "the queued save landed",
+  );
   const record = await client.store.getItem(vaultId, id);
   const opened = await world.crypto.open(record.pending.blob, record.pending.dekWrapped);
   assert.equal(new TextDecoder().decode(opened.plaintext).includes("Second."), true);
@@ -452,18 +459,23 @@ test("F4 (fix 5): leaving through the pane holds the move until the save is ok",
 test("F5 (fix 6): while dirty the editor registers its leave gate; when clean it unregisters", async () => {
   const world = await makeWorld("uid-f5");
   const { client, vaultId, id } = world;
-  const registered = [];
+  void vaultId;
+  void id;
   const flow = await paneDriver(client, { vaultId, itemId: id });
+  const registered = flow.spies.registered;
   flow.press("Edit");
   flow.type("Guarded.\n"); // dirty: the editor hands its gate up to the screen
   await flush();
   flow.render();
   assert.equal(flow.areas().length, 1, "the editor is open");
+  assert.equal(registered.length > 0, true, "the editor handed up a gate while dirty");
+  const gate = registered[registered.length - 1];
+  assert.equal(typeof gate, "function", "the handed-up gate is the ask runner");
   flow.type(SEED_BODY); // back to the saved body: clean
   await flush();
   flow.render();
   assert.equal(flow.areas()[0].props.value, SEED_BODY);
-  void registered;
+  assert.equal(registered[registered.length - 1], null, "the editor took its gate back when clean");
 });
 
 // F7 (fix 6): the ready screen's own navigations hold on the gate the editor

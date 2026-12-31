@@ -587,6 +587,45 @@ test("E10 (NEX-68 line 4): a saved note leaves no marker in plain text anywhere"
   assert.notEqual(record.pending, null); // the save really happened above
 });
 
+test("E14 (plan §7.5): the autosave never repeats a doomed save until the text changes", async () => {
+  const { client, saves } = fakeClient(() => ({ ok: false, code: "invalid-text" }));
+  const view = plainView("n-9", SEED_TEXT);
+  const editor = editorMount(client, view, { pause: 15 });
+  editor.type("Broken front matter.\n"); // the pause arms on the render inside type()
+  assert.equal(
+    await until(() => saves.length >= 1, 4000),
+    true,
+    "the autosave ran once and failed as doomed",
+  );
+  for (let round = 0; round < 4; round += 1) {
+    await wait(30); // eight pauses over the same text: renders let the autosave
+    editor.screen.render(); // effect re-arm, and the hold must keep it at one
+    await flush();
+  }
+  assert.equal(saves.length, 1, "the doomed save was not repeated (fix 10)");
+  editor.type("Broken front matter.\nNow different.\n"); // the text changed: the hold lifts
+  assert.equal(await until(() => saves.length >= 2, 4000), true, "a changed text saves again");
+  assert.equal(saves[1].id, "n-9");
+});
+
+test("E15 (plan §7.5): an autosave sends nothing to the server and starts no sync", async () => {
+  const { client, bodies } = await realClient("uid-e15");
+  const seedOut = await seed(client);
+  const requestsBefore = bodies.length;
+  const editor = editorMount(client, seedOut.view, { pause: 15, vaultId: seedOut.vaultId });
+  editor.type("Autosaved quietly.\n");
+  assert.equal(
+    await until(async () => {
+      const pending = await client.store.getItem(seedOut.vaultId, seedOut.id);
+      return pending !== null && pending.pending !== null;
+    }, 4000),
+    true,
+    "the autosave saved",
+  );
+  await wait(50); // a sync run started by the save would have called by now
+  assert.equal(bodies.length, requestsBefore, "no request left the device for the autosave");
+});
+
 test("E11 (change 2): the textarea and the dialog fields keep the browser from saving them", async () => {
   const { client } = fakeClient();
   const view = { id: "n-7", text: SEED_TEXT, unreadable: false, path: "plan.md", title: "Hello", tags: [], marks: [], pending: false, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
