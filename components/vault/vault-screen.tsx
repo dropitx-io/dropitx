@@ -37,12 +37,16 @@ export function VaultScreen({
   const ready = clientState === "ready" && client !== null && uid !== null;
   const title = variant === "list" ? "Vaults" : "Vault";
 
+  // No user in this browser is not a broken vault: the guard around the screen
+  // waits for a loading tab, then offers sign-in.
   const gate =
-    clientState === "loading" ? null : (
+    clientState === "loading" ? null : clientState === "signed-out" ? (
+      <VaultSkeleton label="Opening your vault…" />
+    ) : (
       <div className="flex min-h-0 flex-1 flex-col">
         <h1 className={clientState === "error" ? undefined : "sr-only"}>{title}</h1>
         <VaultClientGate
-          kind={clientState === "signed-out" ? "error" : (clientState as "error" | "no-key" | "locked")}
+          kind={clientState as "error" | "no-key" | "locked"}
           onRetry={retry}
           onSetUp={() => setKeyDialog("setup")}
           onUnlock={() => setKeyDialog("unlock")}
@@ -65,6 +69,10 @@ export function VaultScreen({
             onSelectVault={setCurrentVaultId}
             reload={reload}
             reloadKey={reloadKey}
+            onRetry={() => {
+              retry();
+              reload();
+            }}
           />
         ) : (
           gate

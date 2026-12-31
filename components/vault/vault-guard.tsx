@@ -14,7 +14,7 @@ import { useAuth } from "@/components/auth-provider";
 import { auth } from "@/lib/firebase/client";
 import { notifyAccountKeyPageHidden } from "@/lib/account-key-session";
 import { accountLeft, type AccountLeft } from "@/lib/vault/account-left";
-import { watchAccount } from "@/lib/vault/account-watch";
+import { SETTLE_MS, watchAccount } from "@/lib/vault/account-watch";
 import { dropClient } from "@/lib/vault/client-cache";
 import { enteredByClientNavigation } from "@/lib/vault/document-guard";
 import { isVaultPath } from "@/lib/vault-access";
@@ -46,12 +46,20 @@ function VaultAccountGuard({ uid, children }: { uid: string; children: React.Rea
   const { user, loading } = useAuth();
   // Once the account has left, the screen stays closed until the page is loaded again.
   const [left, setLeft] = useState<AccountLeft>(null);
-  // Only another account is taken from the SDK here: its user is missing for a
-  // moment while another tab loads. A sign-out is decided from the stored user
-  // (below). The account key locks at once either way (AuthProvider).
+  // Another account closes the screen at once. A missing user does not: it is
+  // missing for a moment while another tab loads (see the two effects below).
+  // The account key locks at once either way (AuthProvider).
   const now = accountLeft(uid, loading, user?.uid ?? null);
   if (now === "other-account" && now !== left) setLeft(now);
   const changed = left !== null;
+
+  // Still no user after that moment, also one this browser never had (a session
+  // cookie that outlived it): ask for a sign-in.
+  useEffect(() => {
+    if (now !== "signed-out") return;
+    const timer = setTimeout(() => setLeft("signed-out"), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [now]);
 
   // The stored user as well: the SDK can miss another tab's sign-out or switch.
   useEffect(() => {

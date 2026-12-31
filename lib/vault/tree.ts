@@ -60,3 +60,8 @@ export function countNotes(node: FolderNode): number {
   for (const folder of node.folders) total += countNotes(folder);
   return total;
 }
+
+/** Those notes themselves: the folder's own first, then each folder inside it. */
+export function notesIn(node: FolderNode): NoteView[] {
+  return [...node.notes, ...node.folders.flatMap(notesIn)];
+}

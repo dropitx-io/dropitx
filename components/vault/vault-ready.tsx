@@ -7,7 +7,7 @@ import type { VaultClient } from "@/lib/vault/client";
 import { vaultGate } from "@/lib/vault/ui-marks";
 import { readLastVaultId, saveLastVaultId, useVaultData } from "@/components/vault/use-vault-data";
 import { useVaultSync } from "@/components/vault/use-vault-sync";
-import { VaultFirstRun, VaultNotLoaded, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
+import { VaultClientGate, VaultFirstRun, VaultNotLoaded, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultColumns } from "@/components/vault/vault-columns";
 import { VaultDialogs } from "@/components/vault/vault-dialogs";
 import { VaultListView } from "@/components/vault/vault-list-view";
@@ -26,6 +26,7 @@ export function VaultReady({
   onSelectVault,
   reload,
   reloadKey,
+  onRetry,
 }: {
   variant: "vault" | "list";
   vaultId: string | undefined;
@@ -36,6 +37,8 @@ export function VaultReady({
   onSelectVault(id: string | null): void;
   reload(): void;
   reloadKey: number;
+  /** After a read that threw: opens the vault again. */
+  onRetry(): void;
 }) {
   const router = useRouter();
   const data = useVaultData(client, uid, vaultId ?? null, itemId, reloadKey);
@@ -94,6 +97,14 @@ export function VaultReady({
     />
   );
 
+  if (data.failed) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <h1>{title}</h1>
+        <VaultClientGate kind="error" onRetry={onRetry} onSetUp={() => {}} onUnlock={() => {}} />
+      </div>
+    );
+  }
   if (gate.state === "loading") {
     return <VaultSkeleton label="Opening your vault…" />;
   }

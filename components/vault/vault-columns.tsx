@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { FolderOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { buildFolderTree } from "@/lib/vault/tree";
+import { buildFolderTree, notesIn } from "@/lib/vault/tree";
 import type { FolderNode } from "@/lib/vault/tree";
 import type { NoteTextView, NoteView, VaultView } from "@/lib/vault/read";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -66,10 +66,12 @@ export function VaultColumns({
   }
 
   const tree = useMemo(() => buildFolderTree(notes ?? []), [notes]);
-  const rows = useMemo(
-    () => (folder === null ? (notes ?? []) : (folderAt(tree, folder)?.notes ?? [])),
-    [tree, folder, notes],
-  );
+  // A folder lists what its count in the tree counts: its subfolders' notes too.
+  const rows = useMemo(() => {
+    if (folder === null) return notes ?? [];
+    const node = folderAt(tree, folder);
+    return node === null ? [] : notesIn(node);
+  }, [tree, folder, notes]);
   const folderName = folder === null ? "All notes" : (folder.split("/").pop() ?? folder);
   const waiting = (notes ?? []).filter((view) => view.pending || view.pendingDelete).length;
   const switcher = (
@@ -138,7 +140,7 @@ export function VaultColumns({
               <div className="p-4 text-sm text-muted-foreground">
                 <p className="font-medium text-foreground">No notes yet</p>
                 <p className="mt-1">
-                  This vault has no notes. You cannot write notes on the web yet.
+                  {folder === null ? "This vault has no notes. You cannot write notes on the web yet." : "This folder has no notes."}
                 </p>
               </div>
             ) : (

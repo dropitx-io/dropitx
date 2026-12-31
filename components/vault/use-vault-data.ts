@@ -63,6 +63,8 @@ export interface VaultDataState {
   /** The open note's id answered `not-found`. */
   noteMissing: boolean;
   progress: NoteProgress | null;
+  /** A read threw (the local database refused it): nothing more will arrive. */
+  failed: boolean;
 }
 
 export function useVaultData(
@@ -78,6 +80,8 @@ export function useVaultData(
   const [noteFor, setNoteFor] = useState<NoteFor | null>(null);
   const [progress, setProgress] = useState<NoteProgress | null>(null);
   const runs = useRef({ vaults: 0, notes: 0, note: 0 });
+  // What the read that threw was made for: a reload or a new client clears it.
+  const [thrown, setThrown] = useState<{ client: VaultClient; reloadKey: number } | null>(null);
 
   useEffect(() => {
     if (client === null || uid === null) return;
@@ -95,6 +99,8 @@ export function useVaultData(
         return;
       }
       setVaults(result.value);
+    }, () => {
+      if (live) setThrown({ client, reloadKey });
     });
     return () => {
       live = false;
@@ -124,6 +130,8 @@ export function useVaultData(
         return;
       }
       setNotesFor({ vaultId, views: result.value });
+    }, () => {
+      if (live) setThrown({ client, reloadKey });
     });
     void client.trashCount(vaultId).then((result) => {
       if (!live || myRun !== runs.current.notes) return;
@@ -135,6 +143,8 @@ export function useVaultData(
         return;
       }
       setTrashFor({ vaultId, count: result.value });
+    }, () => {
+      if (live) setThrown({ client, reloadKey });
     });
     return () => {
       live = false;
@@ -160,6 +170,8 @@ export function useVaultData(
         return;
       }
       setNoteFor({ vaultId, itemId, view: result.value });
+    }, () => {
+      if (live) setThrown({ client, reloadKey });
     });
     return () => {
       live = false;
@@ -172,5 +184,6 @@ export function useVaultData(
   const note = noteFor !== null && noteFor.vaultId === vaultId && noteFor.itemId === itemId && itemId !== null ? noteFor.view : null;
   const noteMissing = noteFor !== null && noteFor.vaultId === vaultId && noteFor.itemId === itemId && itemId !== null && noteFor.view === null;
 
-  return { vaults, notes, trashCount, note, noteMissing, progress: vaultId !== null ? progress : null };
+  const failed = thrown !== null && thrown.client === client && thrown.reloadKey === reloadKey;
+  return { vaults, notes, trashCount, note, noteMissing, progress: vaultId !== null ? progress : null, failed };
 }
