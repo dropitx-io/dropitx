@@ -74,13 +74,16 @@ function VaultAccountGuard({ uid, children }: { uid: string; children: React.Rea
       subtitle=""
       message={signedOut ? "You are signed out. Your notes were closed." : "The account changed in another tab. Your notes were closed."}
       action={
-        <button
-          type="button"
-          onClick={() => (signedOut ? window.location.assign(loginRedirectHref("/vault")) : window.location.reload())}
-          className={blockedButton}
-        >
-          {signedOut ? "Sign in" : "Reload"}
-        </button>
+        signedOut ? (
+          // A plain link: the sign-in page is loaded as a new document.
+          <a href={loginRedirectHref("/vault")} className={blockedButton}>
+            Sign in
+          </a>
+        ) : (
+          <button type="button" onClick={() => window.location.reload()} className={blockedButton}>
+            Reload
+          </button>
+        )
       }
     />
   );
