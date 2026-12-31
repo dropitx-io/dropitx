@@ -122,3 +122,20 @@ test("W10: the note head's file name can truncate, and no span in the head is sh
   assert.match(text, /className="min-w-0 truncate text-foreground"/, "the file span can truncate");
   assert.doesNotMatch(text, /span className="[^"]*shrink-0/, "no span in the pane's head is shrink-0");
 });
+
+test("W11: a long path in the note list cannot widen its column, so it ends in an ellipsis", () => {
+  const list = read("vault-note-list.tsx");
+  // A grid track sized `auto` grows with a one-line path; grid-cols-1 is minmax(0, 1fr).
+  assert.match(list, /className="grid grid-cols-1 gap-1 p-2"/);
+  assert.match(list, /block truncate font-mono/);
+});
+
+test("W12: the gate boxes and the skeleton keep off the edge of the unpadded sheet", () => {
+  const boxes = read("vault-gate-boxes.tsx");
+  assert.equal(boxes.match(/data-vault-box/g)?.length, 2, "the skeleton and the blocked box");
+  const frame = readFileSync(path.join(appVaultDir, "_ui/vault-frame.tsx"), "utf8");
+  const sheet = frame.match(/VAULT_SHEET =\s*"([^"]+)"/)?.[1] ?? "";
+  assert.ok(sheet.includes("**:data-vault-box:px-4"), "phone side padding");
+  assert.ok(sheet.includes("**:data-vault-box:pt-5"), "phone top padding");
+  assert.ok(sheet.includes("md:**:data-vault-box:p-6"), "wider padding, as the sheet itself has");
+});

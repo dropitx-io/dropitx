@@ -1,16 +1,20 @@
 /**
  * Notices that another tab signed this browser out, or into another account.
- * The Firebase web SDK keeps the signed-in user in localStorage under
- * `firebase:authUser:<apiKey>:[DEFAULT]`; another tab's write raises a
- * `storage` event here. A tab that loads removes that key and writes it again,
- * so a missing user counts only when it is still missing a moment later.
+ * The app moves the Firebase user to localStorage after start-up
+ * (lib/firebase/auth.ts), under `firebase:authUser:<apiKey>:[DEFAULT]`, and
+ * another tab's write raises a `storage` event here. The SDK's own listener
+ * stays on the store it started with, so it can miss that change.
+ *
+ * A tab that loads removes the key and writes it again only after the SDK has
+ * checked the user with the server, so a missing user counts only when it is
+ * still missing after SETTLE_MS.
  *
  * Nothing is written, and only the uid is read. Runs in node: the window, the
  * storage and the timer come in as options.
  */
 
 /** How long a missing user may be a tab that is loading. */
-export const SETTLE_MS = 1000;
+export const SETTLE_MS = 3000;
 
 export function storedAccountKey(apiKey: string): string {
   return `firebase:authUser:${apiKey}:[DEFAULT]`;
@@ -39,8 +43,8 @@ export interface AccountWatchOptions {
   storage?: { getItem(key: string): string | null };
   /** Raises `storage`, `focus` and `pageshow`: the window. */
   target: Listened;
-  /** Called once. */
-  onChanged(): void;
+  /** Called once, with the account that is stored now (null: none). */
+  onChanged(stored: string | null): void;
   /** Default: setTimeout. Returns the cancel. */
   schedule?: (fn: () => void, ms: number) => () => void;
 }
@@ -69,9 +73,9 @@ export function watchAccount(options: AccountWatchOptions): () => void {
     target.removeEventListener("focus", look);
     target.removeEventListener("pageshow", look);
   };
-  const changed = (): void => {
+  const changed = (stored: string | null): void => {
     stop();
-    onChanged();
+    onChanged(stored);
   };
   const read = (): string | null => {
     try {
@@ -85,19 +89,23 @@ export function watchAccount(options: AccountWatchOptions): () => void {
     const now = read();
     if (now === uid) {
       seen = true;
+      cancel?.();
+      cancel = null;
       return;
     }
-    if (now !== null) return changed();
+    if (now !== null) return changed(now);
     if (!seen || cancel !== null) return;
     cancel = later(() => {
       cancel = null;
       if (stopped) return;
       const settled = read();
-      if (settled !== uid) changed();
+      if (settled !== uid) changed(settled);
     }, SETTLE_MS);
   }
   function onStorage(event: Event): void {
-    const changedKey = (event as Event & { key?: string | null }).key;
+    const { key: changedKey, oldValue } = event as Event & { key?: string | null; oldValue?: string | null };
+    // The value another tab replaced shows the user was stored here, even when the first look found none.
+    if (changedKey === key && storedUid(oldValue ?? null) === uid) seen = true;
     // A null key is the other tab clearing the whole storage.
     if (changedKey === null || changedKey === key) look();
   }

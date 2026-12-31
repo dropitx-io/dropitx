@@ -15,7 +15,8 @@ export const vaultMetadata = {
 } as const;
 
 // The sheet becomes a fixed-height column with no inner padding: the columns touch the edges and each scrolls alone.
-export const VAULT_SHEET = "flex flex-col overflow-hidden p-0 md:p-0 h-[calc(100svh-48px)] md:h-[calc(100svh-56px)]";
+// The gate boxes and the skeleton (data-vault-box) get the sheet's usual padding back.
+export const VAULT_SHEET = "flex flex-col overflow-hidden p-0 md:p-0 h-[calc(100svh-48px)] md:h-[calc(100svh-56px)] **:data-vault-box:px-4 **:data-vault-box:pt-5 md:**:data-vault-box:p-6";
 
 /** The frame minus the sidebar: the header with the wordmark around the providers and the screen (the editor's fallback, minus the "Sign in" link). */
 export function VaultPlainFrame({ children, sheetClassName }: { children: ReactNode; sheetClassName?: string }) {

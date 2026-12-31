@@ -14,7 +14,7 @@ import { Bar } from "@/components/app-shell/shell-skeleton";
 
 export function VaultSkeleton({ label }: { label: string }) {
   return (
-    <div aria-busy="true" aria-label={label} className="flex min-h-0 flex-1 flex-col">
+    <div data-vault-box aria-busy="true" aria-label={label} className="flex min-h-0 flex-1 flex-col">
       <Bar className="h-7 w-40" />
       <p className="mt-2 text-sm text-muted-foreground">Opening your vault…</p>
       <div className="mt-5 grid min-h-0 flex-1 gap-4 lg:grid-cols-[256px_minmax(0,1fr)] xl:grid-cols-[232px_288px_minmax(0,1fr)]">
@@ -60,7 +60,7 @@ export function VaultBlockedBox({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div data-vault-box className="flex min-h-0 flex-1 flex-col">
       <h1 className="text-2xl font-semibold tracking-[-0.01em] text-card-foreground max-sm:text-[22px]">Vault</h1>
       {subtitle !== "" && <p className="mb-5 mt-1 text-sm text-muted-foreground">{subtitle}</p>}
       <div role="alert" className="flex flex-wrap items-center gap-2.5 rounded-lg border border-border px-3.5 py-3 text-sm">

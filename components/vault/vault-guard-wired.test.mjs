@@ -1,6 +1,6 @@
 // What closes the notes on screen: an account change, a lock and pagehide.
 // The files are read as text — node --test has no DOM here. The behaviour of
-// the parts is tested in lib/vault (account-watch, document-guard, client).
+// the parts is tested in lib/vault (account-left, account-watch, document-guard, client).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -8,11 +8,14 @@ import { fileURLToPath } from "node:url";
 
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 
-test("G1: another account: the keys and the client are dropped and the screen is not rendered", () => {
+test("G1: another account or a sign-out: the keys and the client are dropped and the screen is not rendered", () => {
   const guard = read("./vault-guard.tsx");
-  assert.match(guard, /watchAccount\(\{ uid, apiKey, target: window, onChanged: \(\) => setSeenChange\(true\) \}\)/);
+  assert.match(guard, /const now = accountLeft\(uid, loading, user\?\.uid \?\? null\);/);
+  // The SDK's missing user can be another tab that is loading: it never decides a sign-out.
+  assert.match(guard, /if \(now === "other-account" && now !== left\) setLeft\(now\);/);
+  assert.doesNotMatch(guard, /if \(now !== null/);
   assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
-  assert.match(guard, /if \(!changed\) return children;\s*return \(\s*<VaultBlockedBox/);
+  assert.match(guard, /if \(left === null\) return loading \? <VaultSkeleton [^\n]*\/> : children;/);
 });
 
 test("G2: the notes are held only under the ready screen, which a lock or pagehide unmounts", () => {
@@ -30,4 +33,26 @@ test("G3: a vault page reached without its own document is loaded again, and so 
   assert.match(guard, /if \(!ownDocument\(\)\) \{\s*window\.location\.reload\(\);/);
   assert.match(guard, /if \(!isVaultPath\(window\.location\.pathname\)\) window\.location\.reload\(\);/);
   assert.match(guard, /return own \? children : <VaultSkeleton/);
+});
+
+// A new or recovered key turns the screen to ready while its dialog still holds
+// the recovery code, shown once. A dialog mounted under a gate box would go with it.
+test("G4: the key dialogs are mounted beside the screen in every state, not under a gate box", () => {
+  const screen = read("./vault-screen.tsx");
+  assert.match(screen, /return \(\s*<>\s*\{body\}\s*<VaultKeyDialogs dialog=\{keyDialog\} onChange=\{setKeyDialog\} uid=\{uid\} \/>\s*<\/>\s*\);/);
+  assert.equal(screen.match(/return /g).length, 1, "no early return may leave the dialogs out");
+  assert.doesNotMatch(screen, /<SetupDialog|<UnlockDialog/);
+});
+
+test("G5: recovering with a code opens the Recover dialog", () => {
+  const dialogs = read("./vault-key-dialogs.tsx");
+  assert.match(dialogs, /onRecover=\{\(\) => onChange\("recover"\)\}/);
+  assert.match(dialogs, /<RecoverDialog[\s\S]*?open=\{dialog === "recover"\}/);
+});
+
+// The SDK's own listener stays on the store it started with, not on the one the
+// user is moved to, so another tab is watched in localStorage as well.
+test("G6: another tab's sign-out or switch closes the screen through the stored user as well", () => {
+  const guard = read("./vault-guard.tsx");
+  assert.match(guard, /return watchAccount\(\{\s*uid,\s*apiKey,\s*target: window,\s*onChanged: \(stored\) => setLeft\(accountLeft\(uid, false, stored\)\),?\s*\}\);/);
 });

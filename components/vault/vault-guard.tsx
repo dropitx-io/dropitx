@@ -13,10 +13,12 @@ import { UserRoundX } from "lucide-react";
 import { useAuth } from "@/components/auth-provider";
 import { auth } from "@/lib/firebase/client";
 import { notifyAccountKeyPageHidden } from "@/lib/account-key-session";
+import { accountLeft, type AccountLeft } from "@/lib/vault/account-left";
 import { watchAccount } from "@/lib/vault/account-watch";
 import { dropClient } from "@/lib/vault/client-cache";
 import { enteredByClientNavigation } from "@/lib/vault/document-guard";
 import { isVaultPath } from "@/lib/vault-access";
+import { loginRedirectHref } from "@/lib/login-redirect";
 import { VaultBlockedBox, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 
 const never = () => () => {};
@@ -38,14 +40,23 @@ function VaultOwnDocument({ children }: { children: React.ReactNode }) {
   return own ? children : <VaultSkeleton label="Opening your vault…" />;
 }
 
-function VaultAccountGuard({ uid, children }: { uid: string; children: React.ReactNode }) {
-  const { user } = useAuth();
-  const [seenChange, setSeenChange] = useState(false);
-  const changed = seenChange || (user !== null && user.uid !== uid);
+const blockedButton = "inline-flex h-8 shrink-0 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-active";
 
+function VaultAccountGuard({ uid, children }: { uid: string; children: React.ReactNode }) {
+  const { user, loading } = useAuth();
+  // Once the account has left, the screen stays closed until the page is loaded again.
+  const [left, setLeft] = useState<AccountLeft>(null);
+  // Only another account is taken from the SDK here: its user is missing for a
+  // moment while another tab loads. A sign-out is decided from the stored user
+  // (below). The account key locks at once either way (AuthProvider).
+  const now = accountLeft(uid, loading, user?.uid ?? null);
+  if (now === "other-account" && now !== left) setLeft(now);
+  const changed = left !== null;
+
+  // The stored user as well: the SDK can miss another tab's sign-out or switch.
   useEffect(() => {
     const apiKey = auth.app.options.apiKey ?? "";
-    return watchAccount({ uid, apiKey, target: window, onChanged: () => setSeenChange(true) });
+    return watchAccount({ uid, apiKey, target: window, onChanged: (stored) => setLeft(accountLeft(uid, false, stored)) });
   }, [uid]);
 
   useEffect(() => {
@@ -55,19 +66,20 @@ function VaultAccountGuard({ uid, children }: { uid: string; children: React.Rea
     dropClient(uid);
   }, [changed, uid]);
 
-  if (!changed) return children;
+  if (left === null) return loading ? <VaultSkeleton label="Opening your vault…" /> : children;
+  const signedOut = left === "signed-out";
   return (
     <VaultBlockedBox
       icon={UserRoundX}
       subtitle=""
-      message="The account changed in another tab. Your notes were closed."
+      message={signedOut ? "You are signed out. Your notes were closed." : "The account changed in another tab. Your notes were closed."}
       action={
         <button
           type="button"
-          onClick={() => window.location.reload()}
-          className="inline-flex h-8 shrink-0 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-active"
+          onClick={() => (signedOut ? window.location.assign(loginRedirectHref("/vault")) : window.location.reload())}
+          className={blockedButton}
         >
-          Reload
+          {signedOut ? "Sign in" : "Reload"}
         </button>
       }
     />

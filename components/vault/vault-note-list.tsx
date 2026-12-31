@@ -20,7 +20,7 @@ function timeAgo(fromMs: number): string {
  */
 export function VaultNoteList({ vaultId, notes, openItemId }: { vaultId: string; notes: NoteView[]; openItemId: string | null }) {
   return (
-    <div className="grid gap-1 p-2">
+    <div className="grid grid-cols-1 gap-1 p-2">
       {notes.map((view) => {
         const active = view.id === openItemId;
         const input: MarkInput = {
