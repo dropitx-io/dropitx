@@ -22,7 +22,7 @@ export function BurnAfterReadingToggle({ enabled, onChange, disabled = false }: 
       <label htmlFor="opt-burn" className="cursor-pointer whitespace-nowrap text-sm font-medium">
         Burn after reading
         <span id="opt-burn-hint" className="block text-xs font-normal text-muted-foreground max-xl:sr-only">
-          {enabled ? "Burns after first read" : "Deleted after the first view"}
+          {enabled ? "Burns after first read" : "Opens only once"}
         </span>
       </label>
     </div>

@@ -311,7 +311,7 @@ export function EditorShell() {
           return blocked(
             TriangleAlert,
             "This document cannot be edited.",
-            `${name ? `"${name}" is` : "It is"} set to delete itself the first time its content is read, so opening it in the editor would destroy it.`,
+            `${name ? `"${name}"` : "It"} can be opened only once, so opening it in the editor would use it up.`,
           );
         }
         if (meta.encrypted) {
