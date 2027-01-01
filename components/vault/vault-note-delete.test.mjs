@@ -286,9 +286,9 @@ const until = async (fn, ms = 4000) => {
   return fn();
 };
 
-/** The real vault screen on one open note. */
-async function openScreen(world) {
-  const state = { itemId: world.id, reloadKey: 0 };
+/** The real vault screen; with `itemId` null it opens on the list alone. */
+async function openScreen(world, itemId = world.id) {
+  const state = { itemId, reloadKey: 0 };
   const reload = () => {
     state.reloadKey += 1;
   };
@@ -386,7 +386,7 @@ async function openScreen(world) {
     await runner.flush();
     screen.unmount();
   };
-  await see(() => button("Edit") !== undefined, "the note never showed");
+  if (itemId !== null) await see(() => button("Edit") !== undefined, "the note never showed");
   return { screen, state, see, button, shows, areas, press, type, render, refresh, pull, remove, done, runner, leaveVault };
 }
 
@@ -1097,4 +1097,27 @@ test("D34 (NEX-73 review): a conflict copy says nothing about the original while
   await ui.see(() => ui.shows("This is a conflict copy."), "the copy line is missing");
   assert.equal(ui.shows("not in this vault any more"), false, "a gone claim while the list is still loading");
   await ui.done();
+});
+// The Undo toast outlives the screen that showed the delete (NEX-163): the
+// sonner toast holds the action after the pane is gone. Offline, no sync can
+// carry the re-read (a failed run never fires onSynced), so the undo itself
+// must reach the screen that is open now — the list shows the note again and
+// the waiting-deletes badge drops, without any successful sync in between.
+test("NEX-163: an Undo pressed after the vault was left brings the open screen's list back, offline", async () => {
+  const world = await makeWorld("uid-nex163");
+  world.net.offline = true;
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => toasts.some((one) => one.startsWith("Note deleted")), `the deleted toast (got ${JSON.stringify(toasts)})`);
+  const undoToast = toastOptions.find((one) => one?.action?.label === "Undo");
+  assert.notEqual(undoToast, undefined, "no Undo action on the deleted toast");
+  ui.screen.unmount();
+  ui.leaveVault();
+  // A fresh screen on the same vault, no note open: the list hides the note.
+  const fresh = await openScreen(world, null);
+  await fresh.see(() => !fresh.shows("plan.md"), "the deleted note is not hidden on the fresh screen");
+  undoToast.action.onClick();
+  await fresh.see(() => fresh.shows("plan.md"), "the note did not come back on the open screen");
+  await fresh.see(() => !fresh.shows("changes wait"), "the waiting-deletes badge did not drop to 0");
+  await fresh.done();
 });
