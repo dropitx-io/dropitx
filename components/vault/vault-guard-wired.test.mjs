@@ -67,7 +67,7 @@ test("G7 (Low-1): the closed branches clear the editor's armed Back save", () =>
   assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*clearBackSave\(\);\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
   const screen = read("./vault-screen.tsx");
   assert.match(screen, /import \{ clearBackSave \} from "@\/components\/vault\/back-save";/);
-  assert.match(screen, /if \(!ready\) clearBackSave\(\);/);
+  assert.match(screen, /if \(wasReady\.current\) clearBackSave\(\);/);
   const editor = read("./vault-note-editor.tsx");
   assert.match(editor, /import \{ armBackSave, clearBackSave \} from "@\/components\/vault\/back-save";/);
   assert.match(editor, /armBackSave\(\(\) => saveIfDirtyRef\.current\(\)\);/);
