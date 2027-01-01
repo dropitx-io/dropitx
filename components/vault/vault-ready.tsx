@@ -71,6 +71,14 @@ export function VaultReady({
     },
     [maybeLeave, onSelectVault, router],
   );
+  // "New vault" opens a dialog whose done() moves to the created vault, so the
+  // dirty editor's ask comes first, exactly like New note — text typed while
+  // the ask is open rides the same save-and-leave answer (Low-1's neighbour).
+  const guardedCreate = useCallback(() => {
+    void maybeLeave(null).then((leave) => {
+      if (leave) setCreateOpen(true);
+    });
+  }, [maybeLeave]);
   const title = variant === "list" ? "Vaults" : "Vault";
   const gate = vaultGate("ready", syncState, data.vaults === null ? null : data.vaults.length);
 
@@ -131,7 +139,7 @@ export function VaultReady({
   if (gate.state === "first-run") {
     return (
       <>
-        <VaultFirstRun title={title} onCreate={() => setCreateOpen(true)} />
+        <VaultFirstRun title={title} onCreate={guardedCreate} />
         {dialogs}
       </>
     );
@@ -147,7 +155,7 @@ export function VaultReady({
   if (variant === "list" || unknownId) {
     return (
       <>
-        <VaultListView vaults={data.vaults ?? []} onCreate={() => setCreateOpen(true)} onRename={setRenameVault} />
+        <VaultListView vaults={data.vaults ?? []} onCreate={guardedCreate} onRename={setRenameVault} />
         {dialogs}
       </>
     );
@@ -164,7 +172,7 @@ export function VaultReady({
         noteMissing={data.noteMissing}
         progress={data.progress}
         onRename={setRenameVault}
-        onCreate={() => setCreateOpen(true)}
+        onCreate={guardedCreate}
         onCreateNote={() => {
           void maybeLeave(null).then((leave) => {
             if (leave) setNoteDialogOpen(true);

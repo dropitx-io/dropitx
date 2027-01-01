@@ -14,7 +14,7 @@ test("G1: another account or a sign-out: the keys and the client are dropped and
   // The SDK's missing user can be another tab that is loading: it never decides a sign-out.
   assert.match(guard, /if \(now === "other-account" && now !== left\) setLeft\(now\);/);
   assert.doesNotMatch(guard, /if \(now !== null/);
-  assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
+  assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*clearBackSave\(\);\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
   assert.match(guard, /if \(left === null\) return loading \? <VaultSkeleton [^\n]*\/> : children;/);
 });
 
@@ -55,4 +55,15 @@ test("G5: recovering with a code opens the Recover dialog", () => {
 test("G6: another tab's sign-out or switch closes the screen through the stored user as well", () => {
   const guard = read("./vault-guard.tsx");
   assert.match(guard, /return watchAccount\(\{\s*uid,\s*apiKey,\s*target: window,\s*onChanged: \(stored\) => setLeft\(accountLeft\(uid, false, stored\)\),?\s*\}\);/);
+});
+
+// The armed Back save must not outlive the branch that closed the editor:
+// the account guard's changed effect and the screen's not-ready gate clear it.
+test("G7 (Low-1): the closed branches clear the editor's armed Back save", () => {
+  const guard = read("./vault-guard.tsx");
+  assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*clearBackSave\(\);\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
+  const screen = read("./vault-screen.tsx");
+  assert.match(screen, /if \(!ready\) clearBackSave\(\);/);
+  const editor = read("./vault-note-editor.tsx");
+  assert.match(editor, /export function clearBackSave\(\): void \{\s*backSave = null;\s*\}/);
 });

@@ -48,6 +48,17 @@ function installBackSave(): void {
   });
 }
 
+/**
+ * The lock, a sign-out or an account change closes the editor while its Back
+ * save is armed: the screen's closed branch calls this, so browser Back after
+ * an unlock cannot save the stale draft with no editor on screen (Low-1). It
+ * is not the dirty effect's cleanup — that also runs when Back itself saves,
+ * and would break fix 14.
+ */
+export function clearBackSave(): void {
+  backSave = null;
+}
+
 const CODE_TEXT: Partial<Record<SyncCode, string>> = {
   "invalid-text": "This note's front matter cannot be saved as it is.",
   "path-taken": "Another note already uses this path.",
