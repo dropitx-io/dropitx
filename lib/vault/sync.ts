@@ -339,12 +339,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
   }
 
+  /** The marks that say why a change of the note waited for the server. */
+  const WAIT_MARKS: readonly SyncMark[] = ["trash-full", "unreadable"];
   /**
-   * Nothing waits for this note any more: the marks that said why go. The mark
-   * of a last synced version that still does not open stays.
+   * The marks that say why what the device holds is not on the server. They
+   * are answered when the note is on the server again, like they are answered
+   * by a save of the user.
+   */
+  const NOT_PUSHED_MARKS: readonly SyncMark[] = ["vault-full", "storage-limit", "not-synced", "push-stopped", "server-refused", "too-large"];
+
+  /**
+   * Nothing waits for this note any more, and what it holds is on the server:
+   * the marks that said why not go. The mark of a last synced version that
+   * still does not open stays.
    */
   function dropWaitMarks(record: StoredItem, opens = true): void {
-    record.marks = record.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
+    record.marks = record.marks.filter(
+      (mark) => (mark === "unreadable" && !opens) || (!WAIT_MARKS.includes(mark) && !NOT_PUSHED_MARKS.includes(mark)),
+    );
   }
 
   /**
