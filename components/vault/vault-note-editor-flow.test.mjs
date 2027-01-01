@@ -308,11 +308,12 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
 
   let savedIds = [];
   const outcomes = [];
+  const rejections = [];
   const realSave = client.engine.saveNote.bind(client.engine);
   client.engine.saveNote = (a, b, c, d) => {
     savedIds.push(b);
     const r = realSave(a, b, c, d);
-    r.then((x) => outcomes.push(x));
+    r.then((x) => outcomes.push(x), (e) => rejections.push(String(e?.message ?? e)));
     return r;
   };
   flow.press("Save"); // real engine: writtenOn is v1, the device holds v2 → conflict copy
@@ -342,12 +343,14 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   flow.press("Save"); // lands on the copy, never a second copy of the old note
   await flush();
   // The copy's save can still be in flight here (a loaded CI runner), and the
-  // read below must see its commit: wait for the second save outcome first.
+  // read below must see its commit: wait for the second save outcome, or for
+  // a rejection — that one fails fast with its text instead of silently.
   assert.equal(
-    await until(() => outcomes.length === 2, 4000),
+    await until(() => outcomes.length === 2 || rejections.length === 1, 10000),
     true,
-    `the copy's save did not settle (outcomes: ${JSON.stringify(outcomes)})`,
+    `the copy's save did not settle (outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)}, savedIds: ${JSON.stringify(savedIds)})`,
   );
+  assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
   assert.deepEqual(savedIds, [id, copyId]);
   assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
   assert.equal(server.history(vaultId, id).length, 2, "the old note gained no version");
@@ -355,6 +358,77 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   assert.notEqual(record.pending, null);
   const opened = await world.crypto.open(record.pending.blob, record.pending.dekWrapped);
   assert.equal(new TextDecoder().decode(opened.plaintext).includes("Carried."), true);
+});
+
+test("N1 (N-1): a Save pressed while the copy is still loading is not lost — it fires once the copy has loaded", async () => {
+  const world = await makeWorld("uid-n1");
+  const { client, server, vaultId, id } = world;
+  const twin = await twinOf(server, "uid-n1b");
+  const twinSave = await twin.engine.saveNote(vaultId, id, "---\npath: plan.md\ndx-save-count: 2\n---\nTwin text.\n");
+  assert.ok(twinSave.ok, "the twin's save failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Mine, then more.\n");
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+
+  let savedIds = [];
+  const outcomes = [];
+  const rejections = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    savedIds.push(b);
+    const r = realSave(a, b, c, d);
+    r.then((x) => outcomes.push(x), (e) => rejections.push(String(e?.message ?? e)));
+    return r;
+  };
+  flow.press("Save"); // conflict copy: the move window opens
+  await flush();
+  flow.render();
+  await until(async () => {
+    await flow.render(); // the move effect lands on a render
+    return router.replaces.some((one) => one.startsWith(`/vault/${vaultId}/`));
+  }, 4000);
+  const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
+  const copyId = moveUrl.split("/").pop();
+  assert.notEqual(copyId, id);
+
+  // Hold the copy's record back: the screen's read cannot land, so the move
+  // window stays open — the exact state a loaded runner races into (CI run
+  // 53119304635). Red by construction on 7b3370f: the press is dropped there.
+  flow.state.itemId = copyId;
+  const readHold = Promise.withResolvers();
+  const realGet = client.store.getItem.bind(client.store);
+  client.store.getItem = (v, noteId) => (noteId === copyId ? readHold.promise : realGet(v, noteId));
+  await flow.render();
+  assert.equal(flow.areas().length, 1, "the editor did not stay open through the held read");
+
+  flow.type("Mine, then more.\nCarried.\n"); // typing during the window
+  flow.press("Save"); // must be remembered, not dropped
+  await flush();
+  assert.deepEqual(savedIds, [id], "a save started while the copy was still loading");
+  flow.press("Save"); // two presses in the window stay one remembered save
+  await flush();
+  assert.deepEqual(savedIds, [id], "the second press started its own save");
+
+  readHold.resolve(await realGet(vaultId, copyId));
+  client.store.getItem = realGet;
+  assert.equal(
+    await until(async () => {
+      await flow.render(); // the copy's record lands on a render, like F1's move
+      return outcomes.length === 2 || rejections.length === 1;
+    }, 10000),
+    true,
+    `the remembered save never fired (savedIds: ${JSON.stringify(savedIds)}, outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)})`,
+  );
+  assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
+  assert.deepEqual(savedIds, [id, copyId]);
+  assert.equal(outcomes[1].value.kind, "saved", "the remembered save made a second copy");
+  assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
 });
 
 test("F2 (fix 3): deleted on another device, the editor stays and the save pushes over the tombstone", async () => {
@@ -676,8 +750,13 @@ test("D29 (fix N-2): a stale deleted read after the revive save does not close t
   const save = findAll(screen.output, Button).find((one) => textOf(one).trim() === "Save");
   assert.notEqual(save, undefined, "no Save button");
   save.props.onClick();
-  await flush();
-  assert.equal((await client.store.getItem(vaultId, id)).pending !== null, true, "the save did not revive the note");
+  // The write lands behind the engine's queue: poll, a fixed flush can end
+  // first (the red run 53119304635 showed exactly that).
+  assert.equal(
+    await until(async () => (await client.store.getItem(vaultId, id)).pending !== null, 10000),
+    true,
+    "the save did not revive the note",
+  );
 
   // The stale screen read (deleted) lands now, before the fresh one: the
   // editor must stay, and the notice must be on it.

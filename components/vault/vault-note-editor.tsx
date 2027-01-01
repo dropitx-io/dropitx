@@ -250,8 +250,10 @@ export function VaultNoteEditor({
     // savingRef decides across renders: the queued save of fix 4 must see the
     // real state, not the one a stale closure captured.
     if (savingRef.current || move !== null || session === null || client === null) {
-      // A save asked for while another runs is remembered, not dropped (fix 4).
-      if (savingRef.current && move === null && session !== null && client !== null) resaveQueued.current = true;
+      // A save asked for while another runs is remembered, not dropped (fix 4);
+      // a Save pressed while the copy of a conflict move is still loading is
+      // remembered too, not dropped (N-1).
+      if ((savingRef.current || move !== null) && session !== null && client !== null) resaveQueued.current = true;
       return Promise.resolve("skip");
     }
     setError(null);
@@ -372,6 +374,17 @@ export function VaultNoteEditor({
       if (move === null && session !== null && draft !== session.savedBody) void save(false);
     };
   });
+  // A move ending is when a Save pressed during the copy-load window fires,
+  // once, as the explicit press the person made (N-1). An effect, not the
+  // render body: refs live outside render, and saveRef is fresh here.
+  const wasMoveRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (wasMoveRef.current !== null && move === null && resaveQueued.current) {
+      resaveQueued.current = false;
+      setTimeout(() => void saveRef.current(true), 0);
+    }
+    wasMoveRef.current = move;
+  }, [move]);
 
   useEffect(() => {
     if (deleteRef === undefined) return;
