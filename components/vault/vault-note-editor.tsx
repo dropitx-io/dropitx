@@ -16,6 +16,7 @@ import type { NoteTextView } from "@/lib/vault/read";
 import type { SyncCode } from "@/lib/vault/sync";
 import type { VaultClient } from "@/lib/vault/client";
 import { armBackSave, clearBackSave } from "@/components/vault/back-save";
+import { queuePendingCopySave } from "@/components/vault/pending-copy-save";
 import type { EditorDeleteHandle } from "@/components/vault/vault-note-delete";
 
 /** The pause without typing before the editor saves by itself. */
@@ -127,6 +128,8 @@ export function VaultNoteEditor({
   note,
   client,
   autosavePauseMs = AUTOSAVE_PAUSE_MS,
+  pressedDraft,
+  onPressedDraftConsumed,
   onMoved,
   onDone,
   onRegisterLeaveGate,
@@ -140,6 +143,10 @@ export function VaultNoteEditor({
   note: NoteTextView | null;
   client: VaultClient | null;
   autosavePauseMs?: number;
+  /** The window's carried typing (N-1), with whether Save was pressed; the pane hands it over on the remount road. */
+  pressedDraft?: { draft: string; press: boolean } | null;
+  /** Tells the pane the pressed draft was taken, so it clears it. */
+  onPressedDraftConsumed?(): void;
   /** The save became a conflict copy: the pane keeps editing while the copy loads. */
   onMoved?(copyId: string): void;
   /** The user leaves the editor; the pane swaps back to the reader. */
@@ -161,7 +168,7 @@ export function VaultNoteEditor({
   const [session, setSession] = useState<EditorSession | null>(() =>
     note === null || note.unreadable ? null : sessionOf(note.id, note.text),
   );
-  const [draft, setDraft] = useState<string>(() => session?.body ?? "");
+  const [draft, setDraft] = useState<string>(() => pressedDraft?.draft ?? session?.body ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<SyncCode | null>(null);
   const [seenText, setSeenText] = useState<string>(note?.text ?? "");
@@ -189,6 +196,33 @@ export function VaultNoteEditor({
   /** False once the editor left the screen. */
   const onScreenRef = useRef(true);
   const [broughtBack, setBroughtBack] = useState(false);
+
+  // The window's carried typing (N-1), handed over by the pane (its take is
+  // the only one, so effect order cannot double-fire). Same-instance road:
+  // fix 2's render carry already moved the typing into the draft — keep it.
+  // Remount road: this is the first draft, the initializer already used it.
+  // A pressed Save fires once, as the explicit press the person made; typing
+  // without a press stays dirty, and the editor's own autosave takes it.
+  const tookPressedRef = useRef(false);
+  useEffect(() => {
+    if (tookPressedRef.current || pressedDraft === undefined || pressedDraft === null) return;
+    tookPressedRef.current = true;
+    onPressedDraftConsumed?.();
+    if (draftRef.current === sessionRef.current?.savedBody) setDraft(pressedDraft.draft);
+    if (pressedDraft.press) setTimeout(() => void saveRef.current(true), 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once per handover; the press was already taken
+  }, [pressedDraft]);
+  // The window stays open while the copy loads, and the typing in it keeps
+  // changing (N-1): the entry rides the latest draft, pressed or not. The
+  // state, not the ref — draftRef still holds the previous draft when this
+  // effect runs.
+  useEffect(() => {
+    if (move === null || session === null) return;
+    if (draft !== session.savedBody) {
+      queuePendingCopySave({ vaultId, copyId: move, draft, press: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- rides the move window; session rides move
+  }, [draft, move]);
 
   const dirty = session !== null && draft !== session.savedBody;
 
@@ -250,10 +284,14 @@ export function VaultNoteEditor({
     // savingRef decides across renders: the queued save of fix 4 must see the
     // real state, not the one a stale closure captured.
     if (savingRef.current || move !== null || session === null || client === null) {
-      // A save asked for while another runs is remembered, not dropped (fix 4);
-      // a Save pressed while the copy of a conflict move is still loading is
-      // remembered too, not dropped (N-1).
-      if ((savingRef.current || move !== null) && session !== null && client !== null) resaveQueued.current = true;
+      // A save asked for while another runs is remembered, not dropped (fix 4).
+      if (savingRef.current && move === null && session !== null && client !== null) resaveQueued.current = true;
+      // A Save pressed while the copy of a conflict move is still loading is
+      // remembered outside this instance (N-1): the move's completion remounts
+      // the pane, and this instance would die with its draft.
+      if (explicit && move !== null && session !== null && client !== null) {
+        queuePendingCopySave({ vaultId, copyId: move, draft: draftRef.current, press: true });
+      }
       return Promise.resolve("skip");
     }
     setError(null);
@@ -374,17 +412,6 @@ export function VaultNoteEditor({
       if (move === null && session !== null && draft !== session.savedBody) void save(false);
     };
   });
-  // A move ending is when a Save pressed during the copy-load window fires,
-  // once, as the explicit press the person made (N-1). An effect, not the
-  // render body: refs live outside render, and saveRef is fresh here.
-  const wasMoveRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (wasMoveRef.current !== null && move === null && resaveQueued.current) {
-      resaveQueued.current = false;
-      setTimeout(() => void saveRef.current(true), 0);
-    }
-    wasMoveRef.current = move;
-  }, [move]);
 
   useEffect(() => {
     if (deleteRef === undefined) return;

@@ -11,6 +11,7 @@ import { openVaultStore } from "../../lib/vault/indexeddb-store.ts";
 import { openVaultClient } from "../../lib/vault/client.ts";
 import { encryptItem, decryptItem } from "../../lib/crypto/item.ts";
 import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.ts";
+import { clearPendingCopySave, peekPendingCopySave, queuePendingCopySave, takePendingCopySave } from "./pending-copy-save.ts";
 
 // --- the page's edges, as stand-ins -----------------------------------------
 
@@ -360,7 +361,8 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   assert.equal(new TextDecoder().decode(opened.plaintext).includes("Carried."), true);
 });
 
-test("N1 (N-1): a Save pressed while the copy is still loading is not lost — it fires once the copy has loaded", async () => {
+test("N1 (N-1): a Save pressed while the copy is still loading is not lost — it fires once the copy has loaded, as an explicit save", async () => {
+  const toastsBefore = toasts.length;
   const world = await makeWorld("uid-n1");
   const { client, server, vaultId, id } = world;
   const twin = await twinOf(server, "uid-n1b");
@@ -407,7 +409,8 @@ test("N1 (N-1): a Save pressed while the copy is still loading is not lost — i
   await flow.render();
   assert.equal(flow.areas().length, 1, "the editor did not stay open through the held read");
 
-  flow.type("Mine, then more.\nCarried.\n"); // typing during the window
+  flow.type("Mine, then more.\nCarried.\nMore.\n"); // typing during the window, before the presses
+  await flush(); // the entry rides this draft through the move-refresh effect
   flow.press("Save"); // must be remembered, not dropped
   await flush();
   assert.deepEqual(savedIds, [id], "a save started while the copy was still loading");
@@ -420,15 +423,200 @@ test("N1 (N-1): a Save pressed while the copy is still loading is not lost — i
   assert.equal(
     await until(async () => {
       await flow.render(); // the copy's record lands on a render, like F1's move
-      return outcomes.length === 2 || rejections.length === 1;
+      return (outcomes.length === 2 || rejections.length === 1) && toasts.slice(toastsBefore).includes("Saved.");
     }, 10000),
     true,
-    `the remembered save never fired (savedIds: ${JSON.stringify(savedIds)}, outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)})`,
+    `the remembered save never fired as an explicit save (savedIds: ${JSON.stringify(savedIds)}, outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)}, toasts: ${JSON.stringify(toasts.slice(toastsBefore))})`,
   );
   assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
   assert.deepEqual(savedIds, [id, copyId]);
   assert.equal(outcomes[1].value.kind, "saved", "the remembered save made a second copy");
   assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
+});
+
+test("N2 (N-1): the pane remount on the move does not eat the pressed Save — a fresh editor on the copy carries the draft and fires", async () => {
+  const toastsBefore = toasts.length;
+  const world = await makeWorld("uid-n2");
+  const { client, server, vaultId, id } = world;
+  const twin = await twinOf(server, "uid-n2b");
+  const twinSave = await twin.engine.saveNote(vaultId, id, "---\npath: plan.md\ndx-save-count: 2\n---\nTwin text.\n");
+  assert.ok(twinSave.ok, "the twin's save failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Mine, then more.\n");
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+
+  let savedIds = [];
+  const outcomes = [];
+  const rejections = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    savedIds.push(b);
+    const r = realSave(a, b, c, d);
+    r.then((x) => outcomes.push(x), (e) => rejections.push(String(e?.message ?? e)));
+    return r;
+  };
+  flow.press("Save"); // conflict copy: the move window opens
+  await flush();
+  flow.render();
+  await until(async () => {
+    await flow.render(); // the move effect lands on a render
+    return router.replaces.some((one) => one.startsWith(`/vault/${vaultId}/`));
+  }, 4000);
+  const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
+  const copyId = moveUrl.split("/").pop();
+  assert.notEqual(copyId, id);
+
+  // Hold the copy's record back: the window stays open with the press and the
+  // window typing queued outside the instance (pending-copy-save). Typing
+  // rides the latest draft, pressed or not; only the press fires explicitly.
+  flow.state.itemId = copyId;
+  const readHold = Promise.withResolvers();
+  const realGet = client.store.getItem.bind(client.store);
+  client.store.getItem = (v, noteId) => (noteId === copyId ? readHold.promise : realGet(v, noteId));
+  await flow.render();
+  flow.type("Mine, then more.\nCarried.\nMore.\n");
+  await flush(); // the entry rides this draft through the move-refresh effect
+  flow.press("Save"); // must be remembered, not dropped
+  await flush();
+  assert.deepEqual(savedIds, [id], "a save started while the copy was still loading");
+  flow.press("Save"); // two presses in the window stay one remembered save
+  await flush();
+  assert.deepEqual(savedIds, [id], "the second press started its own save");
+
+  // The real app's road: the move's completion remounts the pane, so the
+  // instance that took the press is gone. The record lands, the old pane
+  // unmounts, and a fresh pane driver on the copy stands in for the instance
+  // mounted after the remount.
+  readHold.resolve(await realGet(vaultId, copyId));
+  client.store.getItem = realGet;
+  flow.screen.unmount();
+  const fresh = await paneDriver(client, { vaultId, itemId: copyId });
+  assert.equal(
+    await until(async () => {
+      await fresh.render();
+      return fresh.areas()[0]?.props.value === "Mine, then more.\nCarried.\nMore.\n";
+    }, 4000),
+    true,
+    `the pressed draft was lost on the remount (textarea: ${JSON.stringify(fresh.areas()[0]?.props.value)})`,
+  );
+  assert.equal(
+    await until(async () => {
+      await fresh.render();
+      return (outcomes.length === 2 || rejections.length === 1) && toasts.slice(toastsBefore).includes("Saved.");
+    }, 10000),
+    true,
+    `the remembered save never fired on the fresh instance (savedIds: ${JSON.stringify(savedIds)}, outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)}, toasts: ${JSON.stringify(toasts.slice(toastsBefore))})`,
+  );
+  assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
+  assert.deepEqual(savedIds, [id, copyId]);
+  assert.equal(outcomes[1].value.kind, "saved", "the remembered save made a second copy");
+  const record2 = await client.store.getItem(vaultId, copyId);
+  const opened2 = await world.crypto.open(record2.pending.blob, record2.pending.dekWrapped);
+  assert.equal(new TextDecoder().decode(opened2.plaintext).includes("More."), true, "the typing after the press was lost");
+  assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
+});
+
+test("N3 (N-1): window typing without a press is not lost either — the remount carries it and the autosave takes it", async () => {
+  const toastsBefore = toasts.length;
+  const world = await makeWorld("uid-n3");
+  const { client, server, vaultId, id } = world;
+  const twin = await twinOf(server, "uid-n3b");
+  const twinSave = await twin.engine.saveNote(vaultId, id, "---\npath: plan.md\ndx-save-count: 2\n---\nTwin text.\n");
+  assert.ok(twinSave.ok, "the twin's save failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  flow.type("Mine, then more.\n");
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+
+  let savedIds = [];
+  const outcomes = [];
+  const rejections = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    savedIds.push(b);
+    const r = realSave(a, b, c, d);
+    r.then((x) => outcomes.push(x), (e) => rejections.push(String(e?.message ?? e)));
+    return r;
+  };
+  flow.press("Save"); // conflict copy: the move window opens
+  await flush();
+  flow.render();
+  await until(async () => {
+    await flow.render(); // the move effect lands on a render
+    return router.replaces.some((one) => one.startsWith(`/vault/${vaultId}/`));
+  }, 4000);
+  const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
+  const copyId = moveUrl.split("/").pop();
+  assert.notEqual(copyId, id);
+
+  // Hold the copy's record back and type in the window, but never press Save.
+  flow.state.itemId = copyId;
+  const readHold = Promise.withResolvers();
+  const realGet = client.store.getItem.bind(client.store);
+  client.store.getItem = (v, noteId) => (noteId === copyId ? readHold.promise : realGet(v, noteId));
+  await flow.render();
+  await flow.type("Mine, then more.\nTyped, never pressed.\n");
+  await flush();
+  assert.deepEqual(savedIds, [id], "a save started while the copy was still loading");
+
+  // The remount: the typing rides the entry without a press; the fresh
+  // editor opens dirty with it and the autosave — never an explicit save —
+  // takes it.
+  readHold.resolve(await realGet(vaultId, copyId));
+  client.store.getItem = realGet;
+  flow.screen.unmount();
+  const fresh = await paneDriver(client, { vaultId, itemId: copyId });
+  assert.equal(
+    await until(async () => {
+      await fresh.render();
+      return fresh.areas()[0]?.props.value === "Mine, then more.\nTyped, never pressed.\n";
+    }, 4000),
+    true,
+    `the window typing was lost on the remount (textarea: ${JSON.stringify(fresh.areas()[0]?.props.value)})`,
+  );
+  assert.equal(
+    await until(async () => {
+      await fresh.render();
+      return outcomes.length === 2 || rejections.length === 1;
+    }, 10000),
+    true,
+    `the carried typing never saved (savedIds: ${JSON.stringify(savedIds)}, outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)})`,
+  );
+  assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
+  assert.deepEqual(savedIds, [id, copyId]);
+  assert.equal(outcomes[1].value.kind, "saved", "the carried typing made a second copy");
+  assert.equal(
+    toasts.slice(toastsBefore).includes("Saved."),
+    false,
+    `typing without a press must not fire an explicit save (toasts: ${JSON.stringify(toasts.slice(toastsBefore))})`,
+  );
+  assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
+});
+
+test("N4 (N-1): the lock, a sign-out or an account change clears a pending press or typing", () => {
+  queuePendingCopySave({ vaultId: "v-n4", copyId: "c-n4", draft: "typed in the window", press: true });
+  assert.deepEqual(peekPendingCopySave("v-n4", "c-n4"), { draft: "typed in the window", press: true });
+  // The vault-guard and vault-screen closed branches call this; see their wiring.
+  clearPendingCopySave();
+  assert.equal(peekPendingCopySave("v-n4", "c-n4"), null);
+  assert.equal(takePendingCopySave("v-n4", "c-n4"), null);
+  // A typing update after a press keeps the press remembered.
+  queuePendingCopySave({ vaultId: "v-n4", copyId: "c-n4", draft: "more", press: false });
+  queuePendingCopySave({ vaultId: "v-n4", copyId: "c-n4", draft: "more", press: true });
+  queuePendingCopySave({ vaultId: "v-n4", copyId: "c-n4", draft: "even more", press: false });
+  assert.deepEqual(peekPendingCopySave("v-n4", "c-n4"), { draft: "even more", press: true });
+  clearPendingCopySave();
 });
 
 test("F2 (fix 3): deleted on another device, the editor stays and the save pushes over the tombstone", async () => {
