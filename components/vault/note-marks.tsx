@@ -25,6 +25,8 @@ const ICONS: Record<NoteMark, LucideIcon> = {
   "storage-limit": CloudOff,
   "not-synced": CloudOff,
   "conflict-copy-not-pushed": CloudOff,
+  "server-refused": CloudOff,
+  "too-large": CloudOff,
   "only-here": CloudOff,
   "push-stopped": RefreshCw,
   "waiting": CloudUpload,
