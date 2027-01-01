@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { VaultView } from "@/lib/vault/read";
 import type { VaultClient } from "@/lib/vault/client";
@@ -10,6 +10,7 @@ import { useVaultSync } from "@/components/vault/use-vault-sync";
 import { VaultClientGate, VaultFirstRun, VaultNotLoaded, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultColumns } from "@/components/vault/vault-columns";
 import { VaultDialogs } from "@/components/vault/vault-dialogs";
+import { NewNoteDialog } from "@/components/vault/vault-note-editor";
 import { VaultListView } from "@/components/vault/vault-list-view";
 
 /**
@@ -46,6 +47,38 @@ export function VaultReady({
   const [createOpen, setCreateOpen] = useState(false);
   const [renameVault, setRenameVault] = useState<VaultView | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
+  const [noteDialogOpen, setNoteDialogOpen] = useState(false);
+  // While the editor is dirty it registers its leave ask here; every
+  // navigation the vault screen owns — the switcher's vault buttons, the
+  // New note button — holds on it (fix 6). Note rows are anchors and the
+  // editor's own click guard holds those.
+  const leaveGateRef = useRef<((href: string | null) => Promise<boolean>) | null>(null);
+  const maybeLeave = useCallback(
+    (href: string | null): Promise<boolean> => {
+      const gate = leaveGateRef.current;
+      return gate !== null ? gate(href) : Promise.resolve(true);
+    },
+    [],
+  );
+  const guardedSelect = useCallback(
+    (id: string) => {
+      void maybeLeave(`/vault/${id}`).then((leave) => {
+        if (leave) {
+          onSelectVault(id);
+          router.push(`/vault/${id}`);
+        }
+      });
+    },
+    [maybeLeave, onSelectVault, router],
+  );
+  // "New vault" opens a dialog whose done() moves to the created vault, so the
+  // dirty editor's ask comes first, exactly like New note — text typed while
+  // the ask is open rides the same save-and-leave answer (Low-1's neighbour).
+  const guardedCreate = useCallback(() => {
+    void maybeLeave(null).then((leave) => {
+      if (leave) setCreateOpen(true);
+    });
+  }, [maybeLeave]);
   const title = variant === "list" ? "Vaults" : "Vault";
   const gate = vaultGate("ready", syncState, data.vaults === null ? null : data.vaults.length);
 
@@ -106,7 +139,7 @@ export function VaultReady({
   if (gate.state === "first-run") {
     return (
       <>
-        <VaultFirstRun title={title} onCreate={() => setCreateOpen(true)} />
+        <VaultFirstRun title={title} onCreate={guardedCreate} />
         {dialogs}
       </>
     );
@@ -122,7 +155,7 @@ export function VaultReady({
   if (variant === "list" || unknownId) {
     return (
       <>
-        <VaultListView vaults={data.vaults ?? []} onCreate={() => setCreateOpen(true)} onRename={setRenameVault} />
+        <VaultListView vaults={data.vaults ?? []} onCreate={guardedCreate} onRename={setRenameVault} />
         {dialogs}
       </>
     );
@@ -139,13 +172,30 @@ export function VaultReady({
         noteMissing={data.noteMissing}
         progress={data.progress}
         onRename={setRenameVault}
-        onCreate={() => setCreateOpen(true)}
-        onSelectVault={(id) => {
-          onSelectVault(id);
-          router.push(`/vault/${id}`);
+        onCreate={guardedCreate}
+        onCreateNote={() => {
+          void maybeLeave(null).then((leave) => {
+            if (leave) setNoteDialogOpen(true);
+          });
         }}
+        onSelectVault={guardedSelect}
+        onRegisterLeaveGate={(gate) => {
+          leaveGateRef.current = gate;
+        }}
+        client={client}
       />
       {dialogs}
+      <NewNoteDialog
+        client={client}
+        vaultId={vaultId as string}
+        open={noteDialogOpen}
+        onClose={() => setNoteDialogOpen(false)}
+        onCreated={(noteId) => {
+          setNoteDialogOpen(false);
+          reload();
+          router.push(`/vault/${vaultId}/${noteId}`);
+        }}
+      />
     </>
   );
 }

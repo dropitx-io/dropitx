@@ -20,6 +20,7 @@ import { enteredByClientNavigation } from "@/lib/vault/document-guard";
 import { isVaultPath } from "@/lib/vault-access";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { VaultBlockedBox, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
+import { clearBackSave } from "@/components/vault/back-save";
 
 const never = () => () => {};
 const ownDocument = () => !enteredByClientNavigation(performance.getEntriesByType("navigation")[0]?.name);
@@ -69,7 +70,8 @@ function VaultAccountGuard({ uid, children }: { uid: string; children: React.Rea
 
   useEffect(() => {
     if (!changed) return;
-    // Wipes the keys and stops an unlock that is still running.
+    // Wipes the keys, stops a running unlock, disarms the editor's Back save (Low-1).
+    clearBackSave();
     notifyAccountKeyPageHidden();
     dropClient(uid);
   }, [changed, uid]);

@@ -1,13 +1,15 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { FolderOpen } from "lucide-react";
+import { FolderOpen, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buildFolderTree, notesIn } from "@/lib/vault/tree";
 import type { FolderNode } from "@/lib/vault/tree";
 import type { NoteTextView, NoteView, VaultView } from "@/lib/vault/read";
+import type { VaultClient } from "@/lib/vault/client";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Bar } from "@/components/app-shell/shell-skeleton";
+import { Button } from "@/components/ui/button";
 import { useVaultSync } from "@/components/vault/use-vault-sync";
 import { VaultNoteList } from "@/components/vault/vault-note-list";
 import { VaultNotePane } from "@/components/vault/vault-note-pane";
@@ -41,7 +43,10 @@ export function VaultColumns({
   progress,
   onRename,
   onCreate,
+  onCreateNote,
   onSelectVault,
+  onRegisterLeaveGate,
+  client,
 }: {
   vaultId: string;
   itemId: string | null;
@@ -53,7 +58,10 @@ export function VaultColumns({
   progress: { done: number; total: number } | null;
   onRename(vault: VaultView): void;
   onCreate(): void;
+  onCreateNote?(): void;
   onSelectVault(id: string): void;
+  onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
+  client?: VaultClient | null;
 }) {
   const sync = useVaultSync();
   const [folder, setFolder] = useState<string | null>(null);
@@ -127,6 +135,12 @@ export function VaultColumns({
             <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
               {rows.length} {rows.length === 1 ? "note" : "notes"}
             </span>
+            {onCreateNote && (
+              <Button variant="outline" size="sm" className="ml-2 h-7 shrink-0 gap-1 px-2 text-xs" onClick={onCreateNote}>
+                <Plus className="size-3.5" strokeWidth={1.5} aria-hidden />
+                New note
+              </Button>
+            )}
           </div>
           {status("border-b border-rule xl:hidden")}
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -138,10 +152,19 @@ export function VaultColumns({
               </div>
             ) : rows.length === 0 ? (
               <div className="p-4 text-sm text-muted-foreground">
-                <p className="font-medium text-foreground">No notes yet</p>
-                <p className="mt-1">
-                  {folder === null ? "This vault has no notes. You cannot write notes on the web yet." : "This folder has no notes."}
-                </p>
+                <p className="font-medium text-foreground">{folder === null ? "No notes yet" : "This folder has no notes."}</p>
+                {folder === null ? (
+                  <>
+                    <p className="mt-1">Write the first note — it stays encrypted on this device until it syncs.</p>
+                    {onCreateNote && (
+                      <Button className="mt-3" onClick={onCreateNote}>
+                        Write the first note
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <p className="mt-1">Notes in this folder show up here.</p>
+                )}
               </div>
             ) : (
               <VaultNoteList vaultId={vaultId} notes={rows} openItemId={itemId} />
@@ -155,7 +178,15 @@ export function VaultColumns({
         </nav>
 
         <section aria-label="Note" className={cn("min-h-0 flex-1 flex-col", itemId === null ? "hidden lg:flex" : "flex")}>
-          {itemId === null ? null : <VaultNotePane vaultId={vaultId} note={note} noteMissing={noteMissing} />}
+          {itemId === null ? null : (
+            <VaultNotePane
+              vaultId={vaultId}
+              note={note}
+              noteMissing={noteMissing}
+              client={client}
+              onRegisterLeaveGate={onRegisterLeaveGate}
+            />
+          )}
         </section>
       </div>
     </div>

@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useVaultClient } from "@/hooks/use-vault-client";
 import { VaultSyncProvider } from "@/components/vault/use-vault-sync";
 import { VaultClientGate, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultReady } from "@/components/vault/vault-ready";
+import { clearBackSave } from "@/components/vault/back-save";
 import { VaultKeyDialogs, type VaultKeyDialog } from "@/components/vault/vault-key-dialogs";
 
 /**
@@ -35,6 +36,21 @@ export function VaultScreen({
   }
 
   const ready = clientState === "ready" && client !== null && uid !== null;
+
+  // The locked, signed-out and errored states show the gate instead of the
+  // editor: its armed Back save must not outlive the closing (Low-1). It
+  // clears only when this screen instance was ready and stopped being:
+  // browser Back remounts the page while the provider is still loading, and
+  // a clear on that first mount would disarm fix 14's save before the
+  // popstate reaches it (the P-1 regression on 7fe7d52).
+  const wasReady = useRef(false);
+  useEffect(() => {
+    if (ready) {
+      wasReady.current = true;
+      return;
+    }
+    if (wasReady.current) clearBackSave();
+  }, [ready]);
 
   // No user in this browser is not a broken vault: the guard around the screen
   // waits for a loading tab, then offers sign-in.
