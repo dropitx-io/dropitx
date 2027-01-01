@@ -10,6 +10,7 @@ import { createFakeVaultServer } from "../../lib/vault/testing/fake-vault-server
 import { openVaultStore } from "../../lib/vault/indexeddb-store.ts";
 import { openVaultClient } from "../../lib/vault/client.ts";
 import { createSyncRunner } from "../../lib/vault/sync-runner.ts";
+import { registerPoke } from "./sync-poke.ts";
 import { encryptItem, decryptItem } from "../../lib/crypto/item.ts";
 import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.ts";
 
@@ -295,6 +296,9 @@ async function openScreen(world) {
       if (next.kind === "synced") reload();
     },
   });
+  // The provider's fix N-1 registration, mirrored on the test's runner: the
+  // delete's poke must reach THIS runner, as the real provider's does.
+  const unregisterPoke = registerPoke(world.client, (vaultId) => runner.request(vaultId));
   sync = {
     get state() {
       return runner.state();
@@ -362,12 +366,18 @@ async function openScreen(world) {
     await press("Delete");
     await press("Delete note");
   };
+  /** Back out of the vault section: the provider unmounts, its runner dies. */
+  const leaveVault = () => {
+    unregisterPoke();
+    runner.dispose();
+  };
   const done = async () => {
+    unregisterPoke();
     await runner.flush();
     screen.unmount();
   };
   await see(() => button("Edit") !== undefined, "the note never showed");
-  return { screen, state, see, button, shows, areas, press, type, render, refresh, pull, remove, done, runner };
+  return { screen, state, see, button, shows, areas, press, type, render, refresh, pull, remove, done, runner, leaveVault };
 }
 
 const QUESTION = "Delete this note? A copy stays in the trash on this device for 30 days. If you shared the note with people, their access ends when the delete reaches the server, and restoring the note does not give it back.";
@@ -376,6 +386,7 @@ const DELETED = "This note was deleted.";
 const BROUGHT_BACK = "This note was deleted somewhere else. Your unsaved text brought it back.";
 const FULL = "Not deleted. The trash on this device could not take a copy (it may be full). The note is still here.";
 const UNREADABLE = "Not deleted. A version of this note on this device does not open, so it cannot be copied to the trash. The note is still here.";
+const SECOND_TEXT = "---\npath: plan.md\ndx-save-count: 2\n---\nEdited after the delete.\n";
 
 /** How often the note is saved from here on. */
 function watchSaves(world) {
@@ -714,7 +725,15 @@ test("D18: a delete that this device has not pulled yet: after the push the open
   await deleteOn(await otherDevice(world), world, { push: true });
   await ui.press("Save");
   await ui.pull();
-  await ui.see(() => ui.areas().length === 1 && ui.shows("This note was edited on this device after another device deleted it. The edits are kept."), "the mark in the editor");
+  // Fix F-3: the mark now shows the full notice with Delete again, in place
+  // of the marks-only banner.
+  await ui.see(
+    () =>
+      ui.areas().length === 1 &&
+      ui.shows("This note was deleted somewhere else. Your text is back on the note. People you shared the note with no longer have access.") &&
+      ui.shows("Delete again"),
+    "the mark in the editor offers Delete again",
+  );
   await ui.done();
 });
 
@@ -898,5 +917,62 @@ test("D26: the delete's own save makes a copy after the user left: they are not 
   assert.deepEqual(router.replaces, [], "no jump to the copy");
   assert.equal(ui.areas()[0]?.props.value, "Typed elsewhere.\n");
   assert.equal((await world.client.store.listItems(world.vaultId)).length, 3, "the note, its copy and the other note");
+  await ui.done();
+});
+
+test("D27 (fix Low-1): the confirm dialog opens with the focus on Cancel", async () => {
+  const world = await makeWorld("uid-d27");
+  const ui = await openScreen(world);
+  await ui.press("Delete");
+  await ui.see(() => ui.shows(QUESTION), "the confirm question");
+  const cancel = ui.button("Cancel");
+  assert.notEqual(cancel, undefined, "no Cancel button");
+  assert.equal(cancel.props.autoFocus, true, "Cancel does not take the opening focus");
+  const del = ui.button("Delete note");
+  assert.notEqual(del, undefined, "no Delete note button");
+  assert.notEqual(del.props.autoFocus, true, "the delete button takes the opening focus");
+  await ui.press("Cancel");
+  await ui.done();
+});
+
+test("D28 (fix N-1): a delete that ends after the vault screen left is sent at once, with no user action", async () => {
+  const world = await makeWorld("uid-d28");
+  const ui = await openScreen(world);
+  // The delete is in flight behind a slow step, and the person leaves the
+  // vault section (Back out, as the real app unmounts the screen). The
+  // provider and its runner die with it: nothing is left to ask for a run.
+  const gate = Promise.withResolvers();
+  const realDelete = world.client.engine.deleteNote.bind(world.client.engine);
+  let hold = true;
+  world.client.engine.deleteNote = (...args) => (hold ? gate.promise.then(() => realDelete(...args)) : realDelete(...args));
+  await ui.press("Delete");
+  await ui.press("Delete note");
+  ui.screen.unmount();
+  ui.leaveVault();
+  hold = false;
+  gate.resolve();
+  assert.equal(await until(() => serverRow(world).deleted === true, 4000), true, "the delete did not go out by itself (fix N-1)");
+});
+
+test("D30 (fix F-3): the edited-after-delete mark offers Delete again and says the shares have ended", async () => {
+  const world = await makeWorld("uid-d30");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  // The S14 road: the edit is written while offline, the other device's
+  // delete syncs, and the pull meets the tombstone.
+  const twin = await otherDevice(world);
+  assert.ok((await twin.engine.deleteNote(world.vaultId, world.id)).ok, "the twin's delete failed");
+  assert.ok((await twin.engine.syncVault(world.vaultId)).ok, "the twin's sync failed");
+  world.net.offline = true;
+  await world.client.engine.saveNote(world.vaultId, world.id, SECOND_TEXT);
+  world.net.offline = false;
+  assert.notEqual((await record(world)).pending, null, "the offline edit did not stay on the device");
+  await ui.pull();
+  assert.equal((await record(world)).marks.includes("edited-after-delete"), true, "the pull did not mark the edit");
+  await ui.see(() => ui.shows("Delete again"), "the mark shows no Delete again (fix F-3)");
+  await ui.see(() => ui.shows("People you shared the note with no longer have access"), "the shares sentence is missing");
+  await ui.press("Delete again");
+  await ui.see(() => ui.shows(QUESTION), "Delete again did not open the confirm");
+  await ui.press("Cancel");
   await ui.done();
 });

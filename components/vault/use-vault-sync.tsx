@@ -12,6 +12,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { createSyncRunner } from "@/lib/vault/sync-runner";
 import type { SyncRunner, SyncState } from "@/lib/vault/sync-runner";
 import type { VaultClient } from "@/lib/vault/client";
+import { registerPoke } from "@/components/vault/sync-poke";
 
 interface VaultSyncValue {
   state: SyncState;
@@ -100,6 +101,13 @@ export function VaultSyncProvider({
       existing.request(currentRef.current);
     }
 
+    // A delete that commits while this provider is mounted (fix N-1) asks
+    // this runner for its vault at once. The registration follows the
+    // runner: one client, one poke; the cleanup takes it back.
+    const unregisterPoke = registerPoke(clientRef.current, (vaultId) => {
+      runnerRef.current?.request(vaultId);
+    });
+
     const onOnline = (): void => {
       runnerRef.current?.request(null);
     };
@@ -115,6 +123,7 @@ export function VaultSyncProvider({
       if (document.visibilityState === "visible") runnerRef.current?.request(currentRef.current);
     }, 120_000);
     return () => {
+      unregisterPoke();
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);

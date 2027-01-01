@@ -636,3 +636,64 @@ test("F8: New vault asks before it opens; a failing save keeps the note, Stay cr
   assert.equal(flow.areas()[0].props.value.includes("Kept while New vault asks."), true, "Stay keeps the text");
   screen.unmount();
 });
+
+test("D29 (fix N-2): a stale deleted read after the revive save does not close the editor; the notice always shows", async () => {
+  const world = await makeWorld("uid-d29");
+  const { client, server, vaultId, id } = world;
+  const note = { id, text: SEED_TEXT, unreadable: false, path: "plan.md", title: "Hello", tags: [], marks: [], pending: false, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
+  const state = { deletedElsewhere: false, gone: 0, revived: 0 };
+  const screen = mount(() =>
+    VaultNoteEditor({
+      vaultId,
+      note,
+      client,
+      deletedElsewhere: state.deletedElsewhere,
+      onGone: () => {
+        state.gone += 1;
+      },
+      onRevived: () => {
+        state.revived += 1;
+      },
+    }),
+  );
+  await flush();
+  screen.render();
+  const area = () => findAll(screen.output, "textarea")[0];
+  assert.equal(area().props.value, SEED_BODY);
+  area().props.onChange({ target: { value: "Revive me.\n" } });
+  await flush();
+  screen.render();
+
+  // The tombstone lands behind the editor; the screen's read stays stale (no render).
+  const twin = await twinOf(server, "uid-d29b");
+  await twin.engine.syncVault(vaultId);
+  assert.ok((await twin.engine.deleteNote(vaultId, id)).ok, "the twin's delete failed");
+  assert.ok((await twin.engine.syncVault(vaultId)).ok, "the twin's sync failed");
+  assert.ok((await client.engine.syncVault(vaultId)).ok, "the pull failed");
+  assert.equal((await client.store.getItem(vaultId, id)).server.deleted, true, "the tombstone did not land");
+
+  // The save: the store says deleted (gone), the stale prop says live.
+  const save = findAll(screen.output, Button).find((one) => textOf(one).trim() === "Save");
+  assert.notEqual(save, undefined, "no Save button");
+  save.props.onClick();
+  await flush();
+  assert.equal((await client.store.getItem(vaultId, id)).pending !== null, true, "the save did not revive the note");
+
+  // The stale screen read (deleted) lands now, before the fresh one: the
+  // editor must stay, and the notice must be on it.
+  state.deletedElsewhere = true;
+  await flush();
+  screen.render();
+  await flush();
+  assert.equal(state.gone, 0, "the stale read closed the editor (fix N-2)");
+
+  // The fresh read lands: the editor stays and the notice shows.
+  state.deletedElsewhere = false;
+  await flush();
+  screen.render();
+  await flush();
+  assert.equal(findAll(screen.output, "textarea").length, 1, "the editor is not open any more");
+  assert.equal(textOf(screen.output).includes("brought it back"), true, "the notice is missing");
+  assert.equal(findAll(screen.output, Button).some((one) => textOf(one).trim() === "Delete again"), true, "no Delete again on the notice");
+  screen.unmount();
+});
