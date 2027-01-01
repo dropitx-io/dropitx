@@ -133,7 +133,8 @@ standIn("@/components/ui/dialog", {
 runHooksOf("components/vault/vault-note-editor.tsx");
 // `@/` imports resolve through the harness: dynamic, after the stand-ins.
 const { Button } = await import("@/components/ui/button");
-const { VaultNoteEditor, NewNoteDialog } = await import("./vault-note-editor.tsx");
+const editorModule = await import("./vault-note-editor.tsx");
+const { VaultNoteEditor, NewNoteDialog } = editorModule;
 
 // --- small helpers ----------------------------------------------------------
 
@@ -257,6 +258,28 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
 }
 
 // --- the editor state rules and the acceptance lines ------------------------
+// E16 runs first on purpose: the module's Back listener is installed by the
+// first dirty editor and is never re-registered after a test clears the
+// captured listeners (E9 clears them), so this test must own the install.
+test("E16 (Low-1): a lock clears the armed Back save; Back with a dirty editor still saves", async () => {
+  const { client, saves } = fakeClient();
+  const closed = editorMount(client, plainView("n-lock", SEED_TEXT));
+  closed.type("Stale draft.\n"); // dirty: the module arms the Back save
+  // The locked, signed-out and account-changed branches call this as they
+  // close the editor. On 928862b it does not exist, the call is a no-op, and
+  // the stale draft then saves — the red this test shows there.
+  (editorModule.clearBackSave ?? (() => {}))();
+  fireWin("popstate", {}); // Back while the lock keeps the editor closed: no editor is on screen to wipe it
+  await flush();
+  assert.equal(saves.length, 0, "Back after a lock saved the stale draft with no editor on screen");
+  const again = editorMount(client, plainView("n-lock", SEED_TEXT)); // unlock: a fresh session on the saved text
+  again.type("Fresh draft.\n"); // dirty again, no lock in between: fix 14 must still hold
+  fireWin("popstate", {});
+  await flush();
+  assert.equal(saves.length, 1, "Back with a dirty editor and no lock still saves (fix 14)");
+  assert.equal(String(saves[0].text).includes("Fresh draft."), true, "the fresh draft is what saved");
+});
+
 
 test("E1 (NEX-68 line 1, editor half): the editor saves with writtenOn = the text it was opened with", async () => {
   const { client } = await realClient("uid-e1");
@@ -568,6 +591,11 @@ test("E10 (NEX-68 line 4): a saved note leaves no marker in plain text anywhere"
     true,
     "the save landed",
   );
+  // A sync now pushes the saved note: the request-body scan below then sees
+  // the sealed container of the saved text, so a plain-text leak on the way
+  // out would fail it (I-3 — before this, no request ever carried the save).
+  const pushed = await client.engine.syncVault(seedOut.vaultId);
+  assert.ok(pushed.ok, "the push of the saved note failed");
   for (const name of ["log", "info", "warn", "error"]) console[name] = original[name];
   const haystacks = [];
   for (const [key, value] of localEntries) haystacks.push(`${key}=${value}`);
@@ -584,7 +612,7 @@ test("E10 (NEX-68 line 4): a saved note leaves no marker in plain text anywhere"
   for (const haystack of haystacks) {
     assert.equal(haystack.includes(marker), false, "the marker reached plain text");
   }
-  assert.notEqual(record.pending, null); // the save really happened above
+  assert.notEqual(record.base, null); // the push committed the saved note above
 });
 
 test("E14 (plan §7.5): the autosave never repeats a doomed save until the text changes", async () => {

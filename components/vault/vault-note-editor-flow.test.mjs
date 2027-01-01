@@ -550,3 +550,70 @@ test("F7 (fix 6): the screen's select and New note hold on the gate; the gate de
   assert.deepEqual(asked, [`/vault/${otherId}`, null], "the New note asked the gate too");
   screen.unmount();
 });
+// F8 (New vault): the create dialog's done() pushes to the created vault, so
+// "New vault" must ride the same leave ask as New note. The columns are stood
+// out (F7): their props expose the real guarded onCreate, and the gate handed
+// up by the real pane above is registered on the screen the way the real
+// columns would pass it.
+test("F8: New vault asks before it opens; a failing save keeps the note, Stay creates no vault", async () => {
+  const world = await makeWorld("uid-f8", { vaultLimit: 2 });
+  const { client, vaultId, id, bodies } = world;
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  // The save always fails: the note stays dirty, the reason is on screen.
+  client.engine.saveNote = () => Promise.resolve({ ok: false, code: "network" });
+  flow.type("Kept while New vault asks.\n");
+  await flow.press("Save");
+  await flush();
+  flow.screen.render();
+  assert.equal(textOf(flow.screen.output).includes("Saving failed"), true, "the failed save shows its reason");
+  const { VaultReady: Ready } = await import("./vault-ready.tsx"); // F7 imported it: F7's router stand-in holds
+  const screen = mount(() =>
+    Ready({
+      variant: "vault",
+      vaultId,
+      itemId: id,
+      uid: "uid-f8",
+      client,
+      currentVaultId: vaultId,
+      onSelectVault: () => {},
+      reload: () => {},
+      reloadKey: 0,
+      onRetry: () => {},
+    }),
+  );
+  await flush();
+  screen.render();
+  await flush();
+  screen.render();
+  const columnsNode = findAll(screen.output, ColumnsStandIn)[0];
+  assert.notEqual(columnsNode, undefined, "the columns are mounted");
+  columnsNode.type(columnsNode.props); // hands its props (the guarded callbacks) to the capture
+  const props = columnsCaptured.current;
+  assert.equal(typeof props.onCreate, "function", "the create is wired");
+  const gate = flow.spies.registered[flow.spies.registered.length - 1];
+  assert.equal(typeof gate, "function", "the dirty editor handed up its gate");
+  props.onRegisterLeaveGate(gate);
+  // No vault may be created before the ask is answered.
+  let creates = 0;
+  const realCreate = client.engine.createVault.bind(client.engine);
+  client.engine.createVault = (...args) => {
+    creates += 1;
+    return realCreate(...args);
+  };
+  const requestsBefore = bodies.length;
+  props.onCreate(); // the guarded create: it must ask, not open at once
+  await flush();
+  flow.screen.render();
+  const answers = () => flow.buttons().map((one) => textOf(one).trim());
+  assert.equal(answers().includes("Save and leave"), true, "the ask is on screen");
+  assert.equal(answers().includes("Stay"), true, "Stay is on the ask");
+  assert.equal(bodies.length, requestsBefore, "nothing left the device while the ask holds");
+  flow.press("Stay");
+  await flush();
+  assert.equal(bodies.length, requestsBefore, "Stay opened no create dialog and started no create");
+  assert.equal(creates, 0, "no vault was created before the answer");
+  assert.equal(flow.areas().length, 1, "the editor is still on screen");
+  assert.equal(flow.areas()[0].props.value.includes("Kept while New vault asks."), true, "Stay keeps the text");
+  screen.unmount();
+});
