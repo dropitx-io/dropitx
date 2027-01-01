@@ -16,7 +16,6 @@ import type { NoteTextView } from "@/lib/vault/read";
 import type { SyncCode } from "@/lib/vault/sync";
 import type { VaultClient } from "@/lib/vault/client";
 import { armBackSave, clearBackSave } from "@/components/vault/back-save";
-import { MarkBanner } from "@/components/vault/note-marks";
 import type { EditorDeleteHandle } from "@/components/vault/vault-note-delete";
 
 /** The pause without typing before the editor saves by itself. */
@@ -74,6 +73,14 @@ const HOLD_MOVED = "Not deleted. This note changed on another device, so your te
 const HOLD_UNSAVED = "Not deleted. Your unsaved changes could not be saved. The note is still here.";
 const BROUGHT_BACK =
   "This note was deleted somewhere else. Your unsaved text brought it back. If that delete reached the server, people you shared the note with no longer have access.";
+/**
+ * The edited-after-delete mark on the note (deleted on another device, and
+ * this device's edit met the pulled tombstone): the full notice with Delete
+ * again. The mark's only road runs through the pulled tombstone (sync.ts's
+ * A2), so the delete reached the server — the shares have ended, with no if.
+ */
+const MARK_BROUGHT_BACK =
+  "This note was deleted somewhere else. Your text is back on the note. People you shared the note with no longer have access.";
 
 /**
  * True when this device holds the note as deleted: a delete waits to be
@@ -310,7 +317,12 @@ export function VaultNoteEditor({
       setSession(sessionRef.current);
       if (gone) {
         if (result.value.kind === "saved") {
-          aheadRef.current = deletedElsewhere;
+          // The save revived the note (the engine answers only after its
+          // commit). The screen's deletedElsewhere prop can be stale here:
+          // a read that started before the save lands after it and says
+          // deleted (N-2). aheadRef true holds the editor open until the
+          // fresh read arrives; the banner shows from now on.
+          aheadRef.current = true;
           setBroughtBack(true);
         }
         onRevived?.();
@@ -537,10 +549,16 @@ export function VaultNoteEditor({
         </div>
       )}
       {note?.marks.includes("edited-after-delete") && (
-        <div className="shrink-0 px-4 pt-3">
-          <MarkBanner
-            input={{ marks: ["edited-after-delete"], problems: [], unreadable: false, conflictCopy: false, pending: false, neverPush: false }}
-          />
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-pill-warning px-4 py-2 text-sm text-pill-warning-foreground"
+        >
+          <p className="min-w-0 flex-1">{MARK_BROUGHT_BACK}</p>
+          {onDeleteAgain && (
+            <Button variant="outline" size="sm" onClick={onDeleteAgain}>
+              Delete again
+            </Button>
+          )}
         </div>
       )}
       <textarea

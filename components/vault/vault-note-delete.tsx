@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { VaultClient } from "@/lib/vault/client";
 import type { SyncCode } from "@/lib/vault/sync";
+import { pokeSync } from "@/components/vault/sync-poke";
 
 /** What the delete asks of an open editor, so no typed text is lost and nothing writes the note again. */
 export interface EditorDeleteHandle {
@@ -96,6 +97,12 @@ export function VaultNoteDelete({
         return;
       }
       deleted = true;
+      // The delete commits into the store here; the sync that sends it is
+      // not part of this step (the header comment). If the user has left the
+      // note — or the vault section — nothing else asks for a run in time
+      // (fix N-1): poke the live runner, or sync this vault directly when
+      // no runner is mounted.
+      pokeSync(client, vaultId);
       onDeleted(onScreenRef.current);
     } catch {
       refuse(FAILED);
@@ -109,7 +116,7 @@ export function VaultNoteDelete({
 
   return (
     <Dialog open onOpenChange={(value) => (value || busy ? undefined : onClose())}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-sm" onOpenAutoFocus={(event) => event.preventDefault()}>
         <DialogTitle>Delete note</DialogTitle>
         <DialogDescription>{unsaved ? `${QUESTION} ${UNSAVED}` : QUESTION}</DialogDescription>
         {error !== null && (
@@ -123,7 +130,7 @@ export function VaultNoteDelete({
               {busy ? "Deleting…" : "Delete note"}
             </Button>
           )}
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
+          <Button variant="ghost" onClick={onClose} disabled={busy} autoFocus>
             Cancel
           </Button>
         </div>
