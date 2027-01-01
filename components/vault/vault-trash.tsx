@@ -177,9 +177,18 @@ export function VaultTrash({
       const result = await client.engine.removeFromTrash(vaultId, row.entryId);
       setPurge(null);
       if (!result.ok) {
+        if (result.code === "not-found") {
+          // The store already lost the copy: the row goes with this answer.
+          setRows((old) => (old === null ? old : old.filter((one) => one.entryId !== row.entryId)));
+        }
         toast(result.code === "not-found" ? "This copy is already gone." : "Not deleted. Try again. The copy stays in the trash.");
         return;
       }
+      // The row leaves on the purge's own answer, not on the reload that
+      // follows: on a full trash the reload is thrown away when the count
+      // changes and a second full read has to finish first (CI run
+      // 53177730392).
+      setRows((old) => (old === null ? old : old.filter((one) => one.entryId !== row.entryId)));
       toast("The copy was deleted for good.");
       reload();
     } finally {

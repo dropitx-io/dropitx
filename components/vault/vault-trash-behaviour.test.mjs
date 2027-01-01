@@ -619,15 +619,41 @@ test("T12: a failed read over a loaded trash keeps the rows and the banner carri
 });
 
 // The review's wrong-empty: a trash read that fails is not an empty trash.
+// The review's CI finding (run 53177730392): the row must leave the screen
+// when the purge answers, not when the reload that follows lands — on a full
+// trash the reload is thrown away when the count changes and a second full
+// read has to finish first. The reads are held below: the row leaves on the
+// purge's own answer alone.
+test("T13: a purge takes its row off the screen at once, even when the reload is held", async () => {
+  const world = await makeWorld("uid-t13");
+  await seedRealTrash(world, ["gone.md", "kept.md"]);
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  await ui.see(() => ui.shows("kept.md"), "the seeded rows are missing");
+  const real = world.client.trashViews.bind(world.client);
+  let releaseHeld = () => {};
+  world.client.trashViews = async (vaultId) => {
+    const result = await real(vaultId);
+    await new Promise((resolve) => {
+      releaseHeld = resolve;
+    });
+    return result;
+  };
+  await ui.pressNth("Delete forever", 0);
+  await ui.pressInConfirm("Delete forever");
+  await ui.see(() => !ui.shows("kept.md") && ui.shows("gone.md"), "the purged row stayed while the reload was held");
+  releaseHeld();
+  world.client.trashViews = real;
+  await ui.done();
+});
+
 test("T9: a trash read that fails says so with a Try again, never 'The trash is empty.'", async () => {
   const world = await makeWorld("uid-t9");
   await seedRealTrash(world, ["old.md"]);
   const real = world.client.trashViews.bind(world.client);
   world.client.trashViews = async () => {
-    console.log("WRAPPER CALLED");
     throw new TypeError("the trash read failed");
   };
-  console.log("WRAPPER ASSIGNED, client has:", typeof world.client.trashViews);
   const ui = await openScreen(world);
   await ui.pickFolder(":trash");
   await ui.see(() => ui.shows("Try again") && ui.shows("could not be read") && ui.shows("were not changed"), "no error with a Try again after a failed read");
