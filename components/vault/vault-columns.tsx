@@ -51,6 +51,7 @@ export function VaultColumns({
   onDeleted,
   onChanged,
   client,
+  offline,
 }: {
   vaultId: string;
   itemId: string | null;
@@ -70,6 +71,8 @@ export function VaultColumns({
   onDeleted?(): void;
   onChanged?(): void;
   client?: VaultClient | null;
+  /** The sync is offline (NEX-72): the editor names the unsent text and offers a copy. */
+  offline?: boolean;
 }) {
   const sync = useVaultSync();
   const [folder, setFolder] = useState<string | null>(null);
@@ -214,6 +217,7 @@ export function VaultColumns({
               onChanged={onChanged}
               copies={copies}
               knownIds={knownIds}
+              offline={offline}
             />
           )}
         </section>

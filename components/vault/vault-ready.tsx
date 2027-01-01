@@ -199,6 +199,7 @@ export function VaultReady({
           requestAll();
         }}
         client={client}
+        offline={syncState.kind === "offline"}
       />
       {dialogs}
       <NewNoteDialog

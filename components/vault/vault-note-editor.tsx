@@ -138,6 +138,7 @@ export function VaultNoteEditor({
   onRevived,
   onDeleteAgain,
   deleteRef,
+  offline = false,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -163,6 +164,8 @@ export function VaultNoteEditor({
   onDeleteAgain?(): void;
   /** What a delete of this note asks of the editor. */
   deleteRef?: RefObject<EditorDeleteHandle | null>;
+  /** The sync is offline: unsent text lives only in this browser (NEX-72). */
+  offline?: boolean;
 }) {
   const router = useRouter();
   const [session, setSession] = useState<EditorSession | null>(() =>
@@ -225,6 +228,9 @@ export function VaultNoteEditor({
   }, [draft, move]);
 
   const dirty = session !== null && draft !== session.savedBody;
+  // The unsent text (NEX-72): the draft, or a version this device has saved
+  // and not pushed. Offline, it lives only in this browser's store.
+  const holdsUnsent = dirty || (note?.pending ?? false);
 
   // A different note id is another session; the copy of a conflict move
   // carries the typing that happened while its save ran. A sync reload that
@@ -548,6 +554,18 @@ export function VaultNoteEditor({
     answer(true); // the queued save carries the rest
   };
 
+  /** The exact text on screen, saved to a file by the browser; nothing goes to the server (NEX-72). */
+  const saveCopy = (): void => {
+    if (session === null) return;
+    const blob = new Blob([session.head + draft], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = (note?.path ?? "note.md").split("/").pop() || "note.md";
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-rule px-4">
@@ -599,6 +617,17 @@ export function VaultNoteEditor({
               Delete again
             </Button>
           )}
+        </div>
+      )}
+      {offline && holdsUnsent && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-pill-warning px-4 py-2 text-sm text-pill-warning-foreground"
+        >
+          <p className="min-w-0 flex-1">This text is not sent yet. It lives only in this browser until the vault syncs.</p>
+          <Button variant="outline" size="sm" onClick={saveCopy}>
+            Save a copy
+          </Button>
         </div>
       )}
       <textarea

@@ -228,8 +228,8 @@ function fakeClient(saveImpl = () => ({ ok: true, value: { kind: "saved", count:
   return { client, saves };
 }
 
-function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
-  const state = { note, client, pause, vaultId };
+function editorMount(client, note, { pause = 60_000, vaultId = "v-id", offline = false } = {}) {
+  const state = { note, client, pause, vaultId, offline };
   const spies = { moved: [], done: 0 };
   const screen = mount(() =>
     VaultNoteEditor({
@@ -237,6 +237,7 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
       note: state.note,
       client: state.client,
       autosavePauseMs: state.pause,
+      offline: state.offline,
       onMoved: (copyId) => spies.moved.push(copyId),
       onDone: () => {
         spies.done += 1;
@@ -723,4 +724,58 @@ test("E13 (wired): no editor file reads or writes drafts or plain-text storage",
   assert.doesNotMatch(editor, /localStorage/, "the editor touches localStorage");
   assert.equal((editor.match(/autoComplete="off"/g) ?? []).length >= 2, true, "textarea and dialog path field");
   assert.match(editor, /spellCheck=\{false\}/, "spellcheck off");
+});
+// NEX-72: offline, the editor names the unsent text and the copy is a local
+// download of the exact text on screen — nothing goes to the server (the
+// E13 guard above says the editor keeps no draft storage of its own).
+test("E15 (NEX-72): offline, the editor names the unsent text and saves a copy as a download", async () => {
+  const downloads = [];
+  const blobs = [];
+  const originalCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    if (tag !== "a") return undefined;
+    const link = { href: null, download: null, click: () => downloads.push({ href: link.href, download: link.download }) };
+    return link;
+  };
+  const originalObjectURL = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return "blob:copy";
+  };
+  URL.revokeObjectURL = () => {};
+  try {
+    const view = { id: "n-x", text: SEED_TEXT, unreadable: false, path: "notes/plan.md", title: "Hello", tags: [], marks: [], pending: true, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
+    const { client } = fakeClient();
+    const editor = editorMount(client, view, { offline: true });
+    editor.screen.render();
+    assert.equal(
+      textOf(editor.screen.output).includes("It lives only in this browser until the vault syncs."),
+      true,
+      "the offline notice is missing",
+    );
+    editor.press("Save a copy");
+    assert.equal(downloads.length, 1, "the copy was not saved");
+    assert.equal(downloads[0].href, "blob:copy", "the copy is not a local download");
+    assert.equal(downloads[0].download, "plan.md", "the copy is not named after the note");
+    assert.equal(blobs.length, 1, "no blob was made");
+    assert.equal(await blobs[0].text(), SEED_TEXT, "the copy is not the text on screen");
+    // Online, or clean offline: no notice and no button.
+    const clean = editorMount(client, { ...view, pending: false }, {});
+    clean.screen.render();
+    assert.equal(textOf(clean.screen.output).includes("Save a copy"), false, "the notice shows without unsent text or offline");
+    clean.type("Typed.\n");
+    assert.equal(textOf(clean.screen.output).includes("Save a copy"), false, "the notice shows while online");
+    const dirtyOffline = editorMount(client, { ...view, pending: false }, { offline: true });
+    dirtyOffline.type("Typed.\n");
+    assert.equal(
+      textOf(dirtyOffline.screen.output).includes("Save a copy"),
+      true,
+      "a dirty editor offline does not offer the copy",
+    );
+  } finally {
+    globalThis.document.createElement = originalCreate;
+    URL.createObjectURL = originalObjectURL;
+    URL.revokeObjectURL = originalRevoke;
+  }
 });
