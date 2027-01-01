@@ -341,6 +341,13 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   assert.equal(flow.areas()[0].props.value, "Mine, then more.\nCarried.\n", "the typing is carried to the copy (fix 2)");
   flow.press("Save"); // lands on the copy, never a second copy of the old note
   await flush();
+  // The copy's save can still be in flight here (a loaded CI runner), and the
+  // read below must see its commit: wait for the second save outcome first.
+  assert.equal(
+    await until(() => outcomes.length === 2, 4000),
+    true,
+    `the copy's save did not settle (outcomes: ${JSON.stringify(outcomes)})`,
+  );
   assert.deepEqual(savedIds, [id, copyId]);
   assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
   assert.equal(server.history(vaultId, id).length, 2, "the old note gained no version");
