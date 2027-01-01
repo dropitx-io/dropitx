@@ -179,6 +179,8 @@ export function VaultNoteEditor({
   /** A save brought the note back and the screen's read has not caught up. */
   const aheadRef = useRef(false);
   const onGoneRef = useRef(onGone);
+  /** False once the editor left the screen. */
+  const onScreenRef = useRef(true);
   const [broughtBack, setBroughtBack] = useState(false);
 
   const dirty = session !== null && draft !== session.savedBody;
@@ -292,8 +294,11 @@ export function VaultNoteEditor({
         // saves (fix 2).
         setMove(result.value.copyId);
         resaveQueued.current = false;
-        onMoved?.(result.value.copyId);
-        router.replace(`/vault/${vaultId}/${result.value.copyId}`);
+        // A delete's save can end after the user left the note: do not pull them to the copy.
+        if (!forDelete || onScreenRef.current) {
+          onMoved?.(result.value.copyId);
+          router.replace(`/vault/${vaultId}/${result.value.copyId}`);
+        }
         if (gone) onRevived?.();
         return "moved";
       }
@@ -370,6 +375,13 @@ export function VaultNoteEditor({
       deleteRef.current = null;
     };
   });
+
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
 
   // Deleted while open: a clean editor closes; unsaved text keeps it open.
   useEffect(() => {

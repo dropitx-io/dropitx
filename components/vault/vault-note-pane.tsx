@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -51,6 +51,11 @@ export function VaultNotePane({
   /** The delete that is being asked about. */
   const [ask, setAsk] = useState<{ id: string; unsaved: boolean } | null>(null);
   const deleteRef = useRef<EditorDeleteHandle | null>(null);
+  /** The note the URL names now, for a delete that ends after the user moved on. */
+  const itemIdRef = useRef(itemId);
+  useEffect(() => {
+    itemIdRef.current = itemId;
+  });
   // The copy of a conflict move keeps the editor on it (R3); a note that is
   // gone on this device for the moment — loading, or deleted elsewhere —
   // never closes a dirty editor (R5, fixes 1 and 3). Another note does.
@@ -167,8 +172,13 @@ export function VaultNotePane({
           client={client}
           editor={deleteRef}
           onClose={() => setAsk(null)}
-          onDeleted={() => {
-            setAsk(null);
+          onDeleted={(onScreen) => {
+            if (onScreen) setAsk(null);
+            // The user left the note while the delete waited: close nothing, move nowhere, only read again.
+            if (!onScreen || itemIdRef.current !== ask.id) {
+              onChanged?.();
+              return;
+            }
             setEditing(false);
             onDeleted?.();
           }}

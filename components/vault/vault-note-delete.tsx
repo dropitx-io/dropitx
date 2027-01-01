@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { VaultClient } from "@/lib/vault/client";
@@ -54,12 +55,27 @@ export function VaultNoteDelete({
   client: VaultClient;
   editor: RefObject<EditorDeleteHandle | null>;
   onClose(): void;
-  onDeleted(): void;
+  /** `onScreen` is false when the user left the note while the delete waited. */
+  onDeleted(onScreen: boolean): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The save before the delete refused it: asking again would delete what the user has not seen. */
   const [stopped, setStopped] = useState(false);
+  /** False once the dialog left the screen: a delete can wait behind a slow sync. */
+  const onScreenRef = useRef(true);
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
+
+  /** Why nothing was deleted: in the dialog, or as a message when the user has left. */
+  const refuse = (text: string): void => {
+    if (onScreenRef.current) setError(text);
+    else toast(text);
+  };
 
   async function confirm(): Promise<void> {
     if (busy) return;
@@ -70,19 +86,19 @@ export function VaultNoteDelete({
     try {
       const stop = open === null ? null : await open.hold();
       if (stop !== null) {
-        setError(stop);
+        refuse(stop);
         setStopped(true);
         return;
       }
       const result = await client.engine.deleteNote(vaultId, noteId);
       if (!result.ok) {
-        setError(REFUSED[result.code] ?? FAILED);
+        refuse(REFUSED[result.code] ?? FAILED);
         return;
       }
       deleted = true;
-      onDeleted();
+      onDeleted(onScreenRef.current);
     } catch {
-      setError(FAILED);
+      refuse(FAILED);
     } finally {
       if (!deleted) {
         open?.release();
@@ -104,7 +120,7 @@ export function VaultNoteDelete({
         <div className="grid gap-2">
           {!stopped && (
             <Button variant="destructive" onClick={() => void confirm()} disabled={busy}>
-              Delete note
+              {busy ? "Deleting…" : "Delete note"}
             </Button>
           )}
           <Button variant="ghost" onClick={onClose} disabled={busy}>

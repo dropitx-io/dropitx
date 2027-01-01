@@ -110,6 +110,7 @@ runHooksOf(
 const { VaultReady } = await import("./vault-ready.tsx");
 const { Button } = await import("@/components/ui/button");
 const { Dialog } = await import("@/components/ui/dialog");
+const { VaultNotePane } = await import("./vault-note-pane.tsx");
 
 // --- a small tree renderer --------------------------------------------------
 
@@ -507,6 +508,8 @@ test("D5: when the save of the unsaved text makes a conflict copy, nothing is de
   await ui.see(() => ui.shows("Not deleted. This note changed on another device, so your text was saved as a copy."), "the reason");
   assert.equal((await record(world)).pendingDelete, null);
   assert.equal((await world.client.store.listItems(world.vaultId)).length, 2, "the note and the copy");
+  const copy = (await world.client.store.listItems(world.vaultId)).find((one) => one.id !== world.id);
+  assert.deepEqual(router.replaces, [`/vault/${world.vaultId}/${copy.id}`], "a user who stayed is moved to the copy");
   assert.equal((await world.client.store.listTrashInfo(world.vaultId)).length, trashBefore, "the delete added no trash copy");
   await ui.done();
 });
@@ -749,5 +752,151 @@ test("D19: after the delete, the armed browser Back save, the save on hide and t
   await ui.refresh();
   assert.equal(saves.length, savedBeforeDelete, "no save after the delete");
   assert.equal(serverRow(world).deleted, true);
+  await ui.done();
+});
+
+// --- the user leaves while the delete waits ---------------------------------
+
+const OTHER_TEXT = "---\npath: other.md\ndx-save-count: 1\n---\nOther.\n";
+
+/** Two notes on screen, and a delete that waits (as behind a slow sync) until `go()`. */
+async function slowDelete(uid, answer) {
+  const world = await makeWorld(uid);
+  const other = (await world.client.engine.createNote(world.vaultId, OTHER_TEXT)).value.id;
+  assert.ok((await world.client.engine.syncVault(world.vaultId)).ok);
+  const gate = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  const ran = Promise.withResolvers();
+  const real = world.client.engine.deleteNote.bind(world.client.engine);
+  world.client.engine.deleteNote = async (...args) => {
+    asked.resolve();
+    await gate.promise;
+    const result = answer ?? (await real(...args));
+    ran.resolve();
+    return result;
+  };
+  const ui = await openScreen(world);
+  const shown = () => findAll(ui.screen.output, VaultNotePane)[0]?.props.note?.id;
+  /** As the browser's Back or a row of the list: the URL names another note, or the vault alone. */
+  const goTo = async (id) => {
+    ui.state.itemId = id;
+    ui.render();
+    if (id !== null) await ui.see(() => shown() === id, "the other note never showed");
+  };
+  const go = async () => {
+    gate.resolve();
+    await ran.promise;
+  };
+  return { world, other, ui, goTo, go, asked: asked.promise };
+}
+
+test("D21: the user left the note while its delete waited: the note they type in stays, and nothing moves them", async () => {
+  const { world, other, ui, goTo, go, asked } = await slowDelete("uid-d21");
+  await ui.remove();
+  await asked;
+  ui.render();
+  assert.equal(ui.button("Deleting…")?.props.disabled, true, "the dialog says what it waits for");
+
+  await goTo(other);
+  await ui.press("Edit");
+  await ui.type("Typed elsewhere.\n");
+  await go();
+
+  await ui.see(() => ui.shows("Trash1") && !ui.shows("plan.md"), "the list and the trash count are read again");
+  await ui.refresh();
+  assert.deepEqual(router.replaces, [], "no jump away from the other note");
+  assert.equal(ui.areas()[0]?.props.value, "Typed elsewhere.\n", "the editor keeps the typed text");
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted, true, "the delete is still sent");
+  await ui.done();
+});
+
+test("D22: the user went back to the vault while the delete waited: nothing navigates", async () => {
+  const { ui, goTo, go, asked } = await slowDelete("uid-d22");
+  await ui.remove();
+  await asked;
+  await goTo(null);
+  await go();
+  await ui.see(() => ui.shows("Trash1") && !ui.shows("plan.md"), "the note leaves the list");
+  await ui.refresh();
+  assert.deepEqual(router.replaces, []);
+  await ui.done();
+});
+
+test("D23: the user left and came back to the note while its delete waited: text typed then is not dropped", async () => {
+  const { world, other, ui, goTo, go, asked } = await slowDelete("uid-d23");
+  await ui.remove();
+  await asked;
+  await goTo(other);
+  await goTo(world.id);
+  await ui.press("Edit");
+  await ui.type("Typed after coming back.\n");
+  await go();
+  await ui.see(() => ui.shows("Trash1"), "the delete ran");
+  await ui.refresh();
+  assert.deepEqual(router.replaces, []);
+  assert.equal(ui.areas()[0]?.props.value, "Typed after coming back.\n");
+  await ui.done();
+});
+
+test("D24: the delete ends before the other note is read: the URL already names it, so nothing navigates", async () => {
+  const { other, ui, go, asked } = await slowDelete("uid-d24");
+  await ui.remove();
+  await asked;
+  ui.state.itemId = other;
+  ui.render(); // the pane still shows the old note and its dialog
+  await go();
+  await ui.see(() => ui.shows("Trash1"), "the delete ran");
+  await ui.refresh();
+  assert.deepEqual(router.replaces, []);
+  await ui.done();
+});
+
+test("D25: a delete refused after the user left is still told", async () => {
+  const { world, other, ui, goTo, go, asked } = await slowDelete("uid-d25", { ok: false, code: "trash-full" });
+  await ui.remove();
+  await asked;
+  await goTo(other);
+  await go();
+  await ui.see(() => toasts.includes(FULL), `the reason (got ${JSON.stringify(toasts)})`);
+  assert.equal((await record(world)).pendingDelete, null);
+  await ui.done();
+});
+
+test("D26: the delete's own save makes a copy after the user left: they are not moved to it", async () => {
+  const world = await makeWorld("uid-d26");
+  const other = (await world.client.engine.createNote(world.vaultId, OTHER_TEXT)).value.id;
+  assert.ok((await world.client.engine.syncVault(world.vaultId)).ok);
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Mine.\n");
+  const device = await otherDevice(world);
+  assert.ok((await device.engine.saveNote(world.vaultId, world.id, "---\npath: plan.md\ndx-save-count: 2\n---\nTheirs.\n")).ok);
+  assert.ok((await device.engine.syncVault(world.vaultId)).ok);
+  await ui.pull();
+
+  const gate = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const realSave = world.client.engine.saveNote.bind(world.client.engine);
+  world.client.engine.saveNote = async (...args) => {
+    if (args[1] === world.id) {
+      started.resolve();
+      await gate.promise;
+    }
+    return realSave(...args);
+  };
+  await ui.remove();
+  await started.promise;
+  ui.state.itemId = other;
+  await ui.see(() => findAll(ui.screen.output, VaultNotePane)[0]?.props.note?.id === other, "the other note");
+  await ui.press("Edit");
+  await ui.type("Typed elsewhere.\n");
+  gate.resolve();
+
+  await ui.see(() => toasts.some((one) => one.startsWith("Not deleted. This note changed")), `the reason (got ${JSON.stringify(toasts)})`);
+  await ui.refresh();
+  assert.deepEqual(router.replaces, [], "no jump to the copy");
+  assert.equal(ui.areas()[0]?.props.value, "Typed elsewhere.\n");
+  assert.equal((await world.client.store.listItems(world.vaultId)).length, 3, "the note, its copy and the other note");
   await ui.done();
 });
