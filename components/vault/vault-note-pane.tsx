@@ -6,7 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { markName, noteMark } from "@/lib/vault/ui-marks";
 import type { MarkInput } from "@/lib/vault/ui-marks";
-import type { NoteTextView } from "@/lib/vault/read";
+import type { NoteTextView, NoteView } from "@/lib/vault/read";
 import type { VaultClient } from "@/lib/vault/client";
 import { Bar } from "@/components/app-shell/shell-skeleton";
 import { Button } from "@/components/ui/button";
@@ -32,6 +32,7 @@ export function VaultNotePane({
   itemId,
   onDeleted,
   onChanged,
+  copies,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -44,6 +45,8 @@ export function VaultNotePane({
   onDeleted?(): void;
   /** The note's state on this device is not what the screen read: read and sync again. */
   onChanged?(): void;
+  /** The notes that name this one under `dx-conflict-copy-of` (NEX-73): the copies of the open note. */
+  copies?: NoteView[] | null;
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
@@ -148,6 +151,24 @@ export function VaultNotePane({
           </Button>
         )}
       </header>
+      {note !== null && note.copyOf !== null && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-1.5 text-xs">
+          <span className="text-muted-foreground">Conflict copy of</span>
+          <Link href={`/vault/${vaultId}/${note.copyOf}`} className="min-w-0 truncate text-foreground underline underline-offset-2">
+            Open the original note
+          </Link>
+        </div>
+      )}
+      {copies !== undefined && copies !== null && copies.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-1.5 text-xs">
+          <span className="text-muted-foreground">Conflict copies:</span>
+          {copies.map((copy) => (
+            <Link key={copy.id} href={`/vault/${vaultId}/${copy.id}`} className="min-w-0 truncate underline underline-offset-2">
+              {copy.title || copy.path}
+            </Link>
+          ))}
+        </div>
+      )}
       {editing && client != null ? (
         <VaultNoteEditor
           vaultId={vaultId}
@@ -203,6 +224,7 @@ export function VaultNotePane({
             setEditing(false);
             onDeleted?.();
           }}
+          onUndo={onChanged}
         />
       )}
     </div>

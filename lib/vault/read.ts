@@ -26,7 +26,7 @@ import { modelValue } from "./frontmatter.ts";
 import type { FrontMatterModel } from "./frontmatter.ts";
 import { readNote } from "./note.ts";
 import type { NoteProblem } from "./note.ts";
-import type { StoredItem, SyncMark, VaultStore } from "./store.ts";
+import type { StoredItem, SyncMark, TrashInfo, VaultStore } from "./store.ts";
 import type { VaultCrypto } from "./sync.ts";
 
 export type ReadStop = "locked" | "account-changed";
@@ -67,6 +67,8 @@ export interface NoteView {
   pendingDelete: boolean;
   /** The front matter holds a string `dx-conflict-copy-of`: another device's edit kept as a copy (rule 11). Never read from the name or the title. */
   conflictCopy: boolean;
+  /** The id the `dx-conflict-copy-of` key names: the note this copy was kept for. Null when the note is not a copy. */
+  copyOf: string | null;
   /** This device's pending version is marked neverPush: it stays only on this device. */
   neverPush: boolean;
   updatedAt: number;
@@ -85,6 +87,8 @@ export interface NoteTextView {
   pendingDelete: boolean;
   /** The front matter holds a string `dx-conflict-copy-of` (rule 11). Never read from the name or the title. */
   conflictCopy: boolean;
+  /** The id the `dx-conflict-copy-of` key names: the note this copy was kept for. Null when the note is not a copy. */
+  copyOf: string | null;
   /** The pending version is marked neverPush: it stays only on this device. */
   neverPush: boolean;
   /** The problems the format module found in this note's properties (round 1, F10); empty for an unreadable note. */
@@ -113,15 +117,16 @@ function currentContainer(record: StoredItem): { blob: Uint8Array; dekWrapped: s
 }
 
 /** The (path, title, tags, conflict copy) of a decoded note text, as the format module reads them. Null when `readNote` cannot read the text (not UTF-8, or no readable note). */
-function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; conflictCopy: boolean; problems: NoteProblem[] } | null {
+function noteFacts(bytes: Uint8Array, id: string): { path: string | null; title: string; tags: string[]; conflictCopy: boolean; copyOf: string | null; problems: NoteProblem[] } | null {
   const read = readNote(bytes, id);
   if (!read.ok || read.saveCount === null || !read.saveCount.ok) return null;
   const model: FrontMatterModel | null = read.frontMatter;
   const tags = model === null ? [] : frontMatterTags(modelValue(model, "tags"));
   // Rule 11: the key only — a string value under `dx-conflict-copy-of`. Never the name, never the title.
   const copyValue = model === null ? undefined : modelValue(model, "dx-conflict-copy-of");
-  const conflictCopy = copyValue !== undefined && copyValue.kind === "string";
-  return { path: read.shownPath, title: read.title, tags, conflictCopy, problems: read.problems };
+  const copyOf = copyValue !== undefined && copyValue.kind === "string" ? copyValue.value : null;
+  const conflictCopy = copyOf !== null;
+  return { path: read.shownPath, title: read.title, tags, conflictCopy, copyOf, problems: read.problems };
 }
 
 /**
@@ -228,6 +233,7 @@ function unreadableView(record: StoredItem): NoteView {
     pending: record.pending !== null,
     pendingDelete: record.pendingDelete !== null,
     conflictCopy: false,
+    copyOf: null,
     neverPush: false,
     updatedAt: record.updatedAt,
     unreadable: true,
@@ -260,6 +266,7 @@ export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgres
               pending: record.pending !== null,
               pendingDelete: record.pendingDelete !== null,
               conflictCopy: facts.conflictCopy,
+              copyOf: facts.copyOf,
               neverPush: record.pending !== null && record.pending.neverPush,
               updatedAt: record.updatedAt,
               unreadable: false,
@@ -291,6 +298,7 @@ function unreadableTextView(record: StoredItem): NoteTextView {
     pending: record.pending !== null,
     pendingDelete: record.pendingDelete !== null,
     conflictCopy: false,
+    copyOf: null,
     neverPush: false,
     problems: [],
     unreadable: true,
@@ -319,6 +327,7 @@ export async function readNoteText(ctx: ReadContext, vaultId: string, id: string
             pending: record.pending !== null,
             pendingDelete: record.pendingDelete !== null,
             conflictCopy: facts.conflictCopy,
+            copyOf: facts.copyOf,
             neverPush: record.pending !== null && record.pending.neverPush,
             problems: facts.problems,
             unreadable: false,
@@ -346,5 +355,94 @@ export async function readWaitingDeletes(ctx: ReadContext, vaultId: string): Pro
     const records = await ctx.store.listItems(vaultId);
     ctx.check();
     return records.filter((record) => record.pendingDelete !== null).length;
+  });
+}
+
+/** One trash copy, as a page can show it: no bytes, no text — the text reads on demand (readTrashText). */
+export interface TrashEntryView {
+  entryId: string;
+  itemId: string;
+  /** The copy's own path, read from its front matter. Null when the copy does not open. */
+  path: string | null;
+  title: string;
+  /** The copy sits in the trash because a version kept aside made room (contract section 9), not because of a delete. */
+  keptAside: boolean;
+  /** The save count of that version. */
+  count: number;
+  /** ms. The copy is kept 30 days from this time. */
+  deletedAt: number;
+  /** True when the container does not open or its text is not a readable note: no text is shown for it. */
+  unreadable: boolean;
+}
+
+/** The text of one trash copy, opened on demand. An unreadable copy answers "" and must not reach an editor. */
+export interface TrashTextView {
+  entryId: string;
+  itemId: string;
+  text: string;
+  path: string | null;
+  title: string;
+  unreadable: boolean;
+}
+
+/** One trash copy as a view, or null when the copy left the trash while the read ran. */
+async function trashEntryView(ctx: ReadContext, vaultId: string, info: TrashInfo): Promise<TrashEntryView | null> {
+  const base = {
+    entryId: info.entryId,
+    itemId: info.itemId,
+    keptAside: info.label === "kept-aside",
+    count: info.count,
+    deletedAt: info.deletedAt,
+  };
+  try {
+    const entry = await ctx.store.getTrash(vaultId, info.entryId);
+    ctx.check();
+    if (entry === null) return null;
+    const plaintext = await openNote(ctx, entry.itemId, entry);
+    const facts = plaintext === null ? null : noteFacts(plaintext, entry.itemId);
+    return { ...base, path: facts === null ? null : facts.path, title: facts === null ? "" : facts.title, unreadable: facts === null };
+  } catch (error) {
+    if (error instanceof ReadStopped) throw error;
+    return { ...base, path: null, title: "", unreadable: true };
+  }
+}
+
+/** The trash of a vault as views, newest first. Opens every copy's front matter, a pool at a time; the texts wait for readTrashText. */
+export async function readTrashViews(ctx: ReadContext, vaultId: string): Promise<ReadResult<TrashEntryView[]>> {
+  return toReadResult(async () => {
+    const infos = await ctx.store.listTrashInfo(vaultId);
+    ctx.check();
+    const views: TrashEntryView[] = [];
+    await runPooled(infos, async (info) => {
+      const view = await trashEntryView(ctx, vaultId, info);
+      if (view !== null) views.push(view);
+    });
+    return views.sort((a, b) => b.deletedAt - a.deletedAt);
+  });
+}
+
+/** The text of one trash copy, or `not-found` when the vault has no such copy any more. A stop (locked, account-changed) is never "unreadable". */
+export async function readTrashText(ctx: ReadContext, vaultId: string, entryId: string): Promise<ReadResult<TrashTextView | { code: "not-found" }>> {
+  return toReadResult(async () => {
+    const entry = await ctx.store.getTrash(vaultId, entryId);
+    ctx.check();
+    if (entry === null) return { code: "not-found" as const };
+    let view: TrashTextView;
+    try {
+      const plaintext = await openNote(ctx, entry.itemId, entry);
+      const facts = plaintext === null ? null : noteFacts(plaintext, entry.itemId);
+      view = {
+        entryId: entry.entryId,
+        itemId: entry.itemId,
+        text: plaintext === null || facts === null ? "" : utf8Decode(plaintext),
+        path: facts === null ? null : facts.path,
+        title: facts === null ? "" : facts.title,
+        unreadable: plaintext === null || facts === null,
+      };
+    } catch (error) {
+      if (error instanceof ReadStopped) throw error;
+      view = { entryId: entry.entryId, itemId: entry.itemId, text: "", path: null, title: "", unreadable: true };
+    }
+    return view;
   });
 }
