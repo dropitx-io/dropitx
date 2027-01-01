@@ -236,7 +236,6 @@ export function VaultNotePane({
             setEditing(false);
             onDeleted?.();
           }}
-          onUndo={onChanged}
         />
       )}
     </div>
