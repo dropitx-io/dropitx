@@ -339,3 +339,12 @@ export async function readTrashCount(ctx: ReadContext, vaultId: string): Promise
     return entries.length;
   });
 }
+
+/** How many deletes of a vault wait to be pushed. The note views leave those notes out. */
+export async function readWaitingDeletes(ctx: ReadContext, vaultId: string): Promise<ReadResult<number>> {
+  return toReadResult(async () => {
+    const records = await ctx.store.listItems(vaultId);
+    ctx.check();
+    return records.filter((record) => record.pendingDelete !== null).length;
+  });
+}

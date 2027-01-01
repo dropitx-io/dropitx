@@ -1,0 +1,753 @@
+// Delete a note on the web (NEX-68), through the real screen: VaultReady with
+// its columns, list, tree, status line, note pane and editor. The engine's
+// delete rules live in sync.test.mjs; these tests hold what the screen does
+// around them.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import "fake-indexeddb/auto";
+import { mount, standIn, settle, findAll, textOf, runHooksOf } from "../../lib/test-support/component-harness.mjs";
+import { createFakeVaultServer } from "../../lib/vault/testing/fake-vault-server.ts";
+import { openVaultStore } from "../../lib/vault/indexeddb-store.ts";
+import { openVaultClient } from "../../lib/vault/client.ts";
+import { createSyncRunner } from "../../lib/vault/sync-runner.ts";
+import { encryptItem, decryptItem } from "../../lib/crypto/item.ts";
+import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.ts";
+
+// --- the page's edges, as stand-ins -----------------------------------------
+
+const toasts = [];
+const router = { replaces: [], pushes: [] };
+standIn("sonner", { toast: (message) => toasts.push(message) });
+standIn("next/navigation", {
+  useRouter: () => ({
+    replace: (url) => router.replaces.push(url),
+    push: (url) => router.pushes.push(url),
+    back() {},
+    prefetch() {},
+  }),
+});
+standIn("next/link", {
+  default: ({ href, children, ...rest }) => ({ type: "a", props: { href, children, ...rest } }),
+});
+standIn("@/lib/vault/app-adapters", {
+  createAppVaultCrypto: () => {
+    throw new Error("the test provides the crypto");
+  },
+  createAppSyncSession: () => {
+    throw new Error("the test provides the session");
+  },
+});
+let sync = { state: { kind: "idle" }, syncNow() {}, requestAll() {} };
+standIn("@/components/vault/use-vault-sync", {
+  VaultSyncProvider: ({ children }) => children,
+  useVaultSync: () => sync,
+});
+standIn("@/components/ui/dialog", {
+  Dialog: ({ children }) => children,
+  DialogContent: ({ children }) => children,
+  DialogTitle: ({ children }) => children,
+  DialogDescription: ({ children }) => children,
+});
+standIn("@/components/ui/popover", {
+  Popover: ({ children }) => children,
+  PopoverContent: ({ children }) => children,
+  PopoverTrigger: ({ children }) => children,
+});
+standIn("@/components/ui/button", {
+  Button: ({ children, onClick, disabled, ...rest }) => ({
+    type: "button",
+    props: { ...rest, onClick, disabled: disabled === true, children },
+  }),
+});
+
+// --- the browser surfaces a node process does not have ----------------------
+
+const docListeners = new Map();
+const winListeners = new Map();
+function track(map, type, fn) {
+  (map.get(type) ?? map.set(type, []).get(type)).push(fn);
+}
+function untrack(map, type, fn) {
+  const list = map.get(type);
+  const at = list ? list.indexOf(fn) : -1;
+  if (list && at !== -1) list.splice(at, 1);
+}
+globalThis.document = {
+  visibilityState: "visible",
+  addEventListener: (type, fn) => track(docListeners, type, fn),
+  removeEventListener: (type, fn) => untrack(docListeners, type, fn),
+};
+globalThis.window = {
+  addEventListener: (type, fn) => track(winListeners, type, fn),
+  removeEventListener: (type, fn) => untrack(winListeners, type, fn),
+  confirm: () => true,
+};
+const fire = (map, type) => {
+  for (const fn of [...(map.get(type) ?? [])]) fn({});
+};
+
+runHooksOf(
+  "components/vault/vault-ready.tsx",
+  "components/vault/vault-columns.tsx",
+  "components/vault/vault-note-pane.tsx",
+  "components/vault/vault-note-delete.tsx",
+  "components/vault/vault-note-editor.tsx",
+  "components/vault/vault-note-list.tsx",
+  "components/vault/vault-tree.tsx",
+  "components/vault/vault-switcher.tsx",
+  "components/vault/vault-dialogs.tsx",
+  "components/vault/vault-sync-status.tsx",
+  "components/vault/vault-gate-boxes.tsx",
+  "components/vault/note-marks.tsx",
+  "components/vault/note-reader.tsx",
+  "components/vault/use-note-tree.ts",
+  "components/vault/use-vault-data.ts",
+  "components/app-shell/use-dismiss.ts",
+  "components/app-shell/shell-skeleton.tsx",
+  "components/ui/button.tsx",
+  "components/team/settings-row.tsx",
+);
+const { VaultReady } = await import("./vault-ready.tsx");
+const { Button } = await import("@/components/ui/button");
+const { Dialog } = await import("@/components/ui/dialog");
+
+// --- a small tree renderer --------------------------------------------------
+
+/** The components whose own output the tests read. Each keeps its own hooks. */
+const EXPANDED = new Set([
+  "VaultColumns", "VaultTree", "VaultNoteList", "VaultSyncStatus", "VaultNotePane",
+  "VaultNoteDelete", "VaultNoteEditor", "MarkBanner", "MarkIcon",
+]);
+
+function renderTree(run) {
+  const instances = new Map();
+  const root = mount(run);
+  const tree = { output: null };
+  const expand = (node, path, seen) => {
+    if (Array.isArray(node)) return node.map((child, index) => expand(child, `${path}.${index}`, seen));
+    if (!node || typeof node !== "object" || !node.props) return node;
+    if (node.type === Dialog && node.props.open === false) return null;
+    if (typeof node.type === "function" && EXPANDED.has(node.type.name)) {
+      const key = `${path}/${node.type.name}:${node.key ?? ""}`;
+      let instance = instances.get(key);
+      if (instance === undefined) {
+        const holder = { props: node.props };
+        instance = { holder, mounted: mount(() => node.type(holder.props)) };
+        instances.set(key, instance);
+      } else {
+        instance.holder.props = node.props;
+        instance.mounted.render();
+      }
+      seen.add(key);
+      return { type: node.type, props: { ...node.props, children: expand(instance.mounted.output, key, seen) } };
+    }
+    return { type: node.type, props: { ...node.props, children: expand(node.props.children, `${path}.c`, seen) } };
+  };
+  tree.render = () => {
+    const seen = new Set();
+    root.render();
+    tree.output = expand(root.output, "root", seen);
+    // A component that left the screen runs its effect cleanups, as React does.
+    for (const [key, instance] of instances) {
+      if (seen.has(key)) continue;
+      instance.mounted.unmount();
+      instances.delete(key);
+    }
+    return tree.output;
+  };
+  tree.unmount = () => {
+    for (const instance of instances.values()) instance.mounted.unmount();
+    instances.clear();
+    root.unmount();
+  };
+  tree.render();
+  return tree;
+}
+
+// --- the world --------------------------------------------------------------
+
+function makeCrypto() {
+  return {
+    async seal(plaintext, meta) {
+      const { container, dataKey } = await encryptItem(plaintext, meta);
+      return { blob: container, dekWrapped: b64urlEncode(concatBytes(dataKey, new Uint8Array(28))) };
+    },
+    async open(blob, dekWrapped) {
+      const dataKey = b64urlDecode(dekWrapped).slice(0, 32);
+      return decryptItem(blob, dataKey);
+    },
+  };
+}
+
+function fakeSession(uid) {
+  const account = { user: 1, startedUid: uid };
+  return {
+    account,
+    unlocked: true,
+    capture() {
+      return account;
+    },
+    assert(guard) {
+      if (guard !== account) throw new Error("the account moved");
+    },
+    isUnlocked() {
+      return this.unlocked;
+    },
+  };
+}
+
+/** A client of one device. `net.offline` cuts its network. */
+async function makeClient(server, uid) {
+  const net = { offline: false };
+  const client = await openVaultClient({
+    uid,
+    currentUid: () => uid,
+    store: await openVaultStore(uid),
+    fetchFn: async (path, init) => {
+      if (net.offline) throw new TypeError("fetch failed");
+      return server.fetch(path, init);
+    },
+    crypto: makeCrypto(),
+    session: fakeSession(uid),
+    timeoutMs: 5000,
+  });
+  return { client, net };
+}
+
+const SEED_TEXT = "---\npath: plan.md\ndx-save-count: 1\n---\nBody.\n";
+
+async function makeWorld(uid) {
+  const server = createFakeVaultServer({ now: () => 1_000_000, writesPerMinute: Infinity });
+  const { client, net } = await makeClient(server, uid);
+  const vaultId = (await client.engine.createVault(null)).value.id;
+  const id = (await client.engine.createNote(vaultId, SEED_TEXT)).value.id;
+  assert.ok((await client.engine.syncVault(vaultId)).ok, "the seed sync failed");
+  return { server, client, net, vaultId, id, uid, crypto: makeCrypto() };
+}
+
+/** Another device of the same account: its own store, pulled up to date. */
+async function otherDevice(world) {
+  const { client } = await makeClient(world.server, `${world.uid}-device2`);
+  assert.ok((await client.engine.syncVaultList()).ok);
+  assert.ok((await client.engine.syncVault(world.vaultId)).ok);
+  return client;
+}
+
+/** Another tab of the same device: the same store. */
+async function otherTab(world) {
+  return (await makeClient(world.server, world.uid)).client;
+}
+
+async function deleteOn(client, world, { push }) {
+  assert.ok((await client.engine.deleteNote(world.vaultId, world.id)).ok, "the other delete failed");
+  if (push) assert.ok((await client.engine.syncVault(world.vaultId)).ok, "the other sync failed");
+}
+
+const textsIn = async (world, containers) => {
+  const out = [];
+  for (const one of containers) {
+    const opened = await world.crypto.open(one.blob, one.dekWrapped);
+    out.push(new TextDecoder().decode(opened.plaintext));
+  }
+  return out;
+};
+const trashTexts = async (world) => {
+  const infos = await world.client.store.listTrashInfo(world.vaultId);
+  const entries = [];
+  for (const info of infos) entries.push(await world.client.store.getTrash(world.vaultId, info.entryId));
+  return textsIn(world, entries);
+};
+const record = (world) => world.client.store.getItem(world.vaultId, world.id);
+/** Deleted on this device: a delete that waits, or the tombstone it became. */
+const isDeletedHere = async (world) => {
+  const here = await record(world);
+  return here.pendingDelete !== null || here.server.deleted === true;
+};
+const serverRow = (world) => world.server.state().get(world.vaultId).items.get(world.id);
+
+// A bounded wait for async outcomes (CI is slower than a dev laptop).
+const until = async (fn, ms = 4000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await fn()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return fn();
+};
+
+/** The real vault screen on one open note. */
+async function openScreen(world) {
+  const state = { itemId: world.id, reloadKey: 0 };
+  const reload = () => {
+    state.reloadKey += 1;
+  };
+  const runner = createSyncRunner({
+    // As the app's sync hook does: after the list sync, the ids this device has.
+    syncVaultList: async () => {
+      const listed = await world.client.engine.syncVaultList();
+      if (!listed.ok) return listed;
+      const vaults = await world.client.store.listVaults();
+      return { ok: true, value: vaults.map((vault) => vault.id) };
+    },
+    syncVault: (vaultId) => world.client.engine.syncVault(vaultId),
+    onState: (next) => {
+      if (next.kind === "synced") reload();
+    },
+  });
+  sync = {
+    get state() {
+      return runner.state();
+    },
+    syncNow: () => runner.syncNow(),
+    requestAll: () => runner.request(null),
+  };
+  router.replaces.length = 0;
+  toasts.length = 0;
+  const screen = renderTree(() =>
+    VaultReady({
+      variant: "vault",
+      vaultId: world.vaultId,
+      itemId: state.itemId,
+      uid: world.uid,
+      client: world.client,
+      currentVaultId: world.vaultId,
+      onSelectVault() {},
+      reload,
+      reloadKey: state.reloadKey,
+      onRetry() {},
+    }),
+  );
+  const render = () => {
+    screen.render();
+    // The app's router: after a delete the URL names the vault alone.
+    if (router.replaces.at(-1) === `/vault/${world.vaultId}`) state.itemId = null;
+  };
+  const see = async (fn, message) => {
+    const ok = await until(async () => {
+      render();
+      await settle();
+      return fn();
+    });
+    assert.equal(ok, true, `${message} — on screen: ${textOf(screen.output)}`);
+  };
+  const buttons = () => findAll(screen.output, Button);
+  const button = (label) => buttons().find((one) => textOf(one).trim() === label);
+  const shows = (words) => textOf(screen.output).includes(words);
+  const areas = () => findAll(screen.output, "textarea");
+  const press = async (label) => {
+    await see(() => button(label) !== undefined && !button(label).props.disabled, `no ${label} button to press`);
+    button(label).props.onClick();
+    render();
+  };
+  const type = async (value) => {
+    await see(() => areas().length === 1, "no editor to type in");
+    areas()[0].props.onChange({ target: { value } });
+    render();
+    render();
+  };
+  /** What the vault sync does when it pulls: the screen reads again. */
+  const refresh = async () => {
+    reload();
+    for (let round = 0; round < 40; round += 1) {
+      render();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
+  const pull = async () => {
+    assert.ok((await world.client.engine.syncVault(world.vaultId)).ok, "the pull failed");
+    await refresh();
+  };
+  const remove = async () => {
+    await press("Delete");
+    await press("Delete note");
+  };
+  const done = async () => {
+    await runner.flush();
+    screen.unmount();
+  };
+  await see(() => button("Edit") !== undefined, "the note never showed");
+  return { screen, state, see, button, shows, areas, press, type, render, refresh, pull, remove, done, runner };
+}
+
+const QUESTION = "Delete this note? A copy stays in the trash on this device for 30 days. If you shared the note with people, their access ends when the delete reaches the server, and restoring the note does not give it back.";
+const UNSAVED = "Your unsaved changes are saved into that copy first.";
+const DELETED = "This note was deleted.";
+const BROUGHT_BACK = "This note was deleted somewhere else. Your unsaved text brought it back.";
+const FULL = "Not deleted. The trash on this device could not take a copy (it may be full). The note is still here.";
+const UNREADABLE = "Not deleted. A version of this note on this device does not open, so it cannot be copied to the trash. The note is still here.";
+
+/** How often the note is saved from here on. */
+function watchSaves(world) {
+  const saves = [];
+  const real = world.client.engine.saveNote.bind(world.client.engine);
+  world.client.engine.saveNote = (...args) => {
+    saves.push(args[2]);
+    return real(...args);
+  };
+  return saves;
+}
+
+// --- delete from the screen -------------------------------------------------
+
+test("D1: Delete asks first; Cancel keeps the note; the confirm deletes it, counts one trash copy and leaves the list", async () => {
+  const world = await makeWorld("uid-d1");
+  const ui = await openScreen(world);
+  await ui.see(() => ui.shows("Trash0"), "the trash count at the start");
+
+  await ui.press("Delete");
+  await ui.see(() => ui.shows(QUESTION), "the confirm question");
+  assert.equal(ui.shows(UNSAVED), false);
+  await ui.press("Cancel");
+  await ui.see(() => !ui.shows(QUESTION), "the question closes");
+  assert.equal((await record(world)).pendingDelete, null, "Cancel deletes nothing");
+
+  await ui.remove();
+  await ui.see(() => router.replaces.includes(`/vault/${world.vaultId}`), "the screen leaves the note");
+  await ui.see(() => ui.shows("Trash1"), "the trash count");
+  await ui.see(() => ui.shows("No notes yet"), "the note left the list");
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted, true, "the delete reached the server by itself");
+  await ui.done();
+});
+
+test("D2: unsaved text goes into the trash copy, and the count is read again: two copies", async () => {
+  const world = await makeWorld("uid-d2");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Not saved yet.\n");
+
+  await ui.press("Delete");
+  await ui.see(() => ui.shows(QUESTION) && ui.shows(UNSAVED), "the question names the unsaved text");
+  await ui.press("Delete note");
+  await ui.see(() => ui.shows("Trash2"), "two trash copies: the typed text and the synced version");
+  const texts = await trashTexts(world);
+  assert.equal(texts.some((text) => text.includes("Not saved yet.")), true, "the typed text is in the trash");
+  assert.equal(texts.some((text) => text.includes("Body.")), true, "the synced version is in the trash");
+  await ui.done();
+});
+
+test("D3: a save in flight finishes before the delete, and typing is locked meanwhile", async () => {
+  const world = await makeWorld("uid-d3");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  const gate = Promise.withResolvers();
+  const order = [];
+  const realSave = world.client.engine.saveNote.bind(world.client.engine);
+  const realDelete = world.client.engine.deleteNote.bind(world.client.engine);
+  world.client.engine.saveNote = async (...args) => {
+    order.push("save starts");
+    await gate.promise;
+    const result = await realSave(...args);
+    order.push("save ends");
+    return result;
+  };
+  world.client.engine.deleteNote = (...args) => {
+    order.push("delete");
+    return realDelete(...args);
+  };
+  await ui.type("Typed.\n");
+  await ui.press("Save");
+  await ui.remove();
+  await ui.see(() => ui.areas()[0]?.props.readOnly === true, "typing is locked");
+  assert.deepEqual(order, ["save starts"]);
+  gate.resolve();
+  await ui.see(() => order.includes("delete"), "the delete runs after the save");
+  assert.deepEqual(order, ["save starts", "save ends", "delete"]);
+  await ui.see(() => ui.shows("Trash2"), "the saved text is in the trash");
+  await ui.done();
+});
+
+test("D20: text typed while a save runs is saved on top of it before the delete, not as a copy", async () => {
+  const world = await makeWorld("uid-d20");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  const gate = Promise.withResolvers();
+  const realSave = world.client.engine.saveNote.bind(world.client.engine);
+  world.client.engine.saveNote = async (...args) => {
+    await gate.promise;
+    return realSave(...args);
+  };
+  await ui.type("First.\n");
+  await ui.press("Save"); // in flight
+  await ui.type("First.\nSecond.\n");
+  await ui.remove();
+  gate.resolve();
+  await ui.see(() => router.replaces.includes(`/vault/${world.vaultId}`), "the delete goes through");
+  assert.equal((await world.client.store.listItems(world.vaultId)).length, 1, "no conflict copy");
+  assert.equal((await trashTexts(world)).some((text) => text.includes("Second.")), true, "the last typed text is in the trash");
+  await ui.done();
+});
+
+test("D4: when the unsaved text cannot be saved, nothing is deleted and the text stays", async () => {
+  const world = await makeWorld("uid-d4");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  world.client.engine.saveNote = async () => ({ ok: false, code: "internal" });
+  await ui.type("Only here.\n");
+  await ui.remove();
+  await ui.see(() => ui.shows("Not deleted. Your unsaved changes could not be saved. The note is still here."), "the reason");
+  assert.equal((await record(world)).pendingDelete, null);
+  await ui.press("Cancel");
+  assert.equal(ui.areas()[0].props.value, "Only here.\n");
+  assert.equal(ui.areas()[0].props.readOnly, false, "typing goes on");
+  await ui.done();
+});
+
+test("D5: when the save of the unsaved text makes a conflict copy, nothing is deleted", async () => {
+  const world = await makeWorld("uid-d5");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Mine.\n");
+  const device = await otherDevice(world);
+  assert.ok((await device.engine.saveNote(world.vaultId, world.id, "---\npath: plan.md\ndx-save-count: 2\n---\nTheirs.\n")).ok);
+  assert.ok((await device.engine.syncVault(world.vaultId)).ok);
+  await ui.pull();
+  const trashBefore = (await world.client.store.listTrashInfo(world.vaultId)).length; // the pull's own copy
+  await ui.remove();
+  await ui.see(() => ui.shows("Not deleted. This note changed on another device, so your text was saved as a copy."), "the reason");
+  assert.equal((await record(world)).pendingDelete, null);
+  assert.equal((await world.client.store.listItems(world.vaultId)).length, 2, "the note and the copy");
+  assert.equal((await world.client.store.listTrashInfo(world.vaultId)).length, trashBefore, "the delete added no trash copy");
+  await ui.done();
+});
+
+test("D6: a full trash refuses the delete, says so, and the note stays", async () => {
+  const world = await makeWorld("uid-d6");
+  const entries = [];
+  for (let i = 0; i < 1000; i += 1) {
+    entries.push({ entryId: `seed-${i}`, vaultId: world.vaultId, itemId: `other-${i}`, blob: new Uint8Array(16), dekWrapped: "seed", count: 1, deletedAt: 1_000_000 - i, tombstoneRevision: null });
+  }
+  await world.client.store.commit({ vaultId: world.vaultId, trash: entries });
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => ui.shows(FULL), "the full-trash text");
+  assert.equal((await record(world)).pendingDelete, null);
+  assert.deepEqual(router.replaces, []);
+  await ui.done();
+});
+
+test("D7: a version that does not open refuses the delete with its own text", async () => {
+  const world = await makeWorld("uid-d7");
+  assert.ok((await world.client.engine.saveNote(world.vaultId, world.id, "---\npath: plan.md\ndx-save-count: 2\n---\nNewer.\n")).ok);
+  const held = await record(world);
+  await world.client.store.commit({ vaultId: world.vaultId, items: [{ ...held, base: { blob: new Uint8Array(32), dekWrapped: held.base.dekWrapped } }] });
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => ui.shows(UNREADABLE), "the unreadable text");
+  assert.equal(ui.shows("it may be full"), false);
+  assert.equal((await record(world)).pendingDelete, null);
+  await ui.done();
+});
+
+// --- the sync after the delete ----------------------------------------------
+
+test("D8: offline, the delete is not shown as failed: the note is gone and the status line shows that it waits", async () => {
+  const world = await makeWorld("uid-d8");
+  const ui = await openScreen(world);
+  world.net.offline = true;
+  await ui.remove();
+  await ui.see(() => ui.shows("Offline. 1 changes wait in this vault."), "the delete waits in the status line");
+  assert.equal(ui.shows("Not deleted"), false);
+  assert.equal(ui.shows("No notes yet"), true);
+  assert.notEqual((await record(world)).pendingDelete, null);
+  await ui.done();
+});
+
+test("D9: a sync error after the delete is the sync's message, not a failed delete", async () => {
+  const world = await makeWorld("uid-d9");
+  const ui = await openScreen(world);
+  world.server.setFaults([{ kind: "answer", method: "DELETE", path: `/api/vaults/${world.vaultId}/items*`, status: 500, body: { code: "internal" } }]);
+  await ui.remove();
+  await ui.see(() => ui.shows("Sync did not finish.") && ui.shows("No notes yet"), "the sync's own message, and the note is gone");
+  assert.equal(ui.shows("Not deleted"), false);
+  await ui.done();
+});
+
+test("D10: another device changed the note: the delete is dropped, and the note is back in the list with the mark", async () => {
+  const world = await makeWorld("uid-d10");
+  const device = await otherDevice(world);
+  assert.ok((await device.engine.saveNote(world.vaultId, world.id, "---\npath: plan.md\ndx-save-count: 2\n---\nTheirs.\n")).ok);
+  assert.ok((await device.engine.syncVault(world.vaultId)).ok);
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => ui.shows("Not deleted") && ui.shows("plan.md"), "the note is back with its mark");
+  assert.equal((await record(world)).pendingDelete, null);
+  assert.equal(serverRow(world).deleted, false);
+  await ui.done();
+});
+
+// --- deleted somewhere else -------------------------------------------------
+
+test("D11: deleted on another device while it is read: the screen says so, with no Edit and no Delete", async () => {
+  const world = await makeWorld("uid-d11");
+  const ui = await openScreen(world);
+  await deleteOn(await otherDevice(world), world, { push: true });
+  await ui.pull();
+  await ui.see(() => ui.shows(DELETED), "the deleted text");
+  assert.equal(ui.button("Edit"), undefined);
+  assert.equal(ui.button("Delete"), undefined);
+  await ui.done();
+});
+
+for (const [name, where] of [["another device", "device"], ["another tab", "tab"]]) {
+  test(`D12 (${where}): deleted in ${name} with a clean editor: it closes and never saves`, async () => {
+    const world = await makeWorld(`uid-d12-${where}`);
+    const ui = await openScreen(world);
+    await ui.press("Edit");
+    const saves = watchSaves(world);
+    if (where === "device") {
+      await deleteOn(await otherDevice(world), world, { push: true });
+      await ui.pull();
+    } else {
+      await deleteOn(await otherTab(world), world, { push: false });
+      await ui.refresh();
+    }
+    await ui.see(() => ui.shows(DELETED) && ui.areas().length === 0, "the editor closed");
+    assert.equal(ui.button("Delete"), undefined);
+    fire(winListeners, "pagehide");
+    fire(winListeners, "popstate");
+    assert.deepEqual(saves, []);
+    await ui.done();
+  });
+}
+
+test("D13: Save on a clean editor after a delete in another tab, before the screen read again, saves nothing", async () => {
+  const world = await makeWorld("uid-d13");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  const saves = watchSaves(world);
+  await deleteOn(await otherTab(world), world, { push: false });
+  await ui.press("Save");
+  await ui.see(() => ui.shows(DELETED), "the deleted text");
+  assert.deepEqual(saves, []);
+  assert.equal(await isDeletedHere(world), true);
+  await ui.done();
+});
+
+test("D14: unsaved text brings the note back and says so; Delete again before the push moves that text to the trash", async () => {
+  const world = await makeWorld("uid-d14");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Still typing.\n");
+  await deleteOn(await otherDevice(world), world, { push: true });
+  await ui.pull();
+  assert.equal(ui.areas()[0].props.value, "Still typing.\n", "the editor stays with the text");
+  world.net.offline = true; // the push of the revival has to wait
+  await ui.press("Save");
+  await ui.see(() => ui.shows(BROUGHT_BACK), "the notice");
+  assert.equal(ui.shows("If that delete reached the server, people you shared the note with no longer have access."), true);
+  assert.equal((await record(world)).server.deleted, true, "the server state here is still the tombstone");
+
+  await ui.press("Delete again");
+  await ui.see(() => ui.shows(QUESTION), "the same question");
+  await ui.press("Delete note");
+  await ui.see(() => router.replaces.includes(`/vault/${world.vaultId}`), "the screen leaves the note");
+  assert.equal((await record(world)).pending, null);
+  assert.equal((await trashTexts(world)).some((text) => text.includes("Still typing.")), true, "the text is in the trash");
+  world.net.offline = false;
+  ui.runner.syncNow();
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted, true);
+  await ui.done();
+});
+
+test("D15: Delete again after the brought-back text was pushed deletes the live note and keeps the text in the trash", async () => {
+  const world = await makeWorld("uid-d15");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Still typing.\n");
+  await deleteOn(await otherDevice(world), world, { push: true });
+  await ui.pull();
+  await ui.press("Save");
+  await ui.see(() => ui.shows(BROUGHT_BACK), "the notice");
+  await ui.see(() => serverRow(world).deleted === false, "the revival reached the server");
+  await ui.runner.flush();
+  await ui.refresh();
+  assert.equal(ui.areas().length, 1, "the editor stays open on the note that is back");
+
+  await ui.press("Delete again");
+  await ui.press("Delete note");
+  await ui.see(() => router.replaces.includes(`/vault/${world.vaultId}`), "the screen leaves the note");
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted, true);
+  assert.equal((await trashTexts(world)).some((text) => text.includes("Still typing.")), true, "the text is in the trash");
+  await ui.done();
+});
+
+test("D16: deleted in another tab with unsaved text: the save brings the note back and says so", async () => {
+  const world = await makeWorld("uid-d16");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Still typing.\n");
+  await deleteOn(await otherTab(world), world, { push: false });
+  fire(winListeners, "pagehide"); // the save on hide, with no reload in between
+  await ui.see(() => ui.shows(BROUGHT_BACK), "the notice");
+  await ui.runner.flush();
+  const kept = await record(world);
+  assert.equal(kept.pendingDelete, null);
+  assert.equal(kept.server.deleted, false, "the note is live");
+  assert.equal((await textsIn(world, [kept.pending ?? kept.base]))[0].includes("Still typing."), true, "with the typed text");
+  await ui.done();
+});
+
+test("D17: deleted in another tab when the typed text cannot land on the note: it is kept as a copy and the screen says why", async () => {
+  const world = await makeWorld("uid-d17");
+  assert.ok((await world.client.engine.saveNote(world.vaultId, world.id, "---\npath: plan.md\ndx-save-count: 2\n---\nNot pushed.\n")).ok);
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Typed after.\n");
+  await deleteOn(await otherTab(world), world, { push: false });
+  await ui.press("Save");
+  await ui.see(() => toasts.includes("This note was deleted somewhere else. Your text was saved as a copy."), `the toast (got ${JSON.stringify(toasts)})`);
+  assert.equal(await isDeletedHere(world), true, "the note stays deleted");
+  await ui.done();
+});
+
+test("D18: a delete that this device has not pulled yet: after the push the open editor shows that the edits were kept", async () => {
+  const world = await makeWorld("uid-d18");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Still typing.\n");
+  await deleteOn(await otherDevice(world), world, { push: true });
+  await ui.press("Save");
+  await ui.pull();
+  await ui.see(() => ui.areas().length === 1 && ui.shows("This note was edited on this device after another device deleted it. The edits are kept."), "the mark in the editor");
+  await ui.done();
+});
+
+// --- the armed saves after a delete -----------------------------------------
+
+test("D19: after the delete, the armed browser Back save, the save on hide and the typed text never write the note again", async () => {
+  const world = await makeWorld("uid-d19");
+  const ui = await openScreen(world);
+  await ui.press("Edit");
+  await ui.type("Typed, then deleted.\n"); // arms the Back save
+  const saves = watchSaves(world);
+  const realDelete = world.client.engine.deleteNote.bind(world.client.engine);
+  let savedBeforeDelete = null;
+  const fired = Promise.withResolvers();
+  world.client.engine.deleteNote = async (...args) => {
+    savedBeforeDelete = saves.length;
+    const result = await realDelete(...args);
+    // The worst moment: the delete is done and the editor is still mounted.
+    fire(winListeners, "popstate");
+    fire(winListeners, "pagehide");
+    globalThis.document.visibilityState = "hidden";
+    fire(docListeners, "visibilitychange");
+    globalThis.document.visibilityState = "visible";
+    fired.resolve();
+    return result;
+  };
+  await ui.remove();
+  // No render until the delete has run: the armed saves then still hold the
+  // dirty draft of before the delete's own save, the case the lock is for.
+  await fired.promise;
+  await ui.see(() => router.replaces.includes(`/vault/${world.vaultId}`), "the screen leaves the note");
+  fire(winListeners, "popstate");
+  fire(winListeners, "pagehide");
+  await ui.runner.flush();
+  await ui.refresh();
+  assert.equal(saves.length, savedBeforeDelete, "no save after the delete");
+  assert.equal(serverRow(world).deleted, true);
+  await ui.done();
+});

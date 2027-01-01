@@ -38,6 +38,7 @@ export function VaultColumns({
   vaults,
   notes,
   trashCount,
+  waitingDeletes = 0,
   note,
   noteMissing,
   progress,
@@ -46,6 +47,8 @@ export function VaultColumns({
   onCreateNote,
   onSelectVault,
   onRegisterLeaveGate,
+  onDeleted,
+  onChanged,
   client,
 }: {
   vaultId: string;
@@ -53,6 +56,8 @@ export function VaultColumns({
   vaults: VaultView[];
   notes: NoteView[] | null;
   trashCount: number | null;
+  /** Deletes that wait to be pushed: their notes are not in `notes`. */
+  waitingDeletes?: number;
   note: NoteTextView | null;
   noteMissing: boolean;
   progress: { done: number; total: number } | null;
@@ -61,6 +66,8 @@ export function VaultColumns({
   onCreateNote?(): void;
   onSelectVault(id: string): void;
   onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
+  onDeleted?(): void;
+  onChanged?(): void;
   client?: VaultClient | null;
 }) {
   const sync = useVaultSync();
@@ -81,7 +88,7 @@ export function VaultColumns({
     return node === null ? [] : notesIn(node);
   }, [tree, folder, notes]);
   const folderName = folder === null ? "All notes" : (folder.split("/").pop() ?? folder);
-  const waiting = (notes ?? []).filter((view) => view.pending || view.pendingDelete).length;
+  const waiting = (notes ?? []).filter((view) => view.pending || view.pendingDelete).length + waitingDeletes;
   const switcher = (
     <VaultSwitcher
       vaults={vaults}
@@ -185,6 +192,9 @@ export function VaultColumns({
               noteMissing={noteMissing}
               client={client}
               onRegisterLeaveGate={onRegisterLeaveGate}
+              itemId={itemId}
+              onDeleted={onDeleted}
+              onChanged={onChanged}
             />
           )}
         </section>

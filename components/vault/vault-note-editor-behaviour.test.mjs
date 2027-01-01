@@ -103,7 +103,8 @@ function armAbort() {
       const originalObjectStore = txProto.objectStore;
       txProto.objectStore = function (...args) {
         const store = originalObjectStore.apply(this, args);
-        if (abortNext) {
+        // The commit, not a read: a save reads the record before it writes.
+        if (abortNext && this.mode === "readwrite") {
           abortNext = false;
           this.abort();
         }

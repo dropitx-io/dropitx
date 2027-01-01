@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -11,14 +11,16 @@ import type { VaultClient } from "@/lib/vault/client";
 import { Bar } from "@/components/app-shell/shell-skeleton";
 import { Button } from "@/components/ui/button";
 import { NoteReader } from "@/components/vault/note-reader";
+import { VaultNoteDelete } from "@/components/vault/vault-note-delete";
+import type { EditorDeleteHandle } from "@/components/vault/vault-note-delete";
 import { VaultNoteEditor } from "@/components/vault/vault-note-editor";
 
 /**
  * The note column below its 40px head: Back (a link to the vault, below
  * 1024 only), the path as folders › file in mono 13px with the mark's name
- * after it when the note has one (round 1, F5), Edit at the right — then
- * the editor, the note in Read, the not-found box, or flat bars while it
- * opens.
+ * after it when the note has one (round 1, F5), Edit and Delete at the
+ * right — then the editor, the note in Read, the deleted or not-found box,
+ * or flat bars while it opens.
  */
 export function VaultNotePane({
   vaultId,
@@ -26,29 +28,39 @@ export function VaultNotePane({
   noteMissing,
   client,
   onRegisterLeaveGate,
+  itemId,
+  onDeleted,
+  onChanged,
 }: {
   vaultId: string;
   note: NoteTextView | null;
   noteMissing: boolean;
   client?: VaultClient | null;
   onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
+  /** The note the URL names: tells "deleted while open" from a note still loading. */
+  itemId?: string | null;
+  /** This pane deleted the note. */
+  onDeleted?(): void;
+  /** The note's state on this device is not what the screen read: read and sync again. */
+  onChanged?(): void;
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
-  const [previousId, setPreviousId] = useState<string | null>(note?.id ?? null);
+  /** The last note this pane showed. */
+  const [shownId, setShownId] = useState<string | null>(note?.id ?? null);
+  /** The delete that is being asked about. */
+  const [ask, setAsk] = useState<{ id: string; unsaved: boolean } | null>(null);
+  const deleteRef = useRef<EditorDeleteHandle | null>(null);
   // The copy of a conflict move keeps the editor on it (R3); a note that is
   // gone on this device for the moment — loading, or deleted elsewhere —
   // never closes a dirty editor (R5, fixes 1 and 3). Another note does.
-  if ((note?.id ?? null) !== previousId) {
-    setPreviousId(note?.id ?? null);
-    if (note === null) {
-      // a load in flight: keep the editor as it is
-    } else if (note.id === movedTo) {
-      setMovedTo(null);
-    } else {
+  if (note !== null && note.id !== shownId) {
+    setShownId(note.id);
+    if (note.id !== movedTo) {
       setEditing(false);
-      setMovedTo(null);
+      setAsk(null);
     }
+    setMovedTo(null);
   }
   const parts = note !== null && note.path !== null ? note.path.split("/") : [];
   const folders = parts.slice(0, -1).join(" › ");
@@ -68,7 +80,14 @@ export function VaultNotePane({
           const mark = noteMark(input);
           return mark === null ? null : markName(mark);
         })();
-  const canEdit = note !== null && !note.unreadable && client != null;
+  const deleted = note !== null ? note.pendingDelete : noteMissing && shownId !== null && shownId === itemId;
+  const canEdit = note !== null && !note.unreadable && client != null && !deleted;
+  const canDelete = note !== null && !note.unreadable && client != null && (!deleted || editing);
+  const askDelete = (id: string): void => setAsk({ id, unsaved: deleteRef.current?.unsaved() ?? false });
+  const gone = (): void => {
+    setEditing(false);
+    onChanged?.();
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -94,6 +113,16 @@ export function VaultNotePane({
             Edit
           </Button>
         )}
+        {canDelete && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className={cn("h-8 shrink-0 px-2", (editing || !canEdit) && "ml-auto")}
+            onClick={() => askDelete(note.id)}
+          >
+            Delete
+          </Button>
+        )}
       </header>
       {editing && client != null ? (
         <VaultNoteEditor
@@ -103,7 +132,18 @@ export function VaultNotePane({
           onMoved={setMovedTo}
           onDone={() => setEditing(false)}
           onRegisterLeaveGate={onRegisterLeaveGate}
+          deletedElsewhere={deleted}
+          onGone={gone}
+          onRevived={onChanged}
+          onDeleteAgain={() => {
+            if (shownId !== null) askDelete(shownId);
+          }}
+          deleteRef={deleteRef}
         />
+      ) : deleted ? (
+        <div className="grid flex-1 place-items-center p-6">
+          <p className="text-sm text-muted-foreground">This note was deleted.</p>
+        </div>
       ) : note !== null ? (
         <NoteReader view={note} />
       ) : noteMissing ? (
@@ -117,6 +157,22 @@ export function VaultNotePane({
             <Bar key={index} className={cn("block", width)} />
           ))}
         </div>
+      )}
+      {ask !== null && client != null && (
+        <VaultNoteDelete
+          key={ask.id}
+          vaultId={vaultId}
+          noteId={ask.id}
+          unsaved={ask.unsaved}
+          client={client}
+          editor={deleteRef}
+          onClose={() => setAsk(null)}
+          onDeleted={() => {
+            setAsk(null);
+            setEditing(false);
+            onDeleted?.();
+          }}
+        />
       )}
     </div>
   );

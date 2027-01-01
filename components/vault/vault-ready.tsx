@@ -168,6 +168,7 @@ export function VaultReady({
         vaults={data.vaults ?? []}
         notes={data.notes}
         trashCount={data.trashCount}
+        waitingDeletes={data.waitingDeletes}
         note={data.note}
         noteMissing={data.noteMissing}
         progress={data.progress}
@@ -181,6 +182,15 @@ export function VaultReady({
         onSelectVault={guardedSelect}
         onRegisterLeaveGate={(gate) => {
           leaveGateRef.current = gate;
+        }}
+        onDeleted={() => {
+          reload();
+          requestAll();
+          router.replace(`/vault/${vaultId}`);
+        }}
+        onChanged={() => {
+          reload();
+          requestAll();
         }}
         client={client}
       />

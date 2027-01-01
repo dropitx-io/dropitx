@@ -49,6 +49,11 @@ interface TrashFor {
   count: number | null;
 }
 
+interface WaitingFor {
+  vaultId: string;
+  count: number;
+}
+
 interface NoteFor {
   vaultId: string;
   itemId: string;
@@ -59,6 +64,8 @@ export interface VaultDataState {
   vaults: VaultView[] | null;
   notes: NoteView[] | null;
   trashCount: number | null;
+  /** Deletes of the current vault that wait to be pushed. */
+  waitingDeletes: number;
   note: NoteTextView | null;
   /** The open note's id answered `not-found`. */
   noteMissing: boolean;
@@ -78,6 +85,7 @@ export function useVaultData(
   const [notesFor, setNotesFor] = useState<NotesFor | null>(null);
   const [trashFor, setTrashFor] = useState<TrashFor | null>(null);
   const [noteFor, setNoteFor] = useState<NoteFor | null>(null);
+  const [waitingFor, setWaitingFor] = useState<WaitingFor | null>(null);
   const [progress, setProgress] = useState<NoteProgress | null>(null);
   const runs = useRef({ vaults: 0, notes: 0, note: 0 });
   // What the read that threw was made for: a reload or a new client clears it.
@@ -146,6 +154,13 @@ export function useVaultData(
     }, () => {
       if (live) setThrown({ client, reloadKey });
     });
+    void client.waitingDeletes(vaultId).then((result) => {
+      if (!live || myRun !== runs.current.notes) return;
+      // A refused read is handled by the reads above; nothing waits to be shown.
+      setWaitingFor({ vaultId, count: result.ok ? result.value : 0 });
+    }, () => {
+      if (live) setThrown({ client, reloadKey });
+    });
     return () => {
       live = false;
     };
@@ -181,9 +196,10 @@ export function useVaultData(
   // The views of a resource that is not the current one any more never show.
   const notes = notesFor !== null && notesFor.vaultId === vaultId && vaultId !== null ? notesFor.views : null;
   const trashCount = trashFor !== null && trashFor.vaultId === vaultId && vaultId !== null ? trashFor.count : null;
+  const waitingDeletes = waitingFor !== null && waitingFor.vaultId === vaultId && vaultId !== null ? waitingFor.count : 0;
   const note = noteFor !== null && noteFor.vaultId === vaultId && noteFor.itemId === itemId && itemId !== null ? noteFor.view : null;
   const noteMissing = noteFor !== null && noteFor.vaultId === vaultId && noteFor.itemId === itemId && itemId !== null && noteFor.view === null;
 
   const failed = thrown !== null && thrown.client === client && thrown.reloadKey === reloadKey;
-  return { vaults, notes, trashCount, note, noteMissing, progress: vaultId !== null ? progress : null, failed };
+  return { vaults, notes, trashCount, waitingDeletes, note, noteMissing, progress: vaultId !== null ? progress : null, failed };
 }
