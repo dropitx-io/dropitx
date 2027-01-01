@@ -566,8 +566,55 @@ test("T8b: the panel keeps the open row's text when an earlier Open answers last
   gate["Older text."].resolve();
   await ui.see(() => trashed().length === 1 && trashed()[0].props.value.includes("Older text."), "the second row did not show its own text");
   gate["Plain text."].resolve();
-  await ui.see(() => trashed().length === 1, "the panel vanished");
-  console.log("T8-BASE values:", JSON.stringify(findAll(ui.screen.output, "textarea").map((t) => t.props.value)));
+  await ui.see(() => trashed().length === 1 && trashed()[0].props.value.includes("Older text."), "the first copy's late answer replaced the second row's text");
+  await ui.done();
+});
+
+// The review's P2, empty road: the trash was open and empty, then the read
+// fails — an empty screen must not read as "gone for good".
+test("T11: a failed read over an empty trash shows the error, never 'The trash is empty.'", async () => {
+  const world = await makeWorld("uid-t11");
+  const real = world.client.trashViews.bind(world.client);
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  // The trash really is empty first: the honest empty state shows.
+  await ui.see(() => ui.shows("The trash is empty."), "the empty state did not show");
+  // Then a note lands in the trash (the count changes, the screen re-reads)
+  // and that read fails: the same screen must not keep saying empty.
+  world.client.trashViews = async () => {
+    throw new TypeError("the trash read failed");
+  };
+  await seedRealTrash(world, ["old.md"]);
+  await ui.refresh();
+  await ui.see(() => ui.shows("Try again"), "no error box on the failed read");
+  assert.equal(ui.shows("The trash is empty."), false, "an empty trash over a failed read");
+  world.client.trashViews = real;
+  await ui.press("Try again");
+  await ui.see(() => ui.shows("old.md"), "Try again did not bring the copy back");
+  await ui.done();
+});
+
+// The review's P2, kept-rows road: rows on screen, then the read fails — the
+// rows stay and the banner carries its own Try again.
+test("T12: a failed read over a loaded trash keeps the rows and the banner carries a Try again", async () => {
+  const world = await makeWorld("uid-t12");
+  await seedRealTrash(world, ["old.md"]);
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  await ui.see(() => ui.shows("old.md"), "the copy is missing");
+  const real = world.client.trashViews.bind(world.client);
+  world.client.trashViews = async () => {
+    throw new TypeError("the trash read failed");
+  };
+  // Another copy lands in the trash (the count changes, the screen re-reads)
+  // and that read fails: the rows stay and the banner says so.
+  await seedRealTrash(world, ["kept.md"]);
+  await ui.refresh();
+  await ui.see(() => ui.shows("old.md"), "the rows did not stay");
+  await ui.see(() => ui.shows("A read failed just now"), "no banner");
+  assert.notEqual(findAll(ui.screen.output, Button).find((one) => textOf(one).trim() === "Try again"), undefined, "no Try again on the banner");
+  assert.equal(ui.shows("The trash is empty."), false, "a kept-rows failure looks empty");
+  world.client.trashViews = real;
   await ui.done();
 });
 
@@ -577,11 +624,13 @@ test("T9: a trash read that fails says so with a Try again, never 'The trash is 
   await seedRealTrash(world, ["old.md"]);
   const real = world.client.trashViews.bind(world.client);
   world.client.trashViews = async () => {
+    console.log("WRAPPER CALLED");
     throw new TypeError("the trash read failed");
   };
+  console.log("WRAPPER ASSIGNED, client has:", typeof world.client.trashViews);
   const ui = await openScreen(world);
   await ui.pickFolder(":trash");
-  await ui.see(() => ui.shows("Try again") && ui.shows("could not be read"), "no error with a Try again after a failed read");
+  await ui.see(() => ui.shows("Try again") && ui.shows("could not be read") && ui.shows("were not changed"), "no error with a Try again after a failed read");
   assert.equal(ui.shows("The trash is empty."), false, "a failed read looks like an empty trash");
   // The read works again: Try again brings the rows back.
   world.client.trashViews = real;

@@ -163,6 +163,9 @@ export function VaultNotePane({
                 Open the original note
               </Link>
             </>
+          ) : knownIds === undefined ? (
+            // The vault's notes are still loading: say neither way yet.
+            <span className="text-muted-foreground">This is a conflict copy.</span>
           ) : (
             <span className="text-muted-foreground">Conflict copy. The original note is not in this vault any more.</span>
           )}

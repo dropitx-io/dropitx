@@ -1072,3 +1072,29 @@ test("D33 (NEX-73 review): an Undo whose restore throws still answers", async ()
   await ui.see(() => toasts.some((one) => one.includes("Not restored")), `the thrown undo answered (got ${JSON.stringify(toasts)})`);
   await ui.done();
 });
+
+// The review's P1: while the notes list is still loading, a conflict copy
+// must not claim the original is gone. The copy is made at the engine level,
+// the list read is held before the screen opens, then the copy's pane is
+// opened by id.
+test("D34 (NEX-73 review): a conflict copy says nothing about the original while the list loads", async () => {
+  const world = await makeWorld("uid-d34");
+  const other = await otherDevice(world);
+  const edited = "---\npath: plan.md\ndx-save-count: 2\n---\nChanged elsewhere.\n";
+  assert.ok((await other.engine.saveNote(world.vaultId, world.id, edited)).ok, "the other device's save failed");
+  assert.ok((await other.engine.syncVault(world.vaultId)).ok, "the other device's push failed");
+  // This device pulls the other's edit, then saves written on its own stale
+  // read: the engine keeps both texts as a conflict copy.
+  assert.ok((await world.client.engine.syncVault(world.vaultId)).ok, "the pull failed");
+  const saved = await world.client.engine.saveNote(world.vaultId, world.id, SEED_TEXT, { text: SEED_TEXT });
+  assert.ok(saved.ok && saved.value.kind === "conflict-copy", "the local save did not make a conflict copy");
+  const copyId = saved.value.kind === "conflict-copy" ? saved.value.copyId : "";
+  // Hold the notes list read before the screen opens: notes stay null.
+  world.client.notes = () => new Promise(() => {});
+  const ui = await openScreen(world);
+  ui.state.itemId = copyId;
+  await ui.refresh();
+  await ui.see(() => ui.shows("This is a conflict copy."), "the copy line is missing");
+  assert.equal(ui.shows("not in this vault any more"), false, "a gone claim while the list is still loading");
+  await ui.done();
+});

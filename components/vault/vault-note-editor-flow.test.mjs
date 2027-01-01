@@ -1109,4 +1109,17 @@ test("L3 (NEX-73 review): the original's link needs the original in the vault; a
   );
   assert.equal(hrefs(hostile.output).includes("../../dashboard"), false, "a hostile copyOf became a link");
   hostile.unmount();
+  // The review's P1: while the notes list is still loading (knownIds not
+  // there yet) the pane must not claim the original is gone.
+  const loading = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: undefined,
+    }),
+  );
+  const loadingLinks = hrefs(loading.output);
+  assert.ok(!loadingLinks.includes("/vault/v1/orig-1"), "a link while the list is still loading");
+  assert.ok(!textOf(loading.output).includes("not in this vault any more"), "a gone claim while the list is still loading");
+  assert.ok(textOf(loading.output).includes("This is a conflict copy."), "no words at all while the list is still loading");
+  loading.unmount();
 });

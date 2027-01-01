@@ -66,6 +66,7 @@ export function VaultTrash({
   const [purge, setPurge] = useState<TrashEntryView | null>(null);
   const [busy, setBusy] = useState(false);
   const runId = useRef(0);
+  const readKey = useRef("");
   const openRunId = useRef(0);
 
   /** What one trash read does to the screen: ok sets the rows and clears the flag; a refusal or a throw keeps the old rows and raises the flag. */
@@ -79,9 +80,12 @@ export function VaultTrash({
   };
 
   useEffect(() => {
-    // The effect's reads guard each other by the run id: the last asked wins,
-    // an older vault's late answer lands nowhere.
-    const my = ++runId.current;
+    // One counter for all three roads (effect, reload, retry — NEX-73 review
+    // 2): the last asked read wins. The key keeps a re-run for the same vault
+    // and count from bumping it.
+    const key = `${client.uid}:${vaultId}:${trashCount ?? "x"}`;
+    const my = readKey.current === key ? runId.current : ++runId.current;
+    readKey.current = key;
     let live = true;
     void client
       .trashViews(vaultId)
@@ -98,19 +102,28 @@ export function VaultTrash({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the read rides this effect's client, vault and count
   }, [client, vaultId, trashCount]);
 
-  const reload = (): void => {
+  const askRows = (): number => {
+    const my = ++runId.current;
+    readKey.current = `${client.uid}:${vaultId}:${trashCount ?? "x"}`;
     void client
       .trashViews(vaultId)
-      .then(takeRows)
-      .catch(() => setLoadFailed(true));
+      .then((result) => {
+        if (my !== runId.current) return;
+        takeRows(result);
+      })
+      .catch(() => {
+        if (my === runId.current) setLoadFailed(true);
+      });
+    return my;
+  };
+
+  const reload = (): void => {
+    askRows();
     onChanged?.();
   };
 
   const retry = (): void => {
-    void client
-      .trashViews(vaultId)
-      .then(takeRows)
-      .catch(() => setLoadFailed(true));
+    askRows();
   };
 
   const open = async (row: TrashEntryView): Promise<void> => {
@@ -176,33 +189,23 @@ export function VaultTrash({
 
   return (
     <div className="grid grid-cols-1 gap-1 p-2">
-      {rows === null ? (
-        loadFailed ? (
-          <div className="p-4 text-sm">
-            <p className="font-medium text-foreground">The trash could not be read.</p>
-            <p className="mt-1 text-muted-foreground">Nothing is lost. Try again to see the copies.</p>
-            <Button className="mt-3" onClick={retry}>
-              Try again
-            </Button>
-          </div>
-        ) : (
-          <div className="grid gap-3 p-3">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="h-8 animate-pulse rounded-md bg-active" />
-            ))}
-          </div>
-        )
-      ) : rows.length === 0 ? (
-        <div className="p-4 text-sm text-muted-foreground">
-          <p className="font-medium text-foreground">The trash is empty.</p>
-          <p className="mt-1">Deleted notes stay here for 30 days, then go for good.</p>
+      {loadFailed && (rows === null || rows.length === 0) ? (
+        <div className="p-4 text-sm">
+          <p className="font-medium text-foreground">The trash could not be read.</p>
+          <p className="mt-1 text-muted-foreground">Your copies were not changed. Try again to see the copies.</p>
+          <Button className="mt-3" onClick={retry}>
+            Try again
+          </Button>
         </div>
-      ) : (
+      ) : rows !== null && rows.length > 0 ? (
         <>
           {loadFailed && (
-            <p role="alert" className="px-3 pb-2 text-xs text-destructive">
-              A read failed just now. The copies below may be out of date.
-            </p>
+            <div role="alert" className="flex items-center gap-2 px-3 pb-2 text-xs text-destructive">
+              <span className="min-w-0 flex-1">A read failed just now. The copies below may be out of date.</span>
+              <Button variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-xs" onClick={retry}>
+                Try again
+              </Button>
+            </div>
           )}
           {rows.map((row) => (
             <div key={row.entryId} className="rounded-md p-2.5">
@@ -247,9 +250,19 @@ export function VaultTrash({
                 />
               ))}
           </div>
-          ))
-        }
+          ))}
         </>
+      ) : rows === null ? (
+        <div className="grid gap-3 p-3">
+          {[0, 1, 2].map((index) => (
+            <div key={index} className="h-8 animate-pulse rounded-md bg-active" />
+          ))}
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          <p className="font-medium text-foreground">The trash is empty.</p>
+          <p className="mt-1">Deleted notes stay here for 30 days, then go for good.</p>
+        </div>
       )}
       {purge !== null && (
         <Dialog open onOpenChange={(value) => (value || busy ? undefined : setPurge(null))}>

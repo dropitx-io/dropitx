@@ -93,7 +93,9 @@ export function VaultColumns({
   const folderName = folder === null ? "All notes" : inTrash ? "Trash" : (folder.split("/").pop() ?? folder);
   const waiting = (notes ?? []).filter((view) => view.pending || view.pendingDelete).length + waitingDeletes;
   const copies = itemId === null || notes === null ? null : notes.filter((view) => view.copyOf === itemId);
-  const knownIds = useMemo(() => new Set((notes ?? []).map((view) => view.id)), [notes]);
+  // Undefined while the list is still loading: the pane must not claim the
+  // original is gone before the vault's notes are known (NEX-73 review 2).
+  const knownIds = useMemo(() => (notes === null ? undefined : new Set(notes.map((view) => view.id))), [notes]);
   const switcher = (
     <VaultSwitcher
       vaults={vaults}
