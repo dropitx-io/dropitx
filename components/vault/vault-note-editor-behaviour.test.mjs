@@ -103,7 +103,8 @@ function armAbort() {
       const originalObjectStore = txProto.objectStore;
       txProto.objectStore = function (...args) {
         const store = originalObjectStore.apply(this, args);
-        if (abortNext) {
+        // The commit, not a read: a save reads the record before it writes.
+        if (abortNext && this.mode === "readwrite") {
           abortNext = false;
           this.abort();
         }
@@ -308,10 +309,12 @@ test("E2 (NEX-68 line 2): a real aborted IndexedDB commit leaves the editor dirt
   editor.type("Edited body.\n");
   armAbort();
   editor.press("Save");
-  await flush();
-  editor.screen.render();
-  const out = textOf(editor.screen.output);
-  assert.equal(out.includes("Your text is kept"), true, "the failure line is not on screen");
+  // A save reads the record before it writes: poll, a fixed flush can end first.
+  const failed = await until(() => {
+    editor.screen.render();
+    return textOf(editor.screen.output).includes("Your text is kept");
+  });
+  assert.equal(failed, true, "the failure line is not on screen");
   assert.equal(editor.areas()[0].props.value, "Edited body.\n"); // the editor stays dirty
   const mid = await client.store.getItem(vaultId, id);
   assert.equal(mid.pending, null, "the aborted save wrote nothing");

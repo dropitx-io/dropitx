@@ -13,7 +13,7 @@ import { createSyncEngine } from "./sync.ts";
 import type { CrossTabLocks, SyncEngine, SyncSession, VaultCrypto } from "./sync.ts";
 import type { VaultStore } from "./store.ts";
 import { createAppVaultCrypto, createAppSyncSession } from "./app-adapters.ts";
-import { ReadStopped, readNoteViews, readNoteText, readTrashCount, readVaultViews } from "./read.ts";
+import { ReadStopped, readNoteViews, readNoteText, readTrashCount, readVaultViews, readWaitingDeletes } from "./read.ts";
 import type { NoteTextView, NoteView, ReadContext, ReadResult, VaultView } from "./read.ts";
 
 export interface VaultClientOptions {
@@ -41,6 +41,7 @@ export interface VaultClient {
   notes(vaultId: string, onProgress?: (done: number, total: number) => void): Promise<ReadResult<NoteView[]>>;
   noteText(vaultId: string, id: string): Promise<ReadResult<NoteTextView | { code: "not-found" }>>;
   trashCount(vaultId: string): Promise<ReadResult<number>>;
+  waitingDeletes(vaultId: string): Promise<ReadResult<number>>;
 }
 
 function browserLocks(): CrossTabLocks | undefined {
@@ -93,5 +94,6 @@ export async function openVaultClient(options: VaultClientOptions): Promise<Vaul
     notes: (vaultId, onProgress) => readNoteViews(readContext(), vaultId, onProgress),
     noteText: (vaultId, id) => readNoteText(readContext(), vaultId, id),
     trashCount: (vaultId) => readTrashCount(readContext(), vaultId),
+    waitingDeletes: (vaultId) => readWaitingDeletes(readContext(), vaultId),
   };
 }

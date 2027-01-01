@@ -10,6 +10,7 @@ const working = () => ({
   vaults: () => ok([{ id: "v1" }]),
   notes: () => ok([{ id: "a" }, { id: "b" }]),
   trashCount: () => ok(2),
+  waitingDeletes: () => ok(0),
   noteText: (_vault, id) => ok({ id, text: `text of ${id}` }),
 });
 

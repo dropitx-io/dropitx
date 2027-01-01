@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,8 @@ import type { NoteTextView } from "@/lib/vault/read";
 import type { SyncCode } from "@/lib/vault/sync";
 import type { VaultClient } from "@/lib/vault/client";
 import { armBackSave, clearBackSave } from "@/components/vault/back-save";
+import { MarkBanner } from "@/components/vault/note-marks";
+import type { EditorDeleteHandle } from "@/components/vault/vault-note-delete";
 
 /** The pause without typing before the editor saves by itself. */
 export const AUTOSAVE_PAUSE_MS = 3000;
@@ -66,6 +69,26 @@ function sessionOf(id: string, text: string): EditorSession {
   return { id, head, body, writtenOn: text, savedBody: body };
 }
 
+/** The delete's save made a conflict copy, or one is still on its way: the note the user meant to delete is not what they see. */
+const HOLD_MOVED = "Not deleted. This note changed on another device, so your text was saved as a copy.";
+const HOLD_UNSAVED = "Not deleted. Your unsaved changes could not be saved. The note is still here.";
+const BROUGHT_BACK =
+  "This note was deleted somewhere else. Your unsaved text brought it back. If that delete reached the server, people you shared the note with no longer have access.";
+
+/**
+ * True when this device holds the note as deleted: a delete waits to be
+ * pushed, or the tombstone is here with no edit over it. A read that fails
+ * answers false: it never stops a save.
+ */
+async function deletedOnDevice(client: VaultClient, vaultId: string, id: string): Promise<boolean> {
+  try {
+    const record = await client.store.getItem(vaultId, id);
+    return record !== null && (record.pendingDelete !== null || (record.server?.deleted === true && record.pending === null));
+  } catch {
+    return false;
+  }
+}
+
 const newNoteError = "Use a path like notes/plan.md — folders with /, ending in .md.";
 const titleError = "A title is one line of at most 255 characters.";
 
@@ -86,6 +109,11 @@ const titleError = "A title is one line of at most 255 characters.";
  * on this device for the moment — deleted elsewhere, or loading — and a
  * dirty editor asks "Save and leave / Leave without saving / Stay" before an
  * in-app move, holding the move until the save is ok.
+ *
+ * A note that is deleted on this device is never written again by a clean
+ * editor. Unsaved text still saves and brings the note back (section 9: a
+ * save never drops the edit); the editor then says so and offers the delete
+ * again.
  */
 export function VaultNoteEditor({
   vaultId,
@@ -95,6 +123,11 @@ export function VaultNoteEditor({
   onMoved,
   onDone,
   onRegisterLeaveGate,
+  deletedElsewhere = false,
+  onGone,
+  onRevived,
+  onDeleteAgain,
+  deleteRef,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -106,6 +139,16 @@ export function VaultNoteEditor({
   onDone?(): void;
   /** Registers the leave ask while the editor is dirty; the vault screen holds its navigations on it. */
   onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
+  /** The screen's own read says the note is deleted. */
+  deletedElsewhere?: boolean;
+  /** A clean editor on a deleted note: nothing to keep, the pane closes it. */
+  onGone?(): void;
+  /** A save met a deleted note: the screen reads and syncs again. */
+  onRevived?(): void;
+  /** The user asks to delete the note the save brought back. */
+  onDeleteAgain?(): void;
+  /** What a delete of this note asks of the editor. */
+  deleteRef?: RefObject<EditorDeleteHandle | null>;
 }) {
   const router = useRouter();
   const [session, setSession] = useState<EditorSession | null>(() =>
@@ -125,8 +168,20 @@ export function VaultNoteEditor({
   const savingRef = useRef(false);
   const draftRef = useRef(draft);
   const savedBodyRef = useRef<string | null>(session?.savedBody ?? null);
-  const saveRef = useRef<(explicit: boolean) => Promise<"ok" | "fail" | "moved" | "skip">>(async () => "skip");
+  const saveRef = useRef<(explicit: boolean, forDelete?: boolean) => Promise<"ok" | "fail" | "moved" | "skip">>(async () => "skip");
   const saveIfDirtyRef = useRef<() => void>(() => {});
+  /** The session as the last save left it, before the next render shows it. */
+  const sessionRef = useRef<EditorSession | null>(session);
+  const inFlightRef = useRef<Promise<"ok" | "fail" | "moved" | "skip"> | null>(null);
+  /** A delete holds the editor: only its own save runs. */
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(false);
+  /** A save brought the note back and the screen's read has not caught up. */
+  const aheadRef = useRef(false);
+  const onGoneRef = useRef(onGone);
+  /** False once the editor left the screen. */
+  const onScreenRef = useRef(true);
+  const [broughtBack, setBroughtBack] = useState(false);
 
   const dirty = session !== null && draft !== session.savedBody;
 
@@ -147,6 +202,7 @@ export function VaultNoteEditor({
       setError(null);
       setSeenText(note.text);
       setMove(null);
+      setBroughtBack(false);
     } else if (note.id !== sessionId) {
       const fresh = sessionOf(note.id, note.text);
       setSessionId(note.id);
@@ -154,6 +210,7 @@ export function VaultNoteEditor({
       setDraft(fresh.body);
       setError(null);
       setSeenText(note.text);
+      setBroughtBack(false);
     } else if (note.text !== seenText && !saving && session !== null && draft === session.savedBody) {
       const fresh = sessionOf(note.id, note.text);
       setSession(fresh);
@@ -179,7 +236,10 @@ export function VaultNoteEditor({
     return promise;
   };
 
-  const save = (explicit: boolean): Promise<"ok" | "fail" | "moved" | "skip"> => {
+  const save = (explicit: boolean, forDelete = false): Promise<"ok" | "fail" | "moved" | "skip"> => {
+    // While a delete holds the editor, the armed Back save, the hide save, the
+    // autosave and a queued save must not write the note behind it.
+    if (heldRef.current && !forDelete) return Promise.resolve("skip");
     // savingRef decides across renders: the queued save of fix 4 must see the
     // real state, not the one a stale closure captured.
     if (savingRef.current || move !== null || session === null || client === null) {
@@ -190,11 +250,26 @@ export function VaultNoteEditor({
     setError(null);
     setSaving(true);
     savingRef.current = true;
-    const at = { session, draft };
+    // The delete's own save can follow another one before this component has
+    // rendered again: it reads what that save left behind, not this closure.
+    const at = forDelete
+      ? { session: sessionRef.current?.id === session.id ? sessionRef.current : session, draft: draftRef.current }
+      : { session, draft };
     const text = repairForFirstSave(at.session.head + at.draft, at.session.id);
-    return client.engine.saveNote(vaultId, at.session.id, text, { text: at.session.writtenOn }).then((result) => {
+    const send = () => client.engine.saveNote(vaultId, at.session.id, text, { text: at.session.writtenOn });
+    // Read first: does this device hold the note as deleted? Unsaved text is
+    // sent at once all the same (a closing tab must not lose it); a clean
+    // draft waits for the answer and never writes a deleted note.
+    const before = deletedOnDevice(client, vaultId, at.session.id);
+    const sent = at.draft === at.session.savedBody ? before.then((gone) => (gone ? null : send())) : send();
+    const settled = (result: Awaited<typeof sent>, gone: boolean): "ok" | "fail" | "moved" | "skip" => {
       setSaving(false);
       savingRef.current = false;
+      inFlightRef.current = null;
+      if (result === null) {
+        onGone?.();
+        return "skip";
+      }
       if (!result.ok) {
         setError(result.code);
         setLastFail((previous) => ({
@@ -212,38 +287,110 @@ export function VaultNoteEditor({
       }
       setLastFail(null);
       if (result.value.kind === "conflict-copy") {
-        if (explicit) toast("Saved as a conflict copy of this note.");
+        if (gone) toast("This note was deleted somewhere else. Your text was saved as a copy.");
+        else if (explicit) toast("Saved as a conflict copy of this note.");
         // The copy holds the sent text; typing from the save's window and
         // after it moves to the copy when it loads. Until then nothing
         // saves (fix 2).
         setMove(result.value.copyId);
         resaveQueued.current = false;
-        onMoved?.(result.value.copyId);
-        router.replace(`/vault/${vaultId}/${result.value.copyId}`);
+        // A delete's save can end after the user left the note: do not pull them to the copy.
+        if (!forDelete || onScreenRef.current) {
+          onMoved?.(result.value.copyId);
+          router.replace(`/vault/${vaultId}/${result.value.copyId}`);
+        }
+        if (gone) onRevived?.();
         return "moved";
       }
       // The saved body is what dirty compares against (R2): the editor is
       // clean exactly when the textarea holds it again. The refs follow at
       // once, so the leave ask's loop sees the fresh state without a render.
       savedBodyRef.current = at.draft;
-      setSession({ ...at.session, writtenOn: text, savedBody: at.draft });
+      sessionRef.current = { ...at.session, writtenOn: text, savedBody: at.draft };
+      setSession(sessionRef.current);
+      if (gone) {
+        if (result.value.kind === "saved") {
+          aheadRef.current = deletedElsewhere;
+          setBroughtBack(true);
+        }
+        onRevived?.();
+      }
       if (explicit && result.value.kind === "saved") toast("Saved."); // an autosave says nothing: the status line says it
       if (resaveQueued.current) {
         resaveQueued.current = false;
         setTimeout(() => void saveRef.current(false), 0);
       }
       return "ok";
-    });
+    };
+    // A failed save is shown at once; only an ok one asks what this device held.
+    const run = sent.then((result) =>
+      result !== null && !result.ok ? settled(result, false) : before.then((gone) => settled(result, gone)),
+    );
+    inFlightRef.current = run;
+    return run;
+  };
+
+  /** Saves what is typed and waits for a save in flight, with the text locked. */
+  const holdForDelete = async (): Promise<string | null> => {
+    heldRef.current = true;
+    setHeld(true);
+    if (move !== null) return HOLD_MOVED;
+    if (session === null) return null;
+    for (let round = 0; round < 5; round += 1) {
+      const running = inFlightRef.current;
+      if (running !== null) {
+        if ((await running) === "moved") return HOLD_MOVED;
+        continue;
+      }
+      if (draftRef.current === savedBodyRef.current) return null;
+      const outcome = await saveRef.current(false, true);
+      if (outcome === "moved") return HOLD_MOVED;
+      if (outcome !== "ok") return HOLD_UNSAVED;
+    }
+    return HOLD_UNSAVED;
   };
 
   useEffect(() => {
     saveRef.current = save;
     draftRef.current = draft;
     savedBodyRef.current = session?.savedBody ?? null;
+    sessionRef.current = session;
+    onGoneRef.current = onGone;
     saveIfDirtyRef.current = () => {
       if (move === null && session !== null && draft !== session.savedBody) void save(false);
     };
   });
+
+  useEffect(() => {
+    if (deleteRef === undefined) return;
+    deleteRef.current = {
+      unsaved: () => session !== null && draftRef.current !== savedBodyRef.current,
+      hold: holdForDelete,
+      release: () => {
+        heldRef.current = false;
+        setHeld(false);
+      },
+    };
+    return () => {
+      deleteRef.current = null;
+    };
+  });
+
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
+
+  // Deleted while open: a clean editor closes; unsaved text keeps it open.
+  useEffect(() => {
+    if (!deletedElsewhere) {
+      aheadRef.current = false;
+      return;
+    }
+    if (!dirty && !saving && move === null && !aheadRef.current) onGoneRef.current?.();
+  }, [deletedElsewhere, dirty, saving, move]);
 
   // Saves by itself after the pause; a save that cannot succeed is not
   // repeated until the text changes, and a failed commit backs off (fix 10).
@@ -252,7 +399,7 @@ export function VaultNoteEditor({
   // so one writing session makes at most about one server version per two
   // minutes.
   useEffect(() => {
-    if (!dirty || saving || move !== null || session === null) return;
+    if (!dirty || saving || held || move !== null || session === null) return;
     const full = session.head + draft;
     if (lastFail !== null && lastFail.hold && lastFail.text === full) return;
     const delay =
@@ -265,7 +412,7 @@ export function VaultNoteEditor({
     const cancellable = timer as unknown as { unref?: () => void };
     cancellable.unref?.();
     return () => clearTimeout(timer);
-  }, [draft, saving, dirty, move, session, lastFail, autosavePauseMs]);
+  }, [draft, saving, held, dirty, move, session, lastFail, autosavePauseMs]);
 
   // Saves when the tab is hidden; pagehide attempts a last one. A save
   // asked for while another runs is queued and runs after it (fix 4).
@@ -373,13 +520,32 @@ export function VaultNoteEditor({
           >
             Done
           </Button>
-          <Button onClick={() => void saveRef.current(true)} disabled={saving}>
+          <Button onClick={() => void saveRef.current(true)} disabled={saving || held}>
             Save
           </Button>
         </div>
       </div>
+      {broughtBack && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-pill-warning px-4 py-2 text-sm text-pill-warning-foreground"
+        >
+          <p className="min-w-0 flex-1">{BROUGHT_BACK}</p>
+          <Button variant="outline" size="sm" onClick={onDeleteAgain}>
+            Delete again
+          </Button>
+        </div>
+      )}
+      {note?.marks.includes("edited-after-delete") && (
+        <div className="shrink-0 px-4 pt-3">
+          <MarkBanner
+            input={{ marks: ["edited-after-delete"], problems: [], unreadable: false, conflictCopy: false, pending: false, neverPush: false }}
+          />
+        </div>
+      )}
       <textarea
         aria-label="Note body"
+        readOnly={held}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         autoComplete="off"
