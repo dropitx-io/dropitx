@@ -21,6 +21,7 @@ import { isVaultPath } from "@/lib/vault-access";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { VaultBlockedBox, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { clearBackSave } from "@/components/vault/back-save";
+import { clearPendingCopySave } from "@/components/vault/pending-copy-save";
 
 const never = () => () => {};
 const ownDocument = () => !enteredByClientNavigation(performance.getEntriesByType("navigation")[0]?.name);
@@ -74,6 +75,8 @@ function VaultAccountGuard({ uid, children }: { uid: string; children: React.Rea
     clearBackSave();
     notifyAccountKeyPageHidden();
     dropClient(uid);
+    // A stale pressed Save or window typing must not fire after the vault closed (N-1).
+    clearPendingCopySave();
   }, [changed, uid]);
 
   if (left === null) return loading ? <VaultSkeleton label="Opening your vault…" /> : children;

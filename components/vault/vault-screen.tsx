@@ -6,6 +6,7 @@ import { VaultSyncProvider } from "@/components/vault/use-vault-sync";
 import { VaultClientGate, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultReady } from "@/components/vault/vault-ready";
 import { clearBackSave } from "@/components/vault/back-save";
+import { clearPendingCopySave } from "@/components/vault/pending-copy-save";
 import { VaultKeyDialogs, type VaultKeyDialog } from "@/components/vault/vault-key-dialogs";
 
 /**
@@ -50,6 +51,7 @@ export function VaultScreen({
       return;
     }
     if (wasReady.current) clearBackSave();
+    if (wasReady.current) clearPendingCopySave();
   }, [ready]);
 
   // No user in this browser is not a broken vault: the guard around the screen

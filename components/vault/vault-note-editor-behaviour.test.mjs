@@ -294,8 +294,9 @@ test("E1 (NEX-68 line 1, editor half): the editor saves with writtenOn = the tex
   };
   const editor = editorMount(client, view, { vaultId });
   editor.press("Save"); // nothing typed: the engine answers already-there
-  await flush();
-  assert.notEqual(captured, null);
+  // The capture lands behind a microtask chain: poll, a fixed flush can end
+  // first (the same fix E2 already carries).
+  assert.equal(await until(() => captured !== null, 10000), true, "the save never reached the engine");
   assert.equal(captured.text, view.text);
   const record = await client.store.getItem(vaultId, id);
   assert.equal(record.pending, null); // nothing was written

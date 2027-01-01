@@ -14,6 +14,7 @@ import { NoteReader } from "@/components/vault/note-reader";
 import { VaultNoteDelete } from "@/components/vault/vault-note-delete";
 import type { EditorDeleteHandle } from "@/components/vault/vault-note-delete";
 import { VaultNoteEditor } from "@/components/vault/vault-note-editor";
+import { peekPendingCopySave, takePendingCopySave } from "@/components/vault/pending-copy-save";
 
 /**
  * The note column below its 40px head: Back (a link to the vault, below
@@ -46,6 +47,8 @@ export function VaultNotePane({
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
+  /** The window's carried typing (N-1), with whether Save was pressed. */
+  const [pressedDraft, setPressedDraft] = useState<{ draft: string; press: boolean } | null>(null);
   /** The last note this pane showed. */
   const [shownId, setShownId] = useState<string | null>(note?.id ?? null);
   /** The delete that is being asked about. */
@@ -55,6 +58,11 @@ export function VaultNotePane({
   const itemIdRef = useRef(itemId);
   useEffect(() => {
     itemIdRef.current = itemId;
+  });
+  // The committed handover clears the entry (never during render): the press
+  // or typing now lives in this pane's state and rides to the editor.
+  useEffect(() => {
+    if (pressedDraft !== null && note !== null) takePendingCopySave(vaultId, note.id);
   });
   // The copy of a conflict move keeps the editor on it (R3); a note that is
   // gone on this device for the moment — loading, or deleted elsewhere —
@@ -66,6 +74,17 @@ export function VaultNotePane({
       setAsk(null);
     }
     setMovedTo(null);
+  }
+  // The remount road of N-1: the pane is what exists after the move's
+  // completion replaced the route, so the pane opens the editor on the copy
+  // with the window's carried typing (render-phase, like the shownId block
+  // above). The read peeks without clearing — React may throw a concurrent
+  // render away, and the entry must survive that.
+  const pendingPress =
+    note !== null && !note.unreadable && client != null ? peekPendingCopySave(vaultId, note.id) : null;
+  if (pendingPress !== null && pressedDraft === null) {
+    setPressedDraft(pendingPress);
+    setEditing(true);
   }
   const parts = note !== null && note.path !== null ? note.path.split("/") : [];
   const folders = parts.slice(0, -1).join(" › ");
@@ -134,6 +153,8 @@ export function VaultNotePane({
           vaultId={vaultId}
           note={note}
           client={client}
+          pressedDraft={pressedDraft}
+          onPressedDraftConsumed={() => setPressedDraft(null)}
           onMoved={setMovedTo}
           onDone={() => setEditing(false)}
           onRegisterLeaveGate={onRegisterLeaveGate}
