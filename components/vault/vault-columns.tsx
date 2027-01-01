@@ -93,6 +93,7 @@ export function VaultColumns({
   const folderName = folder === null ? "All notes" : inTrash ? "Trash" : (folder.split("/").pop() ?? folder);
   const waiting = (notes ?? []).filter((view) => view.pending || view.pendingDelete).length + waitingDeletes;
   const copies = itemId === null || notes === null ? null : notes.filter((view) => view.copyOf === itemId);
+  const knownIds = useMemo(() => new Set((notes ?? []).map((view) => view.id)), [notes]);
   const switcher = (
     <VaultSwitcher
       vaults={vaults}
@@ -210,6 +211,7 @@ export function VaultColumns({
               onDeleted={onDeleted}
               onChanged={onChanged}
               copies={copies}
+              knownIds={knownIds}
             />
           )}
         </section>

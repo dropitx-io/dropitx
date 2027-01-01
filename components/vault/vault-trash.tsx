@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { formatRelativeTime } from "@/lib/format-relative-time";
-import type { TrashEntryView } from "@/lib/vault/read";
+import type { ReadResult, TrashEntryView, TrashTextView } from "@/lib/vault/read";
 import type { RestoreResult, SyncCode } from "@/lib/vault/sync";
 import type { VaultClient } from "@/lib/vault/client";
 
@@ -58,42 +58,59 @@ export function VaultTrash({
   onChanged?(): void;
 }) {
   const [rows, setRows] = useState<TrashEntryView[] | null>(null);
+  /** The last read refused or threw: the old rows stay and the screen says so — an empty answer would read as "gone for good". */
+  const [loadFailed, setLoadFailed] = useState(false);
   const [openEntryId, setOpenEntryId] = useState<string | null>(null);
   const [openText, setOpenText] = useState<string | null>(null);
   /** The copy the Delete-forever confirm asks about. */
   const [purge, setPurge] = useState<TrashEntryView | null>(null);
   const [busy, setBusy] = useState(false);
   const runId = useRef(0);
+  const openRunId = useRef(0);
+
+  /** What one trash read does to the screen: ok sets the rows and clears the flag; a refusal or a throw keeps the old rows and raises the flag. */
+  const takeRows = (result: ReadResult<TrashEntryView[]>): void => {
+    if (result.ok) {
+      setRows(result.value);
+      setLoadFailed(false);
+    } else {
+      setLoadFailed(true);
+    }
+  };
 
   useEffect(() => {
+    // The effect's reads guard each other by the run id: the last asked wins,
+    // an older vault's late answer lands nowhere.
     const my = ++runId.current;
     let live = true;
-    void client.trashViews(vaultId).then(
-      (result) => {
+    void client
+      .trashViews(vaultId)
+      .then((result) => {
         if (!live || my !== runId.current) return;
-        setRows(result.ok ? result.value : []);
-      },
-      () => {
-        if (live && my === runId.current) setRows([]);
-      },
-    );
+        takeRows(result);
+      })
+      .catch(() => {
+        if (live && my === runId.current) setLoadFailed(true);
+      });
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the read rides this effect's client, vault and count
   }, [client, vaultId, trashCount]);
 
   const reload = (): void => {
-    const my = ++runId.current;
-    void client.trashViews(vaultId).then(
-      (result) => {
-        if (my !== runId.current) return;
-        setRows(result.ok ? result.value : []);
-      },
-      () => {
-        if (my === runId.current) setRows([]);
-      },
-    );
+    void client
+      .trashViews(vaultId)
+      .then(takeRows)
+      .catch(() => setLoadFailed(true));
     onChanged?.();
+  };
+
+  const retry = (): void => {
+    void client
+      .trashViews(vaultId)
+      .then(takeRows)
+      .catch(() => setLoadFailed(true));
   };
 
   const open = async (row: TrashEntryView): Promise<void> => {
@@ -102,9 +119,20 @@ export function VaultTrash({
       setOpenText(null);
       return;
     }
+    const my = ++openRunId.current;
     setOpenEntryId(row.entryId);
     setOpenText(null);
-    const result = await client.trashText(vaultId, row.entryId);
+    let result: ReadResult<TrashTextView | { code: "not-found" }>;
+    try {
+      result = await client.trashText(vaultId, row.entryId);
+    } catch {
+      // A rejected read still answers: the panel never sits on "Opening…".
+      if (my === openRunId.current) setOpenText("");
+      return;
+    }
+    // A stale answer never lands under a newer row (the review's race): the
+    // open text is this row's only while its open is still the last one asked.
+    if (my !== openRunId.current) return;
     if (!result.ok || "code" in result.value) {
       setOpenText("");
       return;
@@ -149,19 +177,35 @@ export function VaultTrash({
   return (
     <div className="grid grid-cols-1 gap-1 p-2">
       {rows === null ? (
-        <div className="grid gap-3 p-3">
-          {[0, 1, 2].map((index) => (
-            <div key={index} className="h-8 animate-pulse rounded-md bg-active" />
-          ))}
-        </div>
+        loadFailed ? (
+          <div className="p-4 text-sm">
+            <p className="font-medium text-foreground">The trash could not be read.</p>
+            <p className="mt-1 text-muted-foreground">Nothing is lost. Try again to see the copies.</p>
+            <Button className="mt-3" onClick={retry}>
+              Try again
+            </Button>
+          </div>
+        ) : (
+          <div className="grid gap-3 p-3">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="h-8 animate-pulse rounded-md bg-active" />
+            ))}
+          </div>
+        )
       ) : rows.length === 0 ? (
         <div className="p-4 text-sm text-muted-foreground">
           <p className="font-medium text-foreground">The trash is empty.</p>
           <p className="mt-1">Deleted notes stay here for 30 days, then go for good.</p>
         </div>
       ) : (
-        rows.map((row) => (
-          <div key={row.entryId} className="rounded-md p-2.5">
+        <>
+          {loadFailed && (
+            <p role="alert" className="px-3 pb-2 text-xs text-destructive">
+              A read failed just now. The copies below may be out of date.
+            </p>
+          )}
+          {rows.map((row) => (
+            <div key={row.entryId} className="rounded-md p-2.5">
             <div className="flex min-h-10 items-start gap-2.5">
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
@@ -203,7 +247,9 @@ export function VaultTrash({
                 />
               ))}
           </div>
-        ))
+          ))
+        }
+        </>
       )}
       {purge !== null && (
         <Dialog open onOpenChange={(value) => (value || busy ? undefined : setPurge(null))}>

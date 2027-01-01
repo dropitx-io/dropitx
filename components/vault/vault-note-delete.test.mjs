@@ -1,3 +1,6 @@
+// D33's red side throws inside the void undo; keep the process alive to see the red.
+process.on("unhandledRejection", () => {});
+
 // Delete a note on the web (NEX-68), through the real screen: VaultReady with
 // its columns, list, tree, status line, note pane and editor. The engine's
 // delete rules live in sync.test.mjs; these tests hold what the screen does
@@ -1051,5 +1054,21 @@ test("D32 (NEX-73): a delete that trashed nothing offers no Undo", async () => {
   // A delete that trashed nothing shows the deleted note (no Undo on its toast), and nothing offers an Undo.
   await ui.see(() => ui.shows("No notes yet"), "the note did not leave the list");
   assert.equal(toastOptions.some((one) => one?.action?.label === "Undo"), false, "Undo offered without a trash copy");
+  await ui.done();
+});
+
+// A restore that throws is not a silent Undo: the person gets words.
+test("D33 (NEX-73 review): an Undo whose restore throws still answers", async () => {
+  const world = await makeWorld("uid-d33");
+  world.client.engine.restoreFromTrash = async () => {
+    throw new TypeError("the restore threw");
+  };
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => toasts.some((one) => one.startsWith("Note deleted")), "the deleted toast");
+  const undoToast = toastOptions.find((one) => one?.action?.label === "Undo");
+  assert.notEqual(undoToast, undefined, "no Undo action");
+  undoToast.action.onClick();
+  await ui.see(() => toasts.some((one) => one.includes("Not restored")), `the thrown undo answered (got ${JSON.stringify(toasts)})`);
   await ui.done();
 });

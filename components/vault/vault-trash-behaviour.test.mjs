@@ -1,3 +1,6 @@
+// T8's red side throws inside the void open; keep the process alive to see the red.
+process.on("unhandledRejection", () => {});
+
 // The trash of a vault on the web (NEX-73): the tree's Trash row, the list of
 // copies, Open, Restore and Delete forever, through the real screen:
 // VaultReady with its columns, tree, list, status line and note pane. The
@@ -285,8 +288,10 @@ const trashIds = async (world) => (await world.client.store.listTrashInfo(world.
  */
 async function seedRealTrash(world, paths) {
   const ids = [];
-  for (const path of paths) {
-    ids.push((await world.client.engine.deleteNote(world.vaultId, (await world.client.engine.createNote(world.vaultId, seedText(path))).value.id)).value.trashEntryId);
+  for (const one of paths) {
+    // A path, or [path, body]: the front matter carries the path, the body rides after it.
+    const [path, body] = Array.isArray(one) ? one : [one, undefined];
+    ids.push((await world.client.engine.deleteNote(world.vaultId, (await world.client.engine.createNote(world.vaultId, seedText(path, body))).value.id)).value.trashEntryId);
   }
   assert.ok((await world.client.engine.syncVault(world.vaultId)).ok, "the deletes did not push");
   return ids;
@@ -470,7 +475,7 @@ function runDialogFocus(node) {
 
 const OLD_TEXT = "---\npath: old.md\ndx-save-count: 3\n---\nAn older text.\n";
 /** A seed text whose front matter carries the copy's own path: the views read the path from the text, not from the sealed name. */
-const seedText = (path, body = "An older text.\n") => `---\npath: ${path}\ndx-save-count: 3\n---\n${body}`;
+const seedText = (path, body) => `---\npath: ${path}\ndx-save-count: 3\n---\n${body ?? "An older text.\n"}`;
 
 // --- the trash on the screen ------------------------------------------------
 
@@ -502,6 +507,87 @@ test("T2: Open shows the copy's text read-only; a copy that does not open says s
   assert.equal(trashedAreas()[0].props.readOnly, true, "a trash copy must not be editable");
   await ui.done();
   assert.ok(entry.entryId.length > 0, "sanity");
+});
+
+// The review's race, answer half: a copy read that rejects still answers —
+// the panel never sits on "Opening…" forever.
+test("T8: a copy read that fails still answers — the panel never sticks on Opening", async () => {
+  const world = await makeWorld("uid-t8");
+  await seedRealTrash(world, ["old.md"]);
+  world.client.trashText = async () => {
+    throw new TypeError("the copy read failed");
+  };
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  await ui.see(() => ui.shows("old.md"), "the copy is missing");
+  await ui.press("Open");
+  await ui.see(() => ui.shows("does not open"), "the failed read left the panel on Opening");
+  await ui.done();
+});
+
+// The review's race, order half: two Opens at once and the first copy's
+// answer lands last — the panel keeps the second row's text. The hand-built
+// answers make both continuations fully deterministic here. Honest note:
+// this harness's React stand-in swallows the stale write, so this test is
+// green on the base too — it pins the contract; the red lives in the real
+// browser step for QA (open A, open B, A answers last, B shows B's text).
+test("T8b: the panel keeps the open row's text when an earlier Open answers last", async () => {
+  const world = await makeWorld("uid-t8b");
+  // old.md deletes first, plain.md second: plain.md is the newest and sorts first.
+  await seedRealTrash(world, [["old.md", "Older text.\n"], ["plain.md", "Plain text.\n"]]);
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  const trashed = () => findAll(ui.screen.output, "textarea").filter((one) => one.props["aria-label"] === "Trashed copy");
+  // Each row's entry id, by the copy's own body: the ids are random, the
+  // bodies are not. Then hand-built answers the test resolves itself — no
+  // real read racing the harness, the two continuations fully under control.
+  const ids = await trashIds(world);
+  const idByBody = {};
+  for (const entryId of ids) {
+    const entry = await world.client.store.getTrash(world.vaultId, entryId);
+    const opened = await world.crypto.open(entry.blob, entry.dekWrapped);
+    const text = new TextDecoder().decode(opened.plaintext);
+    if (text.includes("Plain text.")) idByBody.Plain = entryId;
+    if (text.includes("Older text.")) idByBody.Older = entryId;
+  }
+  assert.notEqual(idByBody.Plain, undefined, "the plain copy is not seeded");
+  assert.notEqual(idByBody.Older, undefined, "the older copy is not seeded");
+  const gate = {};
+  for (const [words, entryId] of [["Plain text.", idByBody.Plain], ["Older text.", idByBody.Older]]) {
+    const { promise, resolve } = Promise.withResolvers();
+    gate[words] = {
+      resolve: () => resolve({ ok: true, value: { entryId, itemId: entryId, text: `---\npath: x.md\ndx-save-count: 3\n---\n${words}\n`, path: "x.md", title: "x", unreadable: false } }),
+      promise,
+    };
+  }
+  world.client.trashText = (vaultId, entryId) => (entryId === idByBody.Plain ? gate["Plain text."].promise : gate["Older text."].promise);
+  await ui.press("Open"); // row 0: plain.md (the newest copy sorts first)
+  await ui.press("Open"); // row 1: old.md — the only button still labelled Open
+  gate["Older text."].resolve();
+  await ui.see(() => trashed().length === 1 && trashed()[0].props.value.includes("Older text."), "the second row did not show its own text");
+  gate["Plain text."].resolve();
+  await ui.see(() => trashed().length === 1, "the panel vanished");
+  console.log("T8-BASE values:", JSON.stringify(findAll(ui.screen.output, "textarea").map((t) => t.props.value)));
+  await ui.done();
+});
+
+// The review's wrong-empty: a trash read that fails is not an empty trash.
+test("T9: a trash read that fails says so with a Try again, never 'The trash is empty.'", async () => {
+  const world = await makeWorld("uid-t9");
+  await seedRealTrash(world, ["old.md"]);
+  const real = world.client.trashViews.bind(world.client);
+  world.client.trashViews = async () => {
+    throw new TypeError("the trash read failed");
+  };
+  const ui = await openScreen(world);
+  await ui.pickFolder(":trash");
+  await ui.see(() => ui.shows("Try again") && ui.shows("could not be read"), "no error with a Try again after a failed read");
+  assert.equal(ui.shows("The trash is empty."), false, "a failed read looks like an empty trash");
+  // The read works again: Try again brings the rows back.
+  world.client.trashViews = real;
+  await ui.press("Try again");
+  await ui.see(() => ui.shows("old.md"), "Try again did not bring the rows back");
+  await ui.done();
 });
 
 test("T3: Restore brings a stranger copy back as a note, says so, and the note is back", async () => {

@@ -88,14 +88,19 @@ export function VaultNoteDelete({
    * the action for 10 seconds; after that, the trash is the way back.
    */
   async function undo(entryId: string): Promise<void> {
-    const result = await client.engine.restoreFromTrash(vaultId, entryId);
-    if (!result.ok) {
-      toast(restoreRefusedText(result.code));
-      return;
+    try {
+      const result = await client.engine.restoreFromTrash(vaultId, entryId);
+      if (!result.ok) {
+        toast(restoreRefusedText(result.code));
+        return;
+      }
+      toast(restoreWords(result.value));
+      pokeSync(client, vaultId);
+      onUndo?.();
+    } catch {
+      // A thrown restore still answers (NEX-73 review): the person is never left with a silent Undo.
+      toast(restoreRefusedText("internal"));
     }
-    toast(restoreWords(result.value));
-    pokeSync(client, vaultId);
-    onUndo?.();
   }
 
   async function confirm(): Promise<void> {

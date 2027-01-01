@@ -996,6 +996,20 @@ test("D29 (fix N-2): a stale deleted read after the revive save does not close t
   screen.unmount();
 });
 
+// The pane's links are Link elements; a plain mount never expands them, so a
+// test reads the href prop wherever it sits.
+const hrefs = (node) => {
+  const out = [];
+  const walk = (one) => {
+    if (Array.isArray(one)) return void one.forEach(walk);
+    if (one === null || typeof one !== "object" || !one.props) return;
+    if (typeof one.props.href === "string") out.push(one.props.href);
+    walk(one.props.children);
+  };
+  walk(node);
+  return out;
+};
+
 // L1: the one text-destroying dialog whose opening focus was not the Cancel
 // ("Stay"). The ask's buttons: "Save and leave", "Leave without saving", "Stay".
 test("L1 (NEX-73): the leave ask opens with the focus on Stay", async () => {
@@ -1048,23 +1062,51 @@ test("L2 (NEX-73): a copy's pane links to the original and the original's pane l
     conflictCopy: true, neverPush: false, updatedAt: 1, unreadable: false, problems: [], copyOf: "orig-1",
   };
   const screen = mount(() =>
-    VaultNotePane({ vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [copyRow] }),
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [copyRow],
+      knownIds: new Set(["copy-1", "orig-1"]),
+    }),
   );
-  // The pane's links are Link elements; a plain mount never expands them, so
-  // the test reads the href prop wherever it sits.
-  const hrefs = (node) => {
-    const out = [];
-    const walk = (one) => {
-      if (Array.isArray(one)) return void one.forEach(walk);
-      if (one === null || typeof one !== "object" || !one.props) return;
-      if (typeof one.props.href === "string") out.push(one.props.href);
-      walk(one.props.children);
-    };
-    walk(node);
-    return out;
-  };
   const links = hrefs(screen.output);
   assert.ok(links.includes("/vault/v1/orig-1"), `the copy does not link to its original (got ${JSON.stringify(links)})`);
   assert.ok(links.includes("/vault/v1/copy-1"), `the original's copies list is missing (got ${JSON.stringify(links)})`);
   screen.unmount();
+});
+
+// L3 (review): the copyOf value is the note's own front-matter text, so the
+// link exists only while a note with exactly that id is in the vault. A gone
+// or hostile value is plain words, never a href.
+test("L3 (NEX-73 review): the original's link needs the original in the vault; a gone original is plain words", () => {
+  const copyView = {
+    id: "copy-1", text: SEED_TEXT, path: "plan (conflict copy).md", title: "plan", tags: [], marks: [],
+    pending: true, pendingDelete: false, conflictCopy: true, neverPush: false, problems: [], unreadable: false,
+    copyOf: "orig-1",
+  };
+  const present = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1", "orig-1"]),
+    }),
+  );
+  assert.ok(hrefs(present.output).includes("/vault/v1/orig-1"), "the original is in the vault and the link is missing");
+  assert.ok(textOf(present.output).includes("This is a conflict copy."), "the copy line is not one clear sentence");
+  present.unmount();
+  const gone = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1"]),
+    }),
+  );
+  const goneLinks = hrefs(gone.output);
+  assert.ok(!goneLinks.includes("/vault/v1/orig-1"), `a link to a gone original (got ${JSON.stringify(goneLinks)})`);
+  assert.ok(textOf(gone.output).includes("The original note is not in this vault any more."), "no plain words for a gone original");
+  gone.unmount();
+  const hostile = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: { ...copyView, copyOf: "../../dashboard" }, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1"]),
+    }),
+  );
+  assert.equal(hrefs(hostile.output).includes("../../dashboard"), false, "a hostile copyOf became a link");
+  hostile.unmount();
 });

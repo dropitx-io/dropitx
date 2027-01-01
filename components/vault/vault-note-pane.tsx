@@ -33,6 +33,7 @@ export function VaultNotePane({
   onDeleted,
   onChanged,
   copies,
+  knownIds,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -47,6 +48,8 @@ export function VaultNotePane({
   onChanged?(): void;
   /** The notes that name this one under `dx-conflict-copy-of` (NEX-73): the copies of the open note. */
   copies?: NoteView[] | null;
+  /** The ids of the vault's notes: a copy links to its original only while that note is still here (NEX-73 review). */
+  knownIds?: ReadonlySet<string>;
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
@@ -152,11 +155,17 @@ export function VaultNotePane({
         )}
       </header>
       {note !== null && note.copyOf !== null && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-1.5 text-xs">
-          <span className="text-muted-foreground">Conflict copy of</span>
-          <Link href={`/vault/${vaultId}/${note.copyOf}`} className="min-w-0 truncate text-foreground underline underline-offset-2">
-            Open the original note
-          </Link>
+        <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-rule px-4 py-1.5 text-xs">
+          {knownIds !== undefined && knownIds.has(note.copyOf) ? (
+            <>
+              <span className="text-muted-foreground">This is a conflict copy.</span>
+              <Link href={`/vault/${vaultId}/${note.copyOf}`} className="min-w-0 truncate text-foreground underline underline-offset-2">
+                Open the original note
+              </Link>
+            </>
+          ) : (
+            <span className="text-muted-foreground">Conflict copy. The original note is not in this vault any more.</span>
+          )}
         </div>
       )}
       {copies !== undefined && copies !== null && copies.length > 0 && (
