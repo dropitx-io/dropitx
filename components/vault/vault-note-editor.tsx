@@ -14,6 +14,7 @@ import { scalarText } from "@/lib/vault/frontmatter";
 import type { NoteTextView } from "@/lib/vault/read";
 import type { SyncCode } from "@/lib/vault/sync";
 import type { VaultClient } from "@/lib/vault/client";
+import { armBackSave, clearBackSave } from "@/components/vault/back-save";
 
 /** The pause without typing before the editor saves by itself. */
 export const AUTOSAVE_PAUSE_MS = 3000;
@@ -28,36 +29,11 @@ const DOOMED_CODES: Partial<Record<SyncCode, true>> = {
 };
 const MAX_BACKOFF_MS = 60_000;
 
-/**
- * The dirty draft, handed outside React's life: browser Back runs Next.js's
- * own popstate handler, which unmounts this component mid-dispatch (Back
- * leaves the item route segment), and React's cleanup removes a listener
- * registered in an effect before the dispatch reaches it. A listener at
- * module level is never removed on unmount, so it still fires and the save
- * runs through the engine alone — the text survives on disk (fix 14).
- */
-let backSave: (() => void) | null = null;
-let backListenerInstalled = false;
-function installBackSave(): void {
-  if (backListenerInstalled || typeof window === "undefined") return;
-  backListenerInstalled = true;
-  window.addEventListener("popstate", () => {
-    const run = backSave;
-    backSave = null;
-    run?.();
-  });
-}
-
-/**
- * The lock, a sign-out or an account change closes the editor while its Back
- * save is armed: the screen's closed branch calls this, so browser Back after
- * an unlock cannot save the stale draft with no editor on screen (Low-1). It
- * is not the dirty effect's cleanup — that also runs when Back itself saves,
- * and would break fix 14.
- */
-export function clearBackSave(): void {
-  backSave = null;
-}
+// The dirty draft, handed outside React's life (fix 14), and its clear for
+// the closed branches (Low-1): the state lives in back-save.ts, so the screen
+// parts clear it without importing this editor's heavier tree. The re-export
+// keeps the editor tests on the editor module.
+export { clearBackSave };
 
 const CODE_TEXT: Partial<Record<SyncCode, string>> = {
   "invalid-text": "This note's front matter cannot be saved as it is.",
@@ -320,11 +296,10 @@ export function VaultNoteEditor({
   // editor still saves. Clean hands the registration back.
   useEffect(() => {
     if (!dirty) {
-      backSave = null;
+      clearBackSave();
       return;
     }
-    installBackSave();
-    backSave = () => saveIfDirtyRef.current();
+    armBackSave(() => saveIfDirtyRef.current());
     const onClick = (event: MouseEvent): void => {
       const target = event.target as Element | null;
       const anchor = typeof target?.closest === "function" ? target.closest("a[href]") : null;

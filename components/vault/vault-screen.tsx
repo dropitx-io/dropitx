@@ -5,7 +5,7 @@ import { useVaultClient } from "@/hooks/use-vault-client";
 import { VaultSyncProvider } from "@/components/vault/use-vault-sync";
 import { VaultClientGate, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
 import { VaultReady } from "@/components/vault/vault-ready";
-import { clearBackSave } from "@/components/vault/vault-note-editor";
+import { clearBackSave } from "@/components/vault/back-save";
 import { VaultKeyDialogs, type VaultKeyDialog } from "@/components/vault/vault-key-dialogs";
 
 /**

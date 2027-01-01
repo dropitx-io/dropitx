@@ -60,10 +60,16 @@ test("G6: another tab's sign-out or switch closes the screen through the stored 
 // The armed Back save must not outlive the branch that closed the editor:
 // the account guard's changed effect and the screen's not-ready gate clear it.
 test("G7 (Low-1): the closed branches clear the editor's armed Back save", () => {
+  const backSave = read("./back-save.ts");
+  assert.match(backSave, /export function clearBackSave\(\): void \{\s*backSave = null;\s*\}/);
   const guard = read("./vault-guard.tsx");
+  assert.match(guard, /import \{ clearBackSave \} from "@\/components\/vault\/back-save";/);
   assert.match(guard, /if \(!changed\) return;\s*\/\/[^\n]*\n\s*clearBackSave\(\);\s*notifyAccountKeyPageHidden\(\);\s*dropClient\(uid\);/);
   const screen = read("./vault-screen.tsx");
+  assert.match(screen, /import \{ clearBackSave \} from "@\/components\/vault\/back-save";/);
   assert.match(screen, /if \(!ready\) clearBackSave\(\);/);
   const editor = read("./vault-note-editor.tsx");
-  assert.match(editor, /export function clearBackSave\(\): void \{\s*backSave = null;\s*\}/);
+  assert.match(editor, /import \{ armBackSave, clearBackSave \} from "@\/components\/vault\/back-save";/);
+  assert.match(editor, /armBackSave\(\(\) => saveIfDirtyRef\.current\(\)\);/);
+  assert.match(editor, /export \{ clearBackSave \};/);
 });

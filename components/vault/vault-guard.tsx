@@ -20,7 +20,7 @@ import { enteredByClientNavigation } from "@/lib/vault/document-guard";
 import { isVaultPath } from "@/lib/vault-access";
 import { loginRedirectHref } from "@/lib/login-redirect";
 import { VaultBlockedBox, VaultSkeleton } from "@/components/vault/vault-gate-boxes";
-import { clearBackSave } from "@/components/vault/vault-note-editor";
+import { clearBackSave } from "@/components/vault/back-save";
 
 const never = () => () => {};
 const ownDocument = () => !enteredByClientNavigation(performance.getEntriesByType("navigation")[0]?.name);

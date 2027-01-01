@@ -250,8 +250,20 @@ async function paneDriver(client, { vaultId, itemId }) {
   });
   await flush();
   screen.render();
-  await flush(); // the note read can need one more tick on a loaded runner
+  await flush();
   screen.render();
+  // The note read lands on a real timer, not in these microtask rounds: on a
+  // loaded CI runner it can need real milliseconds (F2's red CI round). Poll
+  // until the pane actually shows the note before the test drives it.
+  assert.equal(
+    await until(() => {
+      screen.render();
+      const buttons = findAll(screen.output, Button);
+      return buttons.some((one) => textOf(one).trim() === "Edit") || findAll(screen.output, "textarea").length > 0;
+    }, 4000),
+    true,
+    "the pane never showed the note",
+  );
   const render = () => {
     screen.render();
     return flush().then(() => screen.render());
