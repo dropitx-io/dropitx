@@ -127,6 +127,7 @@ export function VaultNotePane({
       <header className="flex h-10 shrink-0 items-center gap-2 border-b border-rule px-4">
         <Link
           href={`/vault/${vaultId}`}
+          prefetch
           className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-muted-foreground transition-colors hover:bg-active hover:text-foreground lg:hidden"
         >
           <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden />
@@ -162,7 +163,7 @@ export function VaultNotePane({
           {knownIds !== undefined && knownIds.has(note.copyOf) ? (
             <>
               <span className="text-muted-foreground">This is a conflict copy.</span>
-              <Link href={`/vault/${vaultId}/${note.copyOf}`} className="min-w-0 truncate text-foreground underline underline-offset-2">
+              <Link href={`/vault/${vaultId}/${note.copyOf}`} prefetch className="min-w-0 truncate text-foreground underline underline-offset-2">
                 Open the original note
               </Link>
             </>
@@ -178,7 +179,7 @@ export function VaultNotePane({
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-1.5 text-xs">
           <span className="text-muted-foreground">Conflict copies:</span>
           {copies.map((copy) => (
-            <Link key={copy.id} href={`/vault/${vaultId}/${copy.id}`} className="min-w-0 truncate underline underline-offset-2">
+            <Link key={copy.id} href={`/vault/${vaultId}/${copy.id}`} prefetch className="min-w-0 truncate underline underline-offset-2">
               {copy.title || copy.path}
             </Link>
           ))}

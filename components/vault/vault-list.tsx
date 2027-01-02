@@ -43,6 +43,7 @@ export function VaultList({
             </button>
             <Link
               href={`/vault/${vault.id}`}
+              prefetch
               className="inline-flex h-8 items-center rounded-md border border-input bg-surface-warm px-3 text-sm font-medium text-foreground transition-colors hover:bg-active"
             >
               Open

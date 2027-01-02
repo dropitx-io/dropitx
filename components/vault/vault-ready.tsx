@@ -45,6 +45,19 @@ export function VaultReady({
   const router = useRouter();
   const data = useVaultData(client, uid, vaultId ?? null, itemId, reloadKey);
   const { state: syncState, syncNow, requestAll } = useVaultSync();
+  // NEX-170: offline, a move inside the vault must stay in the app. Next
+  // serves a fulfilled full prefetch from the segment cache without
+  // fetching; the roads the switcher's vault buttons and the dialogs push
+  // (each vault route and the list) are prefetched here, online, before
+  // they are needed. The note rows and the pane links carry their own
+  // prefetch; a target that was never prefetched (a copy made offline)
+  // still falls back to the browser's error page — Next's own fallback.
+  const vaultIds = data.vaults === null ? null : data.vaults.map((vault) => vault.id).join(",");
+  useEffect(() => {
+    if (vaultIds === null) return;
+    router.prefetch("/vault/all", { kind: "full" });
+    for (const id of vaultIds.split(",")) router.prefetch(`/vault/${id}`, { kind: "full" });
+  }, [router, vaultIds]);
   // This mounted screen's reload, for an undo that outlives the pane that
   // showed the delete (NEX-163): the toast's action runs it after the
   // restore, offline included. The registration follows the client and the

@@ -36,6 +36,7 @@ export function VaultNoteList({ vaultId, notes, openItemId }: { vaultId: string;
           <Link
             key={view.id}
             href={`/vault/${vaultId}/${view.id}`}
+            prefetch
             aria-current={active ? "true" : undefined}
             className={cn(
               "flex min-h-10 w-full items-start gap-2.5 rounded-md p-2.5 text-left transition-colors max-md:min-h-11",

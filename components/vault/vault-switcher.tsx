@@ -59,7 +59,7 @@ export function VaultSwitcher({
               {vault.id === currentVaultId && <Check className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />}
             </button>
           ))}
-          <Link href="/vault/all" role="menuitem" className={itemClass} onClick={close}>
+          <Link href="/vault/all" prefetch role="menuitem" className={itemClass} onClick={close}>
             All vaults
           </Link>
           <button
