@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Bar } from "@/components/app-shell/shell-skeleton";
 import { Button } from "@/components/ui/button";
 import { useVaultSync } from "@/components/vault/use-vault-sync";
+import { useVaultExport } from "@/components/vault/use-vault-export";
 import { VaultNoteList } from "@/components/vault/vault-note-list";
 import { VaultNotePane } from "@/components/vault/vault-note-pane";
 import { VaultSwitcher } from "@/components/vault/vault-switcher";
@@ -76,6 +77,7 @@ export function VaultColumns({
 }) {
   const sync = useVaultSync();
   const [folder, setFolder] = useState<string | null>(null);
+  const exporter = useVaultExport(client ?? null, vaultId, vaults.find((vault) => vault.id === vaultId)?.name ?? null);
 
   // A new vault in the URL clears the folder selection (state adjusted when the prop changes).
   const [previousVault, setPreviousVault] = useState(vaultId);
@@ -146,6 +148,17 @@ export function VaultColumns({
                 <VaultTree root={tree} trashCount={trashCount} selected={folder} onSelect={setFolder} />
               </PopoverContent>
             </Popover>
+            {client != null && !inTrash && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto mr-1 h-7 shrink-0 gap-1 px-2 text-xs"
+                onClick={exporter.exportZip}
+                disabled={exporter.packing}
+              >
+                {exporter.packing ? "Packing…" : "Export"}
+              </Button>
+            )}
           </div>
           <div className="hidden h-10 shrink-0 items-center gap-2 border-b border-rule px-4 xl:flex">
             <span className="min-w-0 truncate text-sm font-medium">{folderName}</span>
@@ -164,6 +177,17 @@ export function VaultColumns({
               <Button variant="outline" size="sm" className="ml-2 h-7 shrink-0 gap-1 px-2 text-xs" onClick={onCreateNote}>
                 <Plus className="size-3.5" strokeWidth={1.5} aria-hidden />
                 New note
+              </Button>
+            )}
+            {client != null && !inTrash && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-2 h-7 shrink-0 gap-1 px-2 text-xs"
+                onClick={exporter.exportZip}
+                disabled={exporter.packing}
+              >
+                {exporter.packing ? "Packing…" : "Export"}
               </Button>
             )}
           </div>
@@ -199,6 +223,11 @@ export function VaultColumns({
             {progress !== null && progress.done < progress.total && (
               <p className="px-3 pb-2 text-xs tabular-nums text-muted-foreground">
                 Opening {progress.done} of {progress.total}…
+              </p>
+            )}
+            {exporter.progress !== null && (
+              <p className="px-3 pb-2 text-xs tabular-nums text-muted-foreground">
+                Packing {exporter.progress.done} of {exporter.progress.total}…
               </p>
             )}
           </div>

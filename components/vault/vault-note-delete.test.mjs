@@ -112,6 +112,7 @@ runHooksOf(
   "components/vault/note-reader.tsx",
   "components/vault/use-note-tree.ts",
   "components/vault/use-vault-data.ts",
+  "components/vault/use-vault-export.ts",
   "components/app-shell/use-dismiss.ts",
   "components/app-shell/shell-skeleton.tsx",
   "components/ui/button.tsx",
