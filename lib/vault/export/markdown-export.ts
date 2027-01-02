@@ -21,6 +21,7 @@ import { ZipWriter, ZipWriterError } from "./zip-writer.ts";
 export type ExportStop =
   | "locked"
   | "account-changed" // a read stopped: nothing was built
+  | "cancelled" // the caller superseded this run: nothing is kept
   | "empty" // the vault has no readable live note
   | "too-many-notes" // past the classic zip's entry field
   | "too-large" // past the classic zip's 32-bit fields
@@ -45,21 +46,30 @@ function withSuffix(path: string, n: number): string {
 
 /**
  * The names the zip carries: the shown paths, with the two rename rules of
- * section 8 applied. The rule-7 pairing reads the raw paths (the vault's
- * own paths are NFC, so a folded-only prefix is not a folder of it); the
- * same-path order is the lowest `seq`, a never-pushed note last in its
- * group, then by id. A rename that still collides gets the next number.
+ * section 8 applied. The rule-7 pairing compares the folder prefixes
+ * folded (section 5: two paths are the same path when NFC and full case
+ * folding agree), so a pair that differs only by case still renames the
+ * inner note; the walk strips one folder at a time, so the work grows with
+ * the notes, not with their pairs. The same-path order is the lowest
+ * `seq`, a never-pushed note last in its group, then by id. A rename that
+ * still collides gets the next number.
  */
 function assignNames(views: NoteView[]): Map<string, string> {
   const paths = views.map((view) => view.path as string);
+  const foldedPaths = new Set(paths.map((path) => foldCase(path.normalize("NFC"))));
   const names = new Map<string, string>();
   for (const [index, view] of views.entries()) {
     const path = paths[index];
-    let outer: string | null = null;
-    for (const other of paths) {
-      if (other !== path && path.startsWith(`${other}/`) && (outer === null || other.length > outer.length)) outer = other;
+    const parts = path.split("/");
+    let renamed = path;
+    for (let k = 1; k < parts.length; k += 1) {
+      const prefix = parts.slice(0, parts.length - k).join("/");
+      if (foldedPaths.has(foldCase(prefix.normalize("NFC")))) {
+        renamed = `${prefix} 2/${parts.slice(parts.length - k).join("/")}`;
+        break; // the first hit strips the fewest folders: the longest outer
+      }
     }
-    names.set(view.id, outer === null ? path : `${outer} 2/${path.slice(outer.length + 1)}`);
+    names.set(view.id, renamed);
   }
   const groups = new Map<string, NoteView[]>();
   for (const view of views) {
@@ -97,6 +107,7 @@ export async function buildVaultZip(
   vaultId: string,
   vaultName: string | null,
   onProgress?: (progress: ExportProgress) => void,
+  isCancelled?: () => boolean,
 ): Promise<ExportResult> {
   try {
     const listed = await client.notes(vaultId);
@@ -109,7 +120,9 @@ export async function buildVaultZip(
     const writer = new ZipWriter();
     let written = 0;
     let missing = 0;
+    let unreadableCount = views.length - live.length;
     for (const view of live) {
+      if (isCancelled?.()) return { ok: false, code: "cancelled" };
       const read = await client.noteText(vaultId, view.id);
       if (!read.ok) return { ok: false, code: read.code };
       const textView = read.value;
@@ -119,12 +132,18 @@ export async function buildVaultZip(
         missing += 1;
         continue;
       }
+      // The list read opened the container, the text read did not: trust
+      // the text read. An unreadable view has no text, never a 0-byte file.
+      if (textView.unreadable) {
+        unreadableCount += 1;
+        continue;
+      }
       writer.add(names.get(view.id) as string, utf8Encode(textView.text));
       written += 1;
       onProgress?.({ done: written, total: live.length });
     }
     const blob = new Blob(writer.finish() as unknown as BlobPart[], { type: "application/zip" });
-    return { ok: true, blob, fileName: fileNameOf(vaultName), written, unreadable: views.length - live.length, missing };
+    return { ok: true, blob, fileName: fileNameOf(vaultName), written, unreadable: unreadableCount, missing };
   } catch (error) {
     if (error instanceof ZipWriterError) {
       return { ok: false, code: error.code === "too-many-entries" ? "too-many-notes" : "too-large" };
