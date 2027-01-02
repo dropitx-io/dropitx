@@ -113,6 +113,7 @@ globalThis.window = {
 runHooksOf(
   "components/vault/vault-ready.tsx",
   "components/vault/vault-columns.tsx",
+  "components/vault/use-vault-export.ts",
   "components/vault/vault-trash.tsx",
   "components/vault/vault-note-pane.tsx",
   "components/vault/vault-note-delete.tsx",

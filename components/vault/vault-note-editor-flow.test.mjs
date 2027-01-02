@@ -376,9 +376,97 @@ test("F1 (fixes 1+2): a conflict copy moves the editor to the copy through the n
   await flush();
   // The copy's save can still be in flight here (a loaded CI runner), and the
   // read below must see its commit: wait for the second save outcome, or for
-  // a rejection — that one fails fast with its text instead of silently.
+  // a rejection — that one fails fast with its text instead of silently. The
+  // kept Save of a slow copy fires on a render, so the wait itself renders.
   assert.equal(
-    await until(() => outcomes.length === 2 || rejections.length === 1, 10000),
+    await until(() => { flow.render(); return outcomes.length === 2 || rejections.length === 1; }, 10000),
+    true,
+    `the copy's save did not settle (outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)}, savedIds: ${JSON.stringify(savedIds)})`,
+  );
+  assert.deepEqual(rejections, [], `a save was rejected: ${JSON.stringify(rejections)}`);
+  assert.deepEqual(savedIds, [id, copyId]);
+  assert.equal((await client.store.listItems(vaultId)).length, 2, "no second copy was made");
+  assert.equal(server.history(vaultId, id).length, 2, "the old note gained no version");
+  const record = await client.store.getItem(vaultId, copyId);
+  assert.notEqual(record.pending, null);
+  const opened = await world.crypto.open(record.pending.blob, record.pending.dekWrapped);
+  assert.equal(new TextDecoder().decode(opened.plaintext).includes("Carried."), true);
+});
+
+test("F1-slow (fixes 1+2): like F1, but the copy's note read takes 200 ms — the kept Save still fires", async () => {
+  const world = await makeWorld("uid-f1slow");
+  const { client, server, vaultId, id } = world;
+  const twin = await twinOf(server, "uid-f1slowb");
+  const twinSave = await twin.engine.saveNote(vaultId, id, "---\npath: plan.md\ndx-save-count: 2\n---\nTwin text.\n");
+  assert.ok(twinSave.ok, "the twin's save failed");
+  const twinSync = await twin.engine.syncVault(vaultId);
+  assert.ok(twinSync.ok, "the twin's sync failed");
+
+  const flow = await paneDriver(client, { vaultId, itemId: id });
+  flow.press("Edit");
+  assert.equal(flow.areas()[0].props.value, SEED_BODY);
+  flow.type("Mine, then more.\n");
+
+  const pulled = await client.engine.syncVault(vaultId);
+  assert.ok(pulled.ok, "the pull failed");
+  await flow.render();
+  assert.equal(flow.areas()[0].props.value, "Mine, then more.\n");
+
+  let savedIds = [];
+  const outcomes = [];
+  const rejections = [];
+  const realSave = client.engine.saveNote.bind(client.engine);
+  client.engine.saveNote = (a, b, c, d) => {
+    savedIds.push(b);
+    const r = realSave(a, b, c, d);
+    r.then((x) => outcomes.push(x), (e) => rejections.push(String(e?.message ?? e)));
+    return r;
+  };
+  flow.press("Save"); // real engine: writtenOn is v1, the device holds v2 → conflict copy
+  await flush();
+  flow.render();
+  await until(async () => {
+    await flow.render(); // the move effect lands on a render
+    return router.replaces.some((one) => one.startsWith(`/vault/${vaultId}/`));
+  }, 4000);
+  const moveUrl = router.replaces.find((one) => one.startsWith(`/vault/${vaultId}/`));
+  assert.notEqual(moveUrl, undefined, `the editor moved to the copy (outcomes: ${JSON.stringify(outcomes)})`);
+  const copyId = moveUrl.split("/").pop();
+  assert.notEqual(copyId, id);
+
+  // The copy's note read is slow (a loaded CI runner): its first read takes
+  // 200 ms, so no render before the wait can show the note and fire the save.
+  let copyReadDelayed = false;
+  const realNoteText = client.noteText.bind(client);
+  client.noteText = (noteVaultId, itemId) => {
+    const r = realNoteText(noteVaultId, itemId);
+    if (itemId === copyId && !copyReadDelayed) {
+      copyReadDelayed = true;
+      return new Promise((resolve) => setTimeout(() => resolve(r), 200));
+    }
+    return r;
+  };
+
+  // Typing after the resolve, while the copy is not loaded yet.
+  flow.type("Mine, then more.\nCarried.\n");
+
+  // The null step: the screen has no note for the copy yet. The editor stays.
+  flow.state.itemId = copyId;
+  await flow.render();
+  assert.equal(flow.areas().length, 1, "the editor stays open through the null step (fix 1)");
+  assert.equal(flow.buttons().some((one) => textOf(one).trim() === "Save"), true);
+
+  await flush();
+  flow.render();
+  assert.equal(flow.areas()[0].props.value, "Mine, then more.\nCarried.\n", "the typing is carried to the copy (fix 2)");
+  flow.press("Save"); // lands on the copy, never a second copy of the old note
+  await flush();
+  // The copy's save can still be in flight here (a loaded CI runner), and the
+  // read below must see its commit: wait for the second save outcome, or for
+  // a rejection — that one fails fast with its text instead of silently. The
+  // kept Save of a slow copy fires on a render, so the wait itself renders.
+  assert.equal(
+    await until(() => { flow.render(); return outcomes.length === 2 || rejections.length === 1; }, 10000),
     true,
     `the copy's save did not settle (outcomes: ${JSON.stringify(outcomes)}, rejections: ${JSON.stringify(rejections)}, savedIds: ${JSON.stringify(savedIds)})`,
   );
