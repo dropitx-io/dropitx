@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import type { VaultView } from "@/lib/vault/read";
 import type { VaultClient } from "@/lib/vault/client";
 import { vaultGate } from "@/lib/vault/ui-marks";
@@ -26,6 +25,7 @@ export function VaultReady({
   client,
   currentVaultId,
   onSelectVault,
+  onNavigate,
   reload,
   reloadKey,
   onRetry,
@@ -41,8 +41,9 @@ export function VaultReady({
   reloadKey: number;
   /** After a read that threw: opens the vault again. */
   onRetry(): void;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
 }) {
-  const router = useRouter();
   const data = useVaultData(client, uid, vaultId ?? null, itemId, reloadKey);
   const { state: syncState, syncNow, requestAll } = useVaultSync();
   // This mounted screen's reload, for an undo that outlives the pane that
@@ -71,11 +72,11 @@ export function VaultReady({
       void maybeLeave(`/vault/${id}`).then((leave) => {
         if (leave) {
           onSelectVault(id);
-          router.push(`/vault/${id}`);
+          onNavigate?.(`/vault/${id}`);
         }
       });
     },
-    [maybeLeave, onSelectVault, router],
+    [maybeLeave, onSelectVault, onNavigate],
   );
   // "New vault" opens a dialog whose done() moves to the created vault, so the
   // dirty editor's ask comes first, exactly like New note — text typed while
@@ -95,8 +96,8 @@ export function VaultReady({
     const pick = (last !== null && data.vaults.some((vault) => vault.id === last) ? last : (data.vaults[0]?.id ?? null)) ?? null;
     if (pick === null) return;
     onSelectVault(pick);
-    router.replace(`/vault/${pick}`);
-  }, [variant, vaultId, data.vaults, uid, router, onSelectVault]);
+    onNavigate?.(`/vault/${pick}`, { replace: true });
+  }, [variant, vaultId, data.vaults, uid, onNavigate, onSelectVault]);
 
   // The last vault id is kept on the device: a vault id, nothing else (rule 16).
   useEffect(() => {
@@ -111,10 +112,10 @@ export function VaultReady({
       requestAll();
       if (createdVaultId !== null) {
         onSelectVault(createdVaultId);
-        router.push(`/vault/${createdVaultId}`);
+        onNavigate?.(`/vault/${createdVaultId}`);
       }
     },
-    [reload, requestAll, router, onSelectVault],
+    [reload, requestAll, onNavigate, onSelectVault],
   );
 
   const unknownId = vaultId !== undefined && data.vaults !== null && !data.vaults.some((vault) => vault.id === vaultId);
@@ -161,7 +162,7 @@ export function VaultReady({
   if (variant === "list" || unknownId) {
     return (
       <>
-        <VaultListView vaults={data.vaults ?? []} onCreate={guardedCreate} onRename={setRenameVault} />
+        <VaultListView vaults={data.vaults ?? []} onCreate={guardedCreate} onRename={setRenameVault} onNavigate={onNavigate} />
         {dialogs}
       </>
     );
@@ -186,13 +187,14 @@ export function VaultReady({
           });
         }}
         onSelectVault={guardedSelect}
+        onNavigate={onNavigate}
         onRegisterLeaveGate={(gate) => {
           leaveGateRef.current = gate;
         }}
         onDeleted={() => {
           reload();
           requestAll();
-          router.replace(`/vault/${vaultId}`);
+          onNavigate?.(`/vault/${vaultId}`, { replace: true });
         }}
         onChanged={() => {
           reload();
@@ -210,7 +212,7 @@ export function VaultReady({
         onCreated={(noteId) => {
           setNoteDialogOpen(false);
           reload();
-          router.push(`/vault/${vaultId}/${noteId}`);
+          onNavigate?.(`/vault/${vaultId}/${noteId}`);
         }}
       />
     </>

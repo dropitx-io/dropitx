@@ -14,9 +14,12 @@ function timeAgo(fromMs: number): string {
 export function VaultList({
   vaults,
   onRename,
+  onNavigate,
 }: {
   vaults: VaultView[];
   onRename(vault: VaultView): void;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
 }) {
   return (
     <div className="grid gap-3">
@@ -43,7 +46,13 @@ export function VaultList({
             </button>
             <Link
               href={`/vault/${vault.id}`}
+              prefetch={false}
               className="inline-flex h-8 items-center rounded-md border border-input bg-surface-warm px-3 text-sm font-medium text-foreground transition-colors hover:bg-active"
+              onClick={(event) => {
+                if (onNavigate === undefined) return;
+                event.preventDefault();
+                onNavigate(`/vault/${vault.id}`);
+              }}
             >
               Open
             </Link>

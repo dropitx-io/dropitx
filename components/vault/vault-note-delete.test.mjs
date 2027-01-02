@@ -331,6 +331,7 @@ async function openScreen(world, itemId = world.id) {
       reload,
       reloadKey: state.reloadKey,
       onRetry() {},
+      onNavigate: (href, opts) => (opts?.replace ? router.replaces : router.pushes).push(href),
     }),
   );
   const render = () => {

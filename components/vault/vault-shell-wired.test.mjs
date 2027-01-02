@@ -41,12 +41,15 @@ test("W2: routeTitle answers Vault for /vault", () => {
   assert.match(text, /pathname\.startsWith\("\/vault"\)\s*\)\s*return\s+"Vault"/);
 });
 
-const pages = ["page.tsx", "all/page.tsx", "[vaultId]/page.tsx", "[vaultId]/[itemId]/page.tsx"].map((page) => path.join(appVaultDir, page));
+const pages = ["[[...rest]]/page.tsx"].map((page) => path.join(appVaultDir, page));
 
-test("W3: the four pages share one body: session, switch, account guard, then the providers", () => {
+test("W3: the one route names the view on a hard load and hands it to the shared body", () => {
   for (const page of pages) {
-    assert.match(readFileSync(page, "utf8"), /<VaultPageBody /, `${page}: renders the shared body`);
+    assert.match(readFileSync(page, "utf8"), /<VaultPageBody\b/, `${page}: renders the shared body`);
   }
+  const route = readFileSync(pages[0], "utf8");
+  assert.match(route, /rest = \[\]/, "the catch-all's segments");
+  assert.match(route, /first === "all"/, "the list view is the all address");
   const body = readFileSync(path.join(appVaultDir, "_ui/vault-page.tsx"), "utf8");
   const at = ["getSessionUser(", "vaultEnabledFor(", "<VaultGuard ", "<AccountKeyProvider>", "<VaultProvider>", "<VaultScreen "].map((part) =>
     body.indexOf(part),
@@ -55,7 +58,7 @@ test("W3: the four pages share one body: session, switch, account guard, then th
   assert.deepEqual(at, [...at].sort((a, b) => a - b), "in that order");
 });
 
-test("W4: the title of each page is Vault — DropItX", () => {
+test("W4: the title of the route page is Vault — DropItX", () => {
   for (const page of pages) {
     assert.match(readFileSync(page, "utf8"), /title:\s*vaultMetadata\.title/, `${page}: the shared metadata title`);
   }

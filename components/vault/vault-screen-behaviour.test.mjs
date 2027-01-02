@@ -9,6 +9,7 @@ const VaultSkeleton = part("VaultSkeleton");
 const VaultReady = part("VaultReady");
 const VaultSyncProvider = part("VaultSyncProvider");
 
+standIn("next/navigation", { useRouter: () => ({ replace() {}, push() {} }) });
 standIn("@/hooks/use-vault-client", { useVaultClient: () => ({ retry: () => retried++, ...session }) });
 standIn("@/components/vault/use-vault-sync", { VaultSyncProvider });
 standIn("@/components/vault/vault-gate-boxes", { VaultClientGate, VaultSkeleton });

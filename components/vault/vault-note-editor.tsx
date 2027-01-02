@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -127,6 +126,7 @@ export function VaultNoteEditor({
   vaultId,
   note,
   client,
+  onNavigate,
   autosavePauseMs = AUTOSAVE_PAUSE_MS,
   pressedDraft,
   onPressedDraftConsumed,
@@ -143,6 +143,8 @@ export function VaultNoteEditor({
   vaultId: string;
   note: NoteTextView | null;
   client: VaultClient | null;
+  /** The copy move and the leave-gate's move: a URL write, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
   autosavePauseMs?: number;
   /** The window's carried typing (N-1), with whether Save was pressed; the pane hands it over on the remount road. */
   pressedDraft?: { draft: string; press: boolean } | null;
@@ -167,7 +169,6 @@ export function VaultNoteEditor({
   /** The sync is offline: unsent text lives only in this browser (NEX-72). */
   offline?: boolean;
 }) {
-  const router = useRouter();
   const hasNoteText = client !== null && typeof client.noteText === "function";
   const initialView =
     note === null || note.unreadable
@@ -531,7 +532,7 @@ export function VaultNoteEditor({
         // A delete's save can end after the user left the note: do not pull them to the copy.
         if (!forDelete || onScreenRef.current) {
           onMoved?.(result.value.copyId);
-          router.replace(`/vault/${vaultId}/${result.value.copyId}`);
+          onNavigate?.(`/vault/${vaultId}/${result.value.copyId}`, { replace: true });
         }
         if (gone) onRevived?.();
         return "moved";
@@ -721,7 +722,7 @@ export function VaultNoteEditor({
       event.stopPropagation();
       void runLeave(href).then((leave) => {
         // The click was held: the leave navigates only now, after the save.
-        if (leave && href !== null) router.push(href);
+        if (leave && href !== null) onNavigate?.(href);
       });
     };
     const onBeforeUnload = (event: BeforeUnloadEvent): void => {
