@@ -779,3 +779,45 @@ test("E15 (NEX-72): offline, the editor names the unsent text and saves a copy a
     URL.revokeObjectURL = originalRevoke;
   }
 });
+// NEX-72 F-1 (Kensa, fix round): offline, after a local save the view prop is
+// stale — it was read before the save and still says pending: false — so the
+// unsent notice and the Save a copy button vanished while the version lived
+// only in this browser. They must stay through the Save button and through
+// the autosave, and go only when a fresh read says the server has the
+// version.
+test("E17 (NEX-72 F-1): offline, the unsent notice and the copy stay after a local save, until a fresh read confirms the server", async () => {
+  const { client, saves } = fakeClient();
+  const view = { id: "n-f1", text: SEED_TEXT, unreadable: false, path: "notes/plan.md", title: "Hello", tags: [], marks: [], pending: false, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
+  const editor = editorMount(client, view, { offline: true, pause: 15 });
+  const shown = () => textOf(editor.screen.output);
+  const notice = () => shown().includes("It lives only in this browser until the vault syncs.");
+  const copy = () => shown().includes("Save a copy");
+  // The Save button: the notice and the copy stay after the save settles.
+  editor.type("Typed offline.\n");
+  editor.press("Save");
+  assert.equal(await until(() => {
+    editor.screen.render(); // the harness renders on demand: the settle's state lands here
+    return saves.length >= 1 && shown().includes("Saved");
+  }, 4000), true, "the Save button's save never settled");
+  assert.equal(notice(), true, "F-1: after the Save button's save the offline notice vanished while the version is only on this device");
+  assert.equal(copy(), true, "F-1: after the Save button's save the Save a copy button vanished");
+  // The autosave: the same rule.
+  editor.type("Typed offline again.\n");
+  assert.equal(await until(() => {
+    editor.screen.render(); // renders arm the autosave effect and land its settle
+    return saves.length >= 2 && shown().includes("Saved");
+  }, 4000), true, "the autosave never settled");
+  assert.equal(notice(), true, "F-1: after the autosave the offline notice vanished while the version is only on this device");
+  assert.equal(copy(), true, "F-1: after the autosave the Save a copy button vanished");
+  // The right end: a fresh view object — the read that came back after a
+  // sync ended synced — says the server has the version, and both go.
+  editor.state.note = { ...view, pending: false };
+  assert.equal(
+    await until(() => {
+      editor.screen.render();
+      return !notice() && !copy();
+    }, 4000),
+    true,
+    "the notice stayed after a fresh read said the server has the version",
+  );
+});

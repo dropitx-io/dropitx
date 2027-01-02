@@ -199,6 +199,14 @@ export function VaultNoteEditor({
   /** False once the editor left the screen. */
   const onScreenRef = useRef(true);
   const [broughtBack, setBroughtBack] = useState(false);
+  /**
+   * A local save landed (NEX-72 F-1) and no fresh view has confirmed the
+   * server took it. The value is the view object the save ran with: the same
+   * stale object may re-render any number of times, and only a different
+   * view object — a read that came back after a reload or a sync that ended
+   * synced — may end the wait.
+   */
+  const [savedWaiting, setSavedWaiting] = useState<NoteTextView | null>(null);
 
   // The window's carried typing (N-1), handed over by the pane (its take is
   // the only one, so effect order cannot double-fire). Same-instance road:
@@ -228,9 +236,20 @@ export function VaultNoteEditor({
   }, [draft, move]);
 
   const dirty = session !== null && draft !== session.savedBody;
-  // The unsent text (NEX-72): the draft, or a version this device has saved
-  // and not pushed. Offline, it lives only in this browser's store.
-  const holdsUnsent = dirty || (note?.pending ?? false);
+  // The unsent text (NEX-72): the draft, a version this device has saved and
+  // not pushed (the view's own word), or a local save whose view has not come
+  // back yet (F-1: the view was read before the save, so it still says
+  // pending: false; savedWaiting holds that save's view object).
+  const holdsUnsent = dirty || savedWaiting !== null || (note?.pending ?? false);
+  if (savedWaiting !== null && note !== null && note !== savedWaiting) {
+    if (note.id !== sessionId) {
+      setSavedWaiting(null); // another note owns the editor now
+    } else if (!note.unreadable && !note.pending) {
+      setSavedWaiting(null); // the fresh read says the server has the version
+    } else {
+      setSavedWaiting(note); // still not on the server: keep waiting, follow the fresh view
+    }
+  }
 
   // A different note id is another session; the copy of a conflict move
   // carries the typing that happened while its save ran. A sync reload that
@@ -374,6 +393,13 @@ export function VaultNoteEditor({
         onRevived?.();
       }
       if (explicit && result.value.kind === "saved") toast("Saved."); // an autosave says nothing: the status line says it
+      if (result.value.kind === "saved") {
+        // F-1 (NEX-72): the version is saved on this device and the view prop
+        // was read before the save, so it cannot say whether the server took
+        // it. The editor holds the unsent notice until a fresh view arrives
+        // (the block under holdsUnsent) or a sync confirms the push.
+        setSavedWaiting(note);
+      }
       if (resaveQueued.current) {
         resaveQueued.current = false;
         setTimeout(() => void saveRef.current(false), 0);
