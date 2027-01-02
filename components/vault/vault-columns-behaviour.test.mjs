@@ -37,3 +37,16 @@ test("an empty folder does not say the vault is empty", () => {
   assert.match(textOf(out), /This folder has no notes/);
   assert.doesNotMatch(textOf(out), /This vault has no notes/);
 });
+const { TRASH_FOLDER } = await import("./vault-tree.tsx");
+const { Button } = await import("@/components/ui/button");
+
+const exportButtons = (out) => findAll(out, Button).filter((one) => textOf(one).trim() === "Export");
+
+test("the trash view has no Export button; All notes and a folder do", () => {
+  const withClient = mount(() => VaultColumns({ vaultId: "v1", itemId: null, vaults: [], notes, progress: null, client: {} }));
+  assert.equal(exportButtons(withClient.output).length, 2);
+  findAll(withClient.output, VaultTree)[0].props.onSelect(TRASH_FOLDER);
+  assert.deepEqual(exportButtons(withClient.render()), []);
+  findAll(withClient.output, VaultTree)[0].props.onSelect("Deep");
+  assert.equal(exportButtons(withClient.render()).length, 2);
+});

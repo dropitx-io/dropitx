@@ -145,7 +145,7 @@ export function VaultColumns({
                 <VaultTree root={tree} trashCount={trashCount} selected={folder} onSelect={setFolder} />
               </PopoverContent>
             </Popover>
-            {client != null && (
+            {client != null && !inTrash && (
               <Button
                 variant="outline"
                 size="sm"
@@ -176,7 +176,7 @@ export function VaultColumns({
                 New note
               </Button>
             )}
-            {client != null && (
+            {client != null && !inTrash && (
               <Button
                 variant="outline"
                 size="sm"
