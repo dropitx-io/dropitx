@@ -626,7 +626,7 @@ export function VaultNoteEditor({
               >
                 Leave without saving
               </Button>
-              <Button variant="ghost" onClick={() => answer(false)}>
+              <Button variant="ghost" onClick={() => answer(false)} autoFocus>
                 Stay
               </Button>
             </div>

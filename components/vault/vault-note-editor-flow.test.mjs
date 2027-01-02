@@ -41,9 +41,25 @@ standIn("@/components/vault/use-vault-sync", {
   VaultSyncProvider: ({ children }) => children,
   useVaultSync: () => ({ state: { kind: "synced", at: 1 }, syncNow() {}, requestAll() {} }),
 });
+// The dialog's opening focus, as Radix does it: the child marked autoFocus,
+// else the first button. A test reads document.activeElement for it.
+function focusDialog(children) {
+  const buttons = [];
+  const walk = (node) => {
+    if (Array.isArray(node)) return void node.forEach(walk);
+    if (node === null || typeof node !== "object" || !node.props) return;
+    if (node.type === "button" || (typeof node.type === "function" && node.props.onClick !== undefined)) buttons.push(node);
+    walk(node.props.children);
+  };
+  walk(children);
+  globalThis.document.activeElement = buttons.find((one) => one.props.autoFocus === true) ?? buttons[0] ?? null;
+}
 standIn("@/components/ui/dialog", {
   Dialog: ({ children }) => children,
-  DialogContent: ({ children }) => children,
+  DialogContent: ({ children }) => {
+    focusDialog(children);
+    return children;
+  },
   DialogTitle: ({ children }) => children,
   DialogDescription: ({ children }) => children,
 });
@@ -123,8 +139,23 @@ runHooksOf(
 const { VaultNotePane } = await import("./vault-note-pane.tsx");
 const { VaultNoteEditor } = await import("./vault-note-editor.tsx");
 const { Button } = await import("@/components/ui/button");
+const { DialogContent } = await import("@/components/ui/dialog");
 const { useVaultData } = await import("./use-vault-data.ts");
 
+// A dialog's opening focus, read the way the browser holds it: the content
+// mounting is where Radix moves the focus, so the test mounts the found
+// content (the stand-in keeps that logic) and reads document.activeElement.
+function runDialogFocus(node) {
+  const found = [];
+  const walk = (one) => {
+    if (Array.isArray(one)) return void one.forEach(walk);
+    if (one === null || typeof one !== "object" || !one.props) return;
+    if (one.type === DialogContent) found.push(one);
+    walk(one.props.children);
+  };
+  walk(node);
+  for (const one of found) DialogContent(one.props);
+}
 // --- small helpers ----------------------------------------------------------
 
 const flush = async () => {
@@ -963,4 +994,132 @@ test("D29 (fix N-2): a stale deleted read after the revive save does not close t
   assert.equal(textOf(screen.output).includes("brought it back"), true, "the notice is missing");
   assert.equal(findAll(screen.output, Button).some((one) => textOf(one).trim() === "Delete again"), true, "no Delete again on the notice");
   screen.unmount();
+});
+
+// The pane's links are Link elements; a plain mount never expands them, so a
+// test reads the href prop wherever it sits.
+const hrefs = (node) => {
+  const out = [];
+  const walk = (one) => {
+    if (Array.isArray(one)) return void one.forEach(walk);
+    if (one === null || typeof one !== "object" || !one.props) return;
+    if (typeof one.props.href === "string") out.push(one.props.href);
+    walk(one.props.children);
+  };
+  walk(node);
+  return out;
+};
+
+// L1: the one text-destroying dialog whose opening focus was not the Cancel
+// ("Stay"). The ask's buttons: "Save and leave", "Leave without saving", "Stay".
+test("L1 (NEX-73): the leave ask opens with the focus on Stay", async () => {
+  const server = createFakeVaultServer({ now: () => 1_000_000, writesPerMinute: Infinity });
+  const { client } = await makeClient(server, "uid-l1");
+  const note = {
+    id: "n1", text: SEED_TEXT, path: "plan.md", title: "plan", tags: [], marks: [],
+    pending: false, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [], unreadable: false,
+  };
+  const screen = mount(() => VaultNoteEditor({ vaultId: "v1", note, client, autosavePauseMs: 600_000 }));
+  const flushRenders = async () => {
+    screen.render();
+    await flush();
+    screen.render();
+  };
+  await flushRenders();
+  const areas = findAll(screen.output, "textarea");
+  assert.equal(areas.length, 1, "no editor to type in");
+  areas[0].props.onChange({ target: { value: "typed but not saved" } });
+  await flushRenders();
+  const done = findAll(screen.output, Button).find((one) => textOf(one).trim() === "Done");
+  assert.notEqual(done, undefined, "no Done button");
+  done.props.onClick();
+  await flushRenders();
+  await flushRenders();
+  runDialogFocus(screen.output);
+  assert.equal(
+    globalThis.document.activeElement?.props?.children,
+    "Stay",
+    `the ask opened on ${JSON.stringify(globalThis.document.activeElement?.props?.children ?? null)}`,
+  );
+  globalThis.document.activeElement.props.onClick();
+  await flushRenders();
+  assert.equal(findAll(screen.output, "textarea")[0].props.value, "typed but not saved", "Stay threw the draft away");
+  assert.equal(findAll(screen.output, Button).some((one) => textOf(one).trim() === "Stay"), false, "Stay did not close the ask");
+  screen.unmount();
+});
+
+// L2: the two conflict links of NEX-73. A copy's pane links to the original;
+// the original's pane lists its copies. Hand-fed views: the conflict engine
+// itself is F1's ground; this holds only the new links.
+test("L2 (NEX-73): a copy's pane links to the original and the original's pane lists the copies", () => {
+  const copyView = {
+    id: "copy-1", text: SEED_TEXT, path: "plan (conflict copy).md", title: "plan", tags: [], marks: [],
+    pending: true, pendingDelete: false, conflictCopy: true, neverPush: false, problems: [], unreadable: false,
+    copyOf: "orig-1",
+  };
+  const copyRow = {
+    id: "copy-1", path: copyView.path, title: "plan", tags: [], marks: [], pending: true, pendingDelete: false,
+    conflictCopy: true, neverPush: false, updatedAt: 1, unreadable: false, problems: [], copyOf: "orig-1",
+  };
+  const screen = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [copyRow],
+      knownIds: new Set(["copy-1", "orig-1"]),
+    }),
+  );
+  const links = hrefs(screen.output);
+  assert.ok(links.includes("/vault/v1/orig-1"), `the copy does not link to its original (got ${JSON.stringify(links)})`);
+  assert.ok(links.includes("/vault/v1/copy-1"), `the original's copies list is missing (got ${JSON.stringify(links)})`);
+  screen.unmount();
+});
+
+// L3 (review): the copyOf value is the note's own front-matter text, so the
+// link exists only while a note with exactly that id is in the vault. A gone
+// or hostile value is plain words, never a href.
+test("L3 (NEX-73 review): the original's link needs the original in the vault; a gone original is plain words", () => {
+  const copyView = {
+    id: "copy-1", text: SEED_TEXT, path: "plan (conflict copy).md", title: "plan", tags: [], marks: [],
+    pending: true, pendingDelete: false, conflictCopy: true, neverPush: false, problems: [], unreadable: false,
+    copyOf: "orig-1",
+  };
+  const present = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1", "orig-1"]),
+    }),
+  );
+  assert.ok(hrefs(present.output).includes("/vault/v1/orig-1"), "the original is in the vault and the link is missing");
+  assert.ok(textOf(present.output).includes("This is a conflict copy."), "the copy line is not one clear sentence");
+  present.unmount();
+  const gone = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1"]),
+    }),
+  );
+  const goneLinks = hrefs(gone.output);
+  assert.ok(!goneLinks.includes("/vault/v1/orig-1"), `a link to a gone original (got ${JSON.stringify(goneLinks)})`);
+  assert.ok(textOf(gone.output).includes("The original note is not in this vault any more."), "no plain words for a gone original");
+  gone.unmount();
+  const hostile = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: { ...copyView, copyOf: "../../dashboard" }, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: new Set(["copy-1"]),
+    }),
+  );
+  assert.equal(hrefs(hostile.output).includes("../../dashboard"), false, "a hostile copyOf became a link");
+  hostile.unmount();
+  // The review's P1: while the notes list is still loading (knownIds not
+  // there yet) the pane must not claim the original is gone.
+  const loading = mount(() =>
+    VaultNotePane({
+      vaultId: "v1", note: copyView, noteMissing: false, client: null, itemId: "copy-1", copies: [],
+      knownIds: undefined,
+    }),
+  );
+  const loadingLinks = hrefs(loading.output);
+  assert.ok(!loadingLinks.includes("/vault/v1/orig-1"), "a link while the list is still loading");
+  assert.ok(!textOf(loading.output).includes("not in this vault any more"), "a gone claim while the list is still loading");
+  assert.ok(textOf(loading.output).includes("This is a conflict copy."), "no words at all while the list is still loading");
+  loading.unmount();
 });
