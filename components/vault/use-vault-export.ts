@@ -26,6 +26,15 @@ export function useVaultExport(client: VaultClient | null, vaultId: string | nul
   const [packing, setPacking] = useState(false);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const runRef = useRef(0);
+  // A vault switch re-arms the button here in the render phase (state
+  // adjusted when a prop changes, as in vault-screen): the superseded run
+  // owns nothing any more.
+  const [lastVaultId, setLastVaultId] = useState(vaultId);
+  if (lastVaultId !== vaultId) {
+    setLastVaultId(vaultId);
+    setPacking(false);
+    setProgress(null);
+  }
 
   useEffect(() => {
     // Under SSR and in mounts without a window (back-save's guard), the
@@ -47,7 +56,8 @@ export function useVaultExport(client: VaultClient | null, vaultId: string | nul
     };
   }, []);
 
-  // A vault switch cancels the run of the vault the user left.
+  // A vault switch cancels the run of the vault the user left: it stops at
+  // its next note.
   useEffect(() => {
     runRef.current += 1;
     revokeSavedBlob();
@@ -60,9 +70,17 @@ export function useVaultExport(client: VaultClient | null, vaultId: string | nul
     setPacking(true);
     setProgress(null);
     void (async () => {
-      const result = await buildVaultZip(client, vaultId, vaultName, (next) => {
-        if (run === runRef.current) setProgress(next);
-      });
+      const result = await buildVaultZip(
+        client,
+        vaultId,
+        vaultName,
+        (next) => {
+          if (run === runRef.current) setProgress(next);
+        },
+        // The old run stops at its next note instead of decrypting the
+        // vault the person left.
+        () => run !== runRef.current,
+      );
       if (run !== runRef.current) return; // superseded or closed: the newer run owns the state
       setPacking(false);
       setProgress(null);

@@ -10,7 +10,7 @@ import { createFakeVaultServer } from "../../lib/vault/testing/fake-vault-server
 import { openVaultStore } from "../../lib/vault/indexeddb-store.ts";
 import { openVaultClient } from "../../lib/vault/client.ts";
 import { encryptItem, decryptItem } from "../../lib/crypto/item.ts";
-import { b64urlEncode, b64urlDecode, concatBytes, utf8Encode } from "../../lib/crypto/bytes.ts";
+import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.ts";
 import { readZip } from "../../lib/vault/testing/read-zip.mjs";
 
 // --- the browser surfaces a node process does not have ----------------------
@@ -297,7 +297,7 @@ test("a note's marker reaches the zip and nowhere else", async () => {
   const blob = objectUrls.get(downloads[0].href) ?? objectUrls.get(revoked[0]);
   assert.notEqual(blob, undefined, "the downloaded blob was gone before it was read");
   const bytes = await zipBytesOf(blob);
-  const zip = readZip(bytes);
+  readZip(bytes);
   assert.equal(Buffer.from(bytes).toString("utf8").includes(marker), true, "the marker is not in the zip");
   const haystacks = [];
   for (const [key, value] of localEntries) haystacks.push(`${key}=${value}`);
@@ -375,6 +375,85 @@ test("a pagehide releases the object URL at once", async () => {
     "the pagehide did not release the object URL",
   );
   assert.equal(objectUrls.size, 0);
+});
+
+test("a vault switch stops the old run and re-arms the button", async () => {
+  resetSurfaces();
+  const views = [];
+  const calls = [];
+  for (let i = 0; i < 20; i += 1) {
+    views.push({
+      id: `n-${i}`,
+      path: `folder/note-${i}.md`,
+      title: `Note ${i}`,
+      tags: [],
+      marks: [],
+      pending: false,
+      pendingDelete: false,
+      conflictCopy: false,
+      neverPush: false,
+      updatedAt: 0,
+      unreadable: false,
+      problems: [],
+      seq: i,
+    });
+  }
+  const client = {
+    notes: async () => ({ ok: true, value: views }),
+    noteText: async (_vaultId, id) => {
+      calls.push(id);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return {
+        ok: true,
+        value: {
+          id,
+          text: `---\npath: folder/note-x.md\ndx-save-count: 1\n---\nBody.\n`,
+          path: null,
+          title: "",
+          tags: [],
+          marks: [],
+          pending: false,
+          pendingDelete: false,
+          conflictCopy: false,
+          neverPush: false,
+          problems: [],
+          unreadable: false,
+        },
+      };
+    },
+  };
+  const state = { vaultId: "v-1" };
+  const screen = mount(() =>
+    VaultColumns({
+      vaultId: state.vaultId,
+      itemId: null,
+      vaults: [{ id: "v-1", name: null, nameUnreadable: false, goneOnServer: false, items: 20, updatedAt: 0 }],
+      notes: views,
+      trashCount: 0,
+      note: null,
+      noteMissing: false,
+      progress: null,
+      onRename() {},
+      onCreate() {},
+      onSelectVault() {},
+      client,
+    }),
+  );
+  const buttons = () => findAll(screen.output, Button);
+  const exportButton = () => buttons().find((one) => one.props.onClick !== undefined);
+  assert.notEqual(exportButton(), undefined, "the Export button is not on screen");
+  exportButton().props.onClick();
+  screen.render();
+  await new Promise((resolve) => setTimeout(resolve, 30)); // a few notes are in flight
+  state.vaultId = "v-2";
+  screen.render(); // the switch runs its effect
+  await new Promise((resolve) => setTimeout(resolve, 300)); // the old build would finish all 20 here
+  screen.render();
+  assert.equal(calls.length < 10, true, `the old run went on reading notes (${calls.length} of 20)`);
+  const button = exportButton();
+  assert.equal(button.props.disabled, false, "the button stayed disabled after the vault switch");
+  assert.equal(textOf(button).trim(), "Export", `the button still says ${textOf(button).trim()}`);
+  assert.equal(downloads.length, 0, "the superseded run still downloaded");
 });
 
 test("an unmount releases the object URL", async () => {
