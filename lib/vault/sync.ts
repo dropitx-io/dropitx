@@ -339,12 +339,24 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     return (vault.reAsk ?? []).includes(record.id) ? record.marks.filter(isWaitMark) : [];
   }
 
+  /** The marks that say why a change of the note waited for the server. */
+  const WAIT_MARKS: readonly SyncMark[] = ["trash-full", "unreadable"];
   /**
-   * Nothing waits for this note any more: the marks that said why go. The mark
-   * of a last synced version that still does not open stays.
+   * The marks that say why what the device holds is not on the server. They
+   * are answered when the note is on the server again, like they are answered
+   * by a save of the user.
+   */
+  const NOT_PUSHED_MARKS: readonly SyncMark[] = ["vault-full", "storage-limit", "not-synced", "push-stopped", "server-refused", "too-large"];
+
+  /**
+   * Nothing waits for this note any more, and what it holds is on the server:
+   * the marks that said why not go. The mark of a last synced version that
+   * still does not open stays.
    */
   function dropWaitMarks(record: StoredItem, opens = true): void {
-    record.marks = record.marks.filter((mark) => !isWaitMark(mark) || (mark === "unreadable" && !opens));
+    record.marks = record.marks.filter(
+      (mark) => (mark === "unreadable" && !opens) || (!WAIT_MARKS.includes(mark) && !NOT_PUSHED_MARKS.includes(mark)),
+    );
   }
 
   /**
@@ -818,6 +830,10 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       case "unauthorized": throw new Stop("unauthorized");
       case "forbidden": throw new Stop("forbidden");
       case "bad_response": throw new Stop("bad-response");
+      // A 400 refused the request as malformed. On a pull road this ends the
+      // run with the cursor where it was; a write road answers its branch
+      // before it ever reaches here (section 9, "Other answers of the API").
+      case "bad_request": throw new Stop("bad-response");
       case "server_error": throw new Stop("server-error");
       case "vault_not_found":
         if (vaultId !== undefined) await markVaultGone(check, vaultId);
@@ -2288,6 +2304,8 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
 
   interface PushContext {
     noMoreCreates: boolean;
+    noMoreVersions: boolean;
+    noMoreDeletes: boolean;
   }
 
   /**
@@ -2472,6 +2490,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
       const pending = record.pending;
       if (pending === null || pending.neverPush) return copyIds;
       if (ctx.noMoreCreates && pending.pushAtRevision === 0) return copyIds;
+      if (ctx.noMoreVersions) return copyIds;
       // F2: the one place that keeps an unreadable container of this device
       // from reaching the server. A pending that does not open follows U2
       // (ruling of 22 Dec): it stays on the device as a version that is not
@@ -2614,9 +2633,38 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         throw new Stop("storage-limit");
       }
       if (refusal.code === "item_too_large") {
-        addMark(record, "storage-limit");
+        // Section 9, "Other answers to a write": this one note is over the
+        // size limit; the account's storage is not. The version stays,
+        // marked, and nothing more goes out for it in this run — the other
+        // notes still go.
+        addMark(record, "too-large");
         await commit(check, { vaultId, items: [record] });
         check();
+        return copyIds;
+      }
+      if (refusal.code === "item_not_found") {
+        if (pending.pushAtRevision >= 1) {
+          // Section 9, "Other answers to a write": the server holds no row
+          // for the id. What is held stays, and the next run sends the
+          // version as a create — the persisted revision 0 is the create.
+          record.pending = { ...pending, pushAtRevision: 0 };
+          record.updatedAt = now();
+          await commit(check, { vaultId, items: [record] });
+          check();
+          return copyIds;
+        }
+        await stopForRefusal(check, refusal, vaultId);
+        return copyIds;
+      }
+      if (refusal.code === "bad_request") {
+        // Section 9, "Other answers of the API": the server refused the
+        // request as malformed. The version stays, marked, and this run
+        // sends no more versions.
+        addMark(record, "server-refused");
+        record.updatedAt = now();
+        await commit(check, { vaultId, items: [record] });
+        check();
+        ctx.noMoreVersions = true;
         return copyIds;
       }
       if (refusal.code === "rate_limited") await stopRateLimited(refusal);
@@ -2633,6 +2681,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     ctx: PushContext,
     check: Check,
   ): Promise<string[]> {
+    if (ctx.noMoreDeletes) return [];
     // Section 9: when the trash cannot take a copy the delete needs, the
     // delete waits. The note keeps what it holds and is marked, nothing goes
     // to the trash, and the delete is tried again in the next run. The other
@@ -2801,6 +2850,17 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         await removeItemNoRow(await waitEnds(check, vaultId, record.id));
         return [];
       }
+      if (refusal.code === "bad_request") {
+        // Section 9, "Other answers of the API": the server refused the
+        // request as malformed. The delete stays, marked, and this run sends
+        // no more deletes.
+        addMark(record, "server-refused");
+        record.updatedAt = now();
+        await commit(check, { vaultId, items: [record] });
+        check();
+        ctx.noMoreDeletes = true;
+        return [];
+      }
       if (refusal.code === "rate_limited") await stopRateLimited(refusal);
       await stopForRefusal(check, refusal, vaultId);
       return []; // stopForRefusal never returns
@@ -2820,7 +2880,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
     const held = new Set((vault.reAsk ?? []).filter((id) => !notOnServer.has(id)));
     const items = await store.listItems(vaultId);
     check();
-    const ctx: PushContext = { noMoreCreates: false };
+    const ctx: PushContext = { noMoreCreates: false, noMoreVersions: false, noMoreDeletes: false };
     const queue: string[] = [];
     const seen = new Set<string>();
     for (const item of items) {

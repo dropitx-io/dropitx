@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import type { VaultClient } from "@/lib/vault/client";
 import type { SyncCode } from "@/lib/vault/sync";
-import { pokeSync } from "@/components/vault/sync-poke";
+import { pokeReload, pokeSync } from "@/components/vault/sync-poke";
 import { restoreRefusedText, restoreWords } from "@/components/vault/vault-trash";
 
 /** What the delete asks of an open editor, so no typed text is lost and nothing writes the note again. */
@@ -49,7 +49,6 @@ export function VaultNoteDelete({
   editor,
   onClose,
   onDeleted,
-  onUndo,
 }: {
   vaultId: string;
   noteId: string;
@@ -60,8 +59,6 @@ export function VaultNoteDelete({
   onClose(): void;
   /** `onScreen` is false when the user left the note while the delete waited. */
   onDeleted(onScreen: boolean): void;
-  /** The screen reads and syncs again after an Undo brought the note back (NEX-73). */
-  onUndo?(): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +93,10 @@ export function VaultNoteDelete({
       }
       toast(restoreWords(result.value));
       pokeSync(client, vaultId);
-      onUndo?.();
+      // The screen that is open now reads again at once, offline included
+      // (NEX-163): a failed sync never fires onSynced, so the undo carries
+      // the re-read itself.
+      pokeReload(client);
     } catch {
       // A thrown restore still answers (NEX-73 review): the person is never left with a silent Undo.
       toast(restoreRefusedText("internal"));

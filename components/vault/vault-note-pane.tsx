@@ -34,6 +34,7 @@ export function VaultNotePane({
   onChanged,
   copies,
   knownIds,
+  offline,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -50,6 +51,8 @@ export function VaultNotePane({
   copies?: NoteView[] | null;
   /** The ids of the vault's notes: a copy links to its original only while that note is still here (NEX-73 review). */
   knownIds?: ReadonlySet<string>;
+  /** The sync is offline (NEX-72): the editor names the unsent text and offers a copy. */
+  offline?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [movedTo, setMovedTo] = useState<string | null>(null);
@@ -198,6 +201,7 @@ export function VaultNotePane({
             if (shownId !== null) askDelete(shownId);
           }}
           deleteRef={deleteRef}
+          offline={offline}
         />
       ) : deleted ? (
         <div className="grid flex-1 place-items-center p-6">
@@ -236,7 +240,6 @@ export function VaultNotePane({
             setEditing(false);
             onDeleted?.();
           }}
-          onUndo={onChanged}
         />
       )}
     </div>

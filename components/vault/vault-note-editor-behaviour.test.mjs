@@ -131,11 +131,21 @@ standIn("@/components/ui/dialog", {
   DialogTitle: ({ children }) => children,
   DialogDescription: ({ children }) => children,
 });
-runHooksOf("components/vault/vault-note-editor.tsx");
+// The pane (F-2's road): Done closes the editor and Edit opens it again, so
+// E18 mounts the pane the way the screen does. The pane's own edges stand in
+// — the reader and the delete are never open in that road, and the header
+// link is a plain anchor here.
+standIn("next/link", {
+  default: ({ href, children, ...rest }) => ({ type: "a", props: { href, children, ...rest } }),
+});
+standIn("@/components/vault/note-reader", { NoteReader: () => null });
+standIn("@/components/vault/vault-note-delete", { VaultNoteDelete: () => null });
+runHooksOf("components/vault/vault-note-editor.tsx", "components/vault/vault-note-pane.tsx");
 // `@/` imports resolve through the harness: dynamic, after the stand-ins.
 const { Button } = await import("@/components/ui/button");
 const editorModule = await import("./vault-note-editor.tsx");
 const { VaultNoteEditor, NewNoteDialog } = editorModule;
+const { VaultNotePane } = await import("./vault-note-pane.tsx");
 
 // --- small helpers ----------------------------------------------------------
 
@@ -214,22 +224,42 @@ async function seed(client, bodyTextSeed = SEED_TEXT) {
 
 function fakeClient(saveImpl = () => ({ ok: true, value: { kind: "saved", count: 9 } })) {
   const saves = [];
+  const stored = new Map();
+  const key = (vaultId, id) => `${vaultId}\0${id}`;
   const client = {
+    noteText: async (vaultId, id) => {
+      const entry = stored.get(key(vaultId, id));
+      if (entry === undefined) return { ok: true, value: { code: "not-found" } };
+      return { ok: true, value: { ...entry } };
+    },
     engine: {
       createNote: async () => {
         throw new Error("the editor never creates");
       },
       saveNote: (vaultId, id, text, writtenOn) => {
-        saves.push({ id, text, writtenOn });
-        return Promise.resolve(saveImpl(saves[saves.length - 1]));
+        const call = { id, text, writtenOn };
+        saves.push(call);
+        const outcome = saveImpl(call);
+        return Promise.resolve(outcome).then((result) => {
+          if (result && result.ok && result.value?.kind === "saved") {
+            const prev = stored.get(key(vaultId, id));
+            stored.set(key(vaultId, id), {
+              ...(prev ?? plainView(id, text)),
+              id,
+              text,
+              pending: true,
+            });
+          }
+          return result;
+        });
       },
     },
   };
-  return { client, saves };
+  return { client, saves, stored };
 }
 
-function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
-  const state = { note, client, pause, vaultId };
+function editorMount(client, note, { pause = 60_000, vaultId = "v-id", offline = false } = {}) {
+  const state = { note, client, pause, vaultId, offline };
   const spies = { moved: [], done: 0 };
   const screen = mount(() =>
     VaultNoteEditor({
@@ -237,6 +267,7 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
       note: state.note,
       client: state.client,
       autosavePauseMs: state.pause,
+      offline: state.offline,
       onMoved: (copyId) => spies.moved.push(copyId),
       onDone: () => {
         spies.done += 1;
@@ -256,6 +287,47 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id" } = {}) {
     screen.render();
   };
   return { screen, state, spies, areas, buttons, press, type };
+}
+
+/** The pane road (F-2): the pane owns Edit/Done, so Done truly unmounts the editor and Edit remounts it. */
+function paneMount(client, note, { vaultId = "v-id", offline = false } = {}) {
+  const state = { note, client, vaultId, offline };
+  const screen = mount(() => {
+    const paneTree = VaultNotePane({
+      vaultId: state.vaultId,
+      note: state.note,
+      noteMissing: false,
+      client: state.client,
+      offline: state.offline,
+    });
+    // One targeted expansion: the editor is a nested element in the pane's
+    // tree, and calling it here, inside the render, keeps its hooks on the
+    // harness's live slots (the flow file's pane road does the same).
+    const bringEditor = (node) => {
+      if (Array.isArray(node)) return node.map(bringEditor);
+      if (node && typeof node === "object" && node.props) {
+        if (node.type === VaultNoteEditor) {
+          return { type: node.type, props: { ...node.props, children: VaultNoteEditor(node.props) } };
+        }
+        return { type: node.type, props: { ...node.props, children: bringEditor(node.props.children) } };
+      }
+      return node;
+    };
+    return bringEditor(paneTree);
+  });
+  const areas = () => findAll(screen.output, "textarea");
+  const buttons = () => findAll(screen.output, Button);
+  const press = (label) => {
+    const button = buttons().find((one) => textOf(one).trim() === label);
+    assert.notEqual(button, undefined, `the ${label} button is not on screen`);
+    button.props.onClick();
+    screen.render(); // the harness renders on demand: the click's state lands here
+  };
+  const type = (value) => {
+    areas()[0].props.onChange({ target: { value } });
+    screen.render();
+  };
+  return { screen, state, areas, buttons, press, type };
 }
 
 // --- the editor state rules and the acceptance lines ------------------------
@@ -345,16 +417,19 @@ const plainView = (id, text) => ({
   problems: [],
 });
 
-test("E3 (R1): a sync reload never changes a dirty editor; a clean one takes the newer version", () => {
-  const { client } = fakeClient();
+test("E3 (R1): a sync reload never changes a dirty editor; a clean one takes the newer version", async () => {
+  const { client, stored } = fakeClient();
   const view = plainView("n-1", SEED_TEXT);
+  const newer = { ...view, text: "---\npath: plan.md\ndx-save-count: 7\n---\nSynced while away.\n" };
+  stored.set("v-id\0n-1", { ...view });
   const editor = editorMount(client, view);
   editor.type("My draft.\n");
-  const newer = { ...view, text: "---\npath: plan.md\ndx-save-count: 7\n---\nSynced while away.\n" };
-  editor.state.note = newer;
+  await flush(); // the mount device read lands while dirty: must not clobber the draft
   editor.screen.render();
   assert.equal(editor.areas()[0].props.value, "My draft.\n"); // dirty: the draft stays, the editor stays open
   editor.type(SEED_BODY); // back to the saved body: clean
+  stored.set("v-id\0n-1", { ...newer });
+  editor.state.note = newer;
   editor.screen.render();
   assert.equal(editor.areas()[0].props.value, "Synced while away.\n"); // clean: the newer version arrives
 });
@@ -723,4 +798,408 @@ test("E13 (wired): no editor file reads or writes drafts or plain-text storage",
   assert.doesNotMatch(editor, /localStorage/, "the editor touches localStorage");
   assert.equal((editor.match(/autoComplete="off"/g) ?? []).length >= 2, true, "textarea and dialog path field");
   assert.match(editor, /spellCheck=\{false\}/, "spellcheck off");
+});
+// NEX-72: offline, the editor names the unsent text and the copy is a local
+// download of the exact text on screen — nothing goes to the server (the
+// E13 guard above says the editor keeps no draft storage of its own).
+test("E15 (NEX-72): offline, the editor names the unsent text and saves a copy as a download", async () => {
+  const downloads = [];
+  const blobs = [];
+  const originalCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    if (tag !== "a") return undefined;
+    const link = { href: null, download: null, click: () => downloads.push({ href: link.href, download: link.download }) };
+    return link;
+  };
+  const originalObjectURL = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return "blob:copy";
+  };
+  URL.revokeObjectURL = () => {};
+  try {
+    const view = { id: "n-x", text: SEED_TEXT, unreadable: false, path: "notes/plan.md", title: "Hello", tags: [], marks: [], pending: true, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
+    const { client, stored } = fakeClient();
+    stored.set("v-id\0n-x", { ...view });
+    const editor = editorMount(client, view, { offline: true });
+    await flush();
+    editor.screen.render();
+    assert.equal(
+      textOf(editor.screen.output).includes("It lives only in this browser until the vault syncs."),
+      true,
+      "the offline notice is missing",
+    );
+    editor.press("Save a copy");
+    assert.equal(downloads.length, 1, "the copy was not saved");
+    assert.equal(downloads[0].href, "blob:copy", "the copy is not a local download");
+    assert.equal(downloads[0].download, "plan.md", "the copy is not named after the note");
+    assert.equal(blobs.length, 1, "no blob was made");
+    assert.equal(await blobs[0].text(), SEED_TEXT, "the copy is not the text on screen");
+    // Online, or clean offline: no notice and no button.
+    const clean = editorMount(client, { ...view, pending: false }, {});
+    clean.screen.render();
+    assert.equal(textOf(clean.screen.output).includes("Save a copy"), false, "the notice shows without unsent text or offline");
+    clean.type("Typed.\n");
+    assert.equal(textOf(clean.screen.output).includes("Save a copy"), false, "the notice shows while online");
+    const dirtyOffline = editorMount(client, { ...view, pending: false }, { offline: true });
+    dirtyOffline.type("Typed.\n");
+    assert.equal(
+      textOf(dirtyOffline.screen.output).includes("Save a copy"),
+      true,
+      "a dirty editor offline does not offer the copy",
+    );
+  } finally {
+    globalThis.document.createElement = originalCreate;
+    URL.createObjectURL = originalObjectURL;
+    URL.revokeObjectURL = originalRevoke;
+  }
+});
+// NEX-72 F-1 (Kensa, fix round): offline, after a local save the view prop is
+// stale — it was read before the save and still says pending: false — so the
+// unsent notice and the Save a copy button vanished while the version lived
+// only in this browser. They must stay through the Save button and through
+// the autosave, and go only when a fresh read says the server has the
+// version.
+test("E17 (NEX-72 F-1): offline, the unsent notice and the copy stay after a local save, until a fresh read confirms the server", async () => {
+  const { client, saves } = fakeClient();
+  const view = { id: "n-f1", text: SEED_TEXT, unreadable: false, path: "notes/plan.md", title: "Hello", tags: [], marks: [], pending: false, pendingDelete: false, conflictCopy: false, neverPush: false, problems: [] };
+  const editor = editorMount(client, view, { offline: true, pause: 15 });
+  const shown = () => textOf(editor.screen.output);
+  const notice = () => shown().includes("It lives only in this browser until the vault syncs.");
+  const copy = () => shown().includes("Save a copy");
+  // The Save button: the notice and the copy stay after the save settles.
+  editor.type("Typed offline.\n");
+  editor.press("Save");
+  assert.equal(await until(() => {
+    editor.screen.render(); // the harness renders on demand: the settle's state lands here
+    return saves.length >= 1 && shown().includes("Saved");
+  }, 4000), true, "the Save button's save never settled");
+  assert.equal(notice(), true, "F-1: after the Save button's save the offline notice vanished while the version is only on this device");
+  assert.equal(copy(), true, "F-1: after the Save button's save the Save a copy button vanished");
+  // The autosave: the same rule.
+  editor.type("Typed offline again.\n");
+  assert.equal(await until(() => {
+    editor.screen.render(); // renders arm the autosave effect and land its settle
+    return saves.length >= 2 && shown().includes("Saved");
+  }, 4000), true, "the autosave never settled");
+  assert.equal(notice(), true, "F-1: after the autosave the offline notice vanished while the version is only on this device");
+  assert.equal(copy(), true, "F-1: after the autosave the Save a copy button vanished");
+  // The right end: a fresh view object — the read that came back after a
+  // sync ended synced — says the server has the version, and both go.
+  editor.state.note = { ...view, pending: false };
+  assert.equal(
+    await until(() => {
+      editor.screen.render();
+      return !notice() && !copy();
+    }, 4000),
+    true,
+    "the notice stayed after a fresh read said the server has the version",
+  );
+});
+// NEX-72 F-2 (Kensa, fix round 2): the F-1 mark is the editor instance's own
+// state, and Done closes the instance. Offline, Done then Edit hands the new
+// editor the same stale view — nothing re-reads — so the unsent notice and
+// the Save a copy vanished while the version was still only in this browser.
+// Through the pane, the way the screen mounts it: type offline, let a local
+// save settle (the Save button, then the autosave), Done, Edit, and both
+// must still be there, until a fresh view object — a read that came back
+// after a sync ended synced — says the server has the version.
+//
+// One harness fact shapes the road: one mount() shares its hook slots across
+// every render, so an editor that leaves the tree keeps its slot values and
+// Done→Edit inside one mount() cannot reproduce the real unmount. The road
+// below takes a fresh pane mount after each Done — the same fresh editor
+// instance the real Done→Edit remount opens, on the same stale view object,
+// with the pane's own Edit button opening it.
+function captureDownloads() {
+  const downloads = [];
+  const blobs = [];
+  const originalCreate = globalThis.document.createElement;
+  globalThis.document.createElement = (tag) => {
+    if (tag !== "a") return undefined;
+    const link = { href: null, download: null, click: () => downloads.push({ href: link.href, download: link.download }) };
+    return link;
+  };
+  const originalObjectURL = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    blobs.push(blob);
+    return "blob:copy";
+  };
+  URL.revokeObjectURL = () => {};
+  return {
+    downloads,
+    blobs,
+    restore() {
+      globalThis.document.createElement = originalCreate;
+      URL.createObjectURL = originalObjectURL;
+      URL.revokeObjectURL = originalRevoke;
+    },
+  };
+}
+
+// NEX-72 F-2 / F-3 (fix round 3): offline, Done then Edit remounts the editor
+// while the pane still holds the pre-save view (pending: false, old body).
+// The editor reads the device store on mount, opens on the saved text (not
+// the stale pre-save body), shows the unsent notice, and Save a copy
+// downloads that saved text — never the stale pre-save text.
+test("E18 (NEX-72 F-2 / F-3): offline, Done then Edit opens on the saved text with the notice and Save a copy, until a fresh read confirms the server", async () => {
+  const { client, saves, stored } = fakeClient();
+  const view = { ...plainView("n-f2", SEED_TEXT), path: "notes/plan.md" };
+  stored.set("v-id\0n-f2", { ...view });
+  const shown = (pane) => textOf(pane.screen.output);
+  const notice = (pane) => shown(pane).includes("It lives only in this browser until the vault syncs.");
+  const copy = (pane) => shown(pane).includes("Save a copy");
+  const dl = captureDownloads();
+  try {
+    // The Save button's road.
+    const first = paneMount(client, view, { offline: true });
+    first.press("Edit");
+    first.type("Typed offline.\n");
+    first.press("Save");
+    assert.equal(
+      await until(() => {
+        first.screen.render(); // the harness renders on demand: the settle's state lands here
+        return saves.length >= 1 && shown(first).includes("Saved");
+      }, 4000),
+      true,
+      "the Save button's save never settled",
+    );
+    assert.equal(notice(first), true, "F-2 setup: the notice was already gone before Done");
+    assert.equal(copy(first), true, "F-2 setup: the copy was already gone before Done");
+    first.press("Done");
+    assert.equal(first.areas().length, 0, "Done did not close the editor");
+    first.screen.unmount(); // Done's real unmount of the editor instance
+
+    // Done, then Edit again, still offline, nothing re-read: the pane hands
+    // the new editor the same stale pre-save view object.
+    const again = paneMount(client, view, { offline: true });
+    again.press("Edit");
+    assert.equal(again.areas().length, 1, "Edit did not open the editor again");
+    assert.equal(
+      await until(() => {
+        again.screen.render();
+        return again.areas()[0]?.props.value === "Typed offline.\n" && notice(again) && copy(again);
+      }, 2000),
+      true,
+      `F-3: remounted editor opened on ${JSON.stringify(again.areas()[0]?.props.value)} instead of saved text (notice=${notice(again)})`,
+    );
+    // Save a copy downloads the saved version from the device, never the stale pre-save text.
+    const beforeCopy1 = dl.blobs.length;
+    again.press("Save a copy");
+    assert.equal(dl.blobs.length, beforeCopy1 + 1, "F-3: Save a copy did not download after Done then Edit");
+    const downloaded1 = await dl.blobs[beforeCopy1].text();
+    assert.equal(downloaded1.includes("Typed offline."), true, `F-3: Save a copy downloaded wrong text: ${JSON.stringify(downloaded1)}`);
+    assert.equal(downloaded1.includes("Body line."), false, "F-3: Save a copy downloaded the stale pre-save body");
+
+    // The autosave's road, through the same Done then Edit.
+    again.type("Typed offline again.\n");
+    assert.equal(
+      await until(() => {
+        again.screen.render(); // renders arm the autosave effect and land its settle
+        return saves.length >= 2 && shown(again).includes("Saved");
+      }, 8000),
+      true,
+      "the autosave never settled",
+    );
+    again.press("Done");
+    again.screen.unmount();
+    const third = paneMount(client, view, { offline: true });
+    third.press("Edit");
+    assert.equal(
+      await until(() => {
+        third.screen.render();
+        return third.areas()[0]?.props.value === "Typed offline again.\n" && notice(third) && copy(third);
+      }, 2000),
+      true,
+      `F-3: after autosave Done then Edit editor opened on ${JSON.stringify(third.areas()[0]?.props.value)} (notice=${notice(third)})`,
+    );
+    const beforeCopy2 = dl.blobs.length;
+    third.press("Save a copy");
+    assert.equal(dl.blobs.length, beforeCopy2 + 1, "F-3: Save a copy did not download after autosave Done then Edit");
+    const downloaded2 = await dl.blobs[beforeCopy2].text();
+    assert.equal(downloaded2.includes("Typed offline again."), true, `F-3: Save a copy after autosave downloaded wrong text: ${JSON.stringify(downloaded2)}`);
+    assert.equal(downloaded2.includes("Body line."), false, "F-3: Save a copy after autosave downloaded the stale pre-save body");
+
+    // The right end: the device pushes and a fresh read arrives saying pending: false.
+    stored.set("v-id\0n-f2", { ...view, text: savedTextOf(saves[1]), pending: false });
+    third.state.note = { ...view, text: savedTextOf(saves[1]), pending: false };
+    assert.equal(
+      await until(() => {
+        third.screen.render();
+        return !notice(third) && !copy(third);
+      }, 4000),
+      true,
+      "the notice stayed after a fresh read said the server has the version",
+    );
+  } finally {
+    dl.restore();
+  }
+});
+
+function savedTextOf(call) {
+  return call.text.replace(/dx-save-count:\s*\d+/, (m) => {
+    const n = Number(m.split(":")[1].trim());
+    return `dx-save-count: ${Number.isFinite(n) ? n + 1 : 2}`;
+  });
+}
+
+// NEX-72 M-1 / rule 16 (fix round 3): a lock clears all decrypted text and
+// view references; after lock and unlock, text, notice, and Save a copy all
+// come from a fresh read of the device store. Nothing survives the lock.
+test("E19a (NEX-72 M-1): local save, lock, unlock — device text, notice, and Save a copy come fresh; nothing unsaved survives the lock", async () => {
+  const { client } = await realClient("uid-e19a");
+  const { vaultId, id, view } = await seed(client);
+  const stalePreSaveView = { ...view, path: "notes/plan.md" }; // read before local save: pending: false
+  const shown = (pane) => textOf(pane.screen.output);
+  const notice = (pane) => shown(pane).includes("It lives only in this browser until the vault syncs.");
+  const copy = (pane) => shown(pane).includes("Save a copy");
+  const dl = captureDownloads();
+  try {
+    // Offline local save, plus an extra unsaved draft that is NOT saved before lock.
+    const first = paneMount(client, stalePreSaveView, { vaultId, offline: true });
+    first.press("Edit");
+    first.type("Saved before lock.\n");
+    first.press("Save");
+    assert.equal(
+      await until(async () => {
+        first.screen.render();
+        const rec = await client.store.getItem(vaultId, id);
+        return rec !== null && rec.pending !== null && shown(first).includes("Saved");
+      }, 4000),
+      true,
+      "local save before lock never settled",
+    );
+    // Type something extra without saving, then lock (clears module state + unmounts).
+    first.type("Unsaved secret before lock.\n");
+    assert.equal(notice(first), true, "notice missing while dirty offline");
+    first.screen.unmount();
+    editorModule.clearBackSave?.();
+
+    // Lock -> unlock: vault session stays offline, pane remounts even if fed the stale pre-save view.
+    const afterUnlock = paneMount(client, stalePreSaveView, { vaultId, offline: true });
+    afterUnlock.press("Edit");
+    assert.equal(
+      await until(() => {
+        afterUnlock.screen.render();
+        return afterUnlock.areas()[0]?.props.value === "Saved before lock.\n" && notice(afterUnlock) && copy(afterUnlock);
+      }, 2000),
+      true,
+      `M-1: after lock+unlock editor opened on ${JSON.stringify(afterUnlock.areas()[0]?.props.value)} (notice=${notice(afterUnlock)})`,
+    );
+    assert.equal(
+      afterUnlock.areas()[0].props.value.includes("Unsaved secret before lock."),
+      false,
+      "M-1: unsaved draft from before lock survived the lock",
+    );
+    const beforeCopy = dl.blobs.length;
+    afterUnlock.press("Save a copy");
+    assert.equal(dl.blobs.length, beforeCopy + 1, "M-1: Save a copy missing after lock+unlock");
+    const downloaded = await dl.blobs[beforeCopy].text();
+    assert.equal(downloaded.includes("Saved before lock."), true, `M-1: downloaded text missing saved version: ${JSON.stringify(downloaded)}`);
+    assert.equal(downloaded.includes("Unsaved secret before lock."), false, "M-1: unsaved pre-lock draft leaked into download");
+    assert.equal(downloaded.includes("Body line."), false, "M-1: stale pre-save body leaked into download");
+    afterUnlock.screen.unmount();
+  } finally {
+    dl.restore();
+  }
+});
+
+test("E19b (NEX-72 M-1): local save, sync push, lock, unlock — nothing unsent on device means no notice and no Save a copy", async () => {
+  const { client } = await realClient("uid-e19b");
+  const { vaultId, id, view } = await seed(client);
+  const stalePendingView = { ...view, path: "notes/plan.md", pending: true }; // stale view from before sync+lock
+  const shown = (pane) => textOf(pane.screen.output);
+  const notice = (pane) => shown(pane).includes("It lives only in this browser until the vault syncs.");
+  const copy = (pane) => shown(pane).includes("Save a copy");
+
+  const first = paneMount(client, stalePendingView, { vaultId, offline: true });
+  first.press("Edit");
+  first.type("Saved then synced before lock.\n");
+  first.press("Save");
+  assert.equal(
+    await until(async () => {
+      first.screen.render();
+      const rec = await client.store.getItem(vaultId, id);
+      return rec !== null && rec.pending !== null && shown(first).includes("Saved");
+    }, 4000),
+    true,
+    "local save before sync never settled",
+  );
+  assert.equal(notice(first), true, "notice missing before sync");
+  first.screen.unmount();
+  editorModule.clearBackSave?.();
+
+  // Push to server so device store holds nothing unsent, then lock -> unlock.
+  const pushed = await client.engine.syncVault(vaultId);
+  assert.ok(pushed.ok, "sync push failed");
+  const recAfterSync = await client.store.getItem(vaultId, id);
+  assert.equal(recAfterSync.pending, null, "device should have nothing pending after sync");
+
+  // Unlock offline: even if fed the stale pending view, device store says nothing unsent -> no notice, no Save a copy.
+  const afterUnlock = paneMount(client, stalePendingView, { vaultId, offline: true });
+  afterUnlock.press("Edit");
+  assert.equal(
+    await until(() => {
+      afterUnlock.screen.render();
+      return afterUnlock.areas()[0]?.props.value === "Saved then synced before lock.\n";
+    }, 2000),
+    true,
+    `M-1: after push+lock+unlock editor opened on ${JSON.stringify(afterUnlock.areas()[0]?.props.value)}`,
+  );
+  assert.equal(notice(afterUnlock), false, "M-1: notice appeared when device has nothing unsent");
+  assert.equal(copy(afterUnlock), false, "M-1: Save a copy appeared when device has nothing unsent");
+  afterUnlock.screen.unmount();
+
+  // Also with a fresh clean view after unlock -> no notice, no Save a copy.
+  const freshSynced = await client.noteText(vaultId, id);
+  assert.ok(freshSynced.ok && !("code" in freshSynced.value) && freshSynced.value.pending === false, "synced view should be clean");
+  const cleanAfterUnlock = paneMount(client, freshSynced.value, { vaultId, offline: true });
+  cleanAfterUnlock.press("Edit");
+  await flush();
+  cleanAfterUnlock.screen.render();
+  assert.equal(cleanAfterUnlock.areas()[0]?.props.value, "Saved then synced before lock.\n");
+  assert.equal(notice(cleanAfterUnlock), false, "M-1: clean unlock showed unsent notice");
+  assert.equal(copy(cleanAfterUnlock), false, "M-1: clean unlock showed Save a copy");
+  cleanAfterUnlock.screen.unmount();
+});
+
+test("E20 (NEX-72 F-3): Save a copy waits for the device store read instead of downloading the stale pre-save text", async () => {
+  const { client, stored } = fakeClient();
+  const view = { ...plainView("n-f3-wait", SEED_TEXT), path: "notes/plan.md", pending: true };
+  const savedText = SEED_TEXT.replace("Body line.\n", "Saved on device.\n");
+  stored.set("v-id\0n-f3-wait", { ...view, text: savedText, pending: true });
+  const gate = deferred();
+  client.noteText = async (vaultId, id) => {
+    await gate.promise;
+    const entry = stored.get(`${vaultId}\0${id}`);
+    if (entry === undefined) return { ok: true, value: { code: "not-found" } };
+    return { ok: true, value: { ...entry } };
+  };
+  const dl = captureDownloads();
+  try {
+    const editor = editorMount(client, view, { offline: true });
+    // Before the device read settles, clicking Save a copy waits for the read
+    // and downloads the device version — never the stale pre-save text.
+    editor.press("Save a copy");
+    assert.equal(dl.blobs.length, 0, "Save a copy downloaded stale text before the device read settled");
+    gate.resolve();
+    await flush();
+    assert.equal(
+      await until(() => {
+        editor.screen.render();
+        return dl.blobs.length === 1 && editor.areas()[0]?.props.value === "# Hello\n\nSaved on device.\n";
+      }, 2000),
+      true,
+      `Save a copy / editor did not settle on device text (blobs=${dl.blobs.length}, value=${JSON.stringify(editor.areas()[0]?.props.value)})`,
+    );
+    assert.equal(textOf(editor.screen.output).includes("It lives only in this browser until the vault syncs."), true);
+    const downloaded = await dl.blobs[0].text();
+    assert.equal(downloaded, savedText);
+    assert.equal(downloaded.includes("Body line."), false);
+    editor.screen.unmount();
+  } finally {
+    dl.restore();
+  }
 });

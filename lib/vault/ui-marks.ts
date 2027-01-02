@@ -104,6 +104,14 @@ const MARK_TABLE: Record<NoteMark, { name: string; banner: string | null }> = {
     name: "Not synced",
     banner: "This note could not be sent to the server, so it is only on this device.",
   },
+  "server-refused": {
+    name: "Not pushed",
+    banner: "Not pushed: the server refused the request.",
+  },
+  "too-large": {
+    name: "Over the size limit",
+    banner: "This note is over the server's size limit, so it is only on this device.",
+  },
   "conflict-copy-not-pushed": {
     name: "Copy not sent",
     banner: "This conflict copy could not be sent to the server, so it is only on this device.",
@@ -123,7 +131,7 @@ const MARK_TABLE: Record<NoteMark, { name: string; banner: string | null }> = {
 const MARK_ORDER = Object.keys(MARK_TABLE) as NoteMark[];
 
 /** The marks that already say the note is only on this device. */
-const LOCAL_ONLY: readonly SyncMark[] = ["vault-full", "storage-limit", "not-synced", "conflict-copy-not-pushed"];
+const LOCAL_ONLY: readonly SyncMark[] = ["vault-full", "storage-limit", "not-synced", "conflict-copy-not-pushed", "server-refused", "too-large"];
 
 /** Every mark that applies, in the order of the table. A note that is only on this device is never waiting. */
 export function noteMarks(input: MarkInput): NoteMark[] {

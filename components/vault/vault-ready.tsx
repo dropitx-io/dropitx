@@ -12,6 +12,7 @@ import { VaultColumns } from "@/components/vault/vault-columns";
 import { VaultDialogs } from "@/components/vault/vault-dialogs";
 import { NewNoteDialog } from "@/components/vault/vault-note-editor";
 import { VaultListView } from "@/components/vault/vault-list-view";
+import { registerReload } from "@/components/vault/sync-poke";
 
 /**
  * The signed-in vault screen once its client is ready: the gate of the sync
@@ -44,6 +45,11 @@ export function VaultReady({
   const router = useRouter();
   const data = useVaultData(client, uid, vaultId ?? null, itemId, reloadKey);
   const { state: syncState, syncNow, requestAll } = useVaultSync();
+  // This mounted screen's reload, for an undo that outlives the pane that
+  // showed the delete (NEX-163): the toast's action runs it after the
+  // restore, offline included. The registration follows the client and the
+  // screen: unmounting takes it back, like the sync provider's poke.
+  useEffect(() => registerReload(client, reload), [client, reload]);
   const [createOpen, setCreateOpen] = useState(false);
   const [renameVault, setRenameVault] = useState<VaultView | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
@@ -193,6 +199,7 @@ export function VaultReady({
           requestAll();
         }}
         client={client}
+        offline={syncState.kind === "offline"}
       />
       {dialogs}
       <NewNoteDialog

@@ -53,6 +53,8 @@ export type SyncMark =
   | "earlier-text-in-trash"    // r7a: a version from the server took the note with another text; the earlier text is in the trash
   | "aside-refused-gone"       // r7a: a version kept aside made room and did not open; no trash copy was made
   | "unreadable"               // a container of this device does not open; its text is in the trash or the version was skipped
+  | "server-refused"           // section 9: the server refused the request as malformed; the version or delete stays, not pushed
+  | "too-large"                // section 9: the server refused the push: this one note is over the size limit
   | "trash-full";              // section 9: the trash cannot take a copy a rule needs (full, the write failed, or over the size limit)
 
 export interface StoredItem {

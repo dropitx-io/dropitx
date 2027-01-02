@@ -138,6 +138,7 @@ export function VaultNoteEditor({
   onRevived,
   onDeleteAgain,
   deleteRef,
+  offline = false,
 }: {
   vaultId: string;
   note: NoteTextView | null;
@@ -163,16 +164,49 @@ export function VaultNoteEditor({
   onDeleteAgain?(): void;
   /** What a delete of this note asks of the editor. */
   deleteRef?: RefObject<EditorDeleteHandle | null>;
+  /** The sync is offline: unsent text lives only in this browser (NEX-72). */
+  offline?: boolean;
 }) {
   const router = useRouter();
+  const hasNoteText = client !== null && typeof client.noteText === "function";
+  const initialView =
+    note === null || note.unreadable
+      ? null
+      : pressedDraft !== undefined && pressedDraft !== null
+        ? note
+        : null;
   const [session, setSession] = useState<EditorSession | null>(() =>
-    note === null || note.unreadable ? null : sessionOf(note.id, note.text),
+    initialView === null ? null : sessionOf(initialView.id, initialView.text),
   );
   const [draft, setDraft] = useState<string>(() => pressedDraft?.draft ?? session?.body ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<SyncCode | null>(null);
-  const [seenText, setSeenText] = useState<string>(note?.text ?? "");
-  const [sessionId, setSessionId] = useState<string | null>(session?.id ?? null);
+  const [seenText, setSeenText] = useState<string>(initialView?.text ?? "");
+  const [seenNoteText, setSeenNoteText] = useState<string | null>(initialView === null ? null : note?.text ?? null);
+  const [sessionId, setSessionId] = useState<string | null>(initialView?.id ?? null);
+  /**
+   * Latest view read directly from the device store (`client.noteText`) on
+   * mount / note switch, or written by this session's own local save.
+   * Component state only — nothing at module scope holds a view or text
+   * (contract rule 16), so a lock clears everything with the editor.
+   */
+  const [deviceView, setDeviceView] = useState<NoteTextView | null>(null);
+  /** The `vaultId\0noteId` for which `deviceView` was loaded (or null before the first read lands). */
+  const [deviceFor, setDeviceFor] = useState<string | null>(null);
+  /**
+   * A local save landed (NEX-72 F-1) and no fresh view has confirmed the
+   * server took it. Component state only — dies with the editor on lock.
+   */
+  const [savedWaiting, setSavedWaiting] = useState<NoteTextView | null>(null);
+  /** The last `vaultId\0note.id` seen in props, to reset per-note state on note switch. */
+  const [readTarget, setReadTarget] = useState<string | null>(() =>
+    note !== null && !note.unreadable ? `${vaultId}\0${note.id}` : null,
+  );
+  /** The last prop `note` object seen, so only a different prop object counts as a fresh screen read. */
+  const [seenNote, setSeenNote] = useState<NoteTextView | null>(note);
+  /** Whether a different prop `note` object has arrived since mount. */
+  const [propUpdated, setPropUpdated] = useState(false);
+  const readRunRef = useRef(0);
   const [lastFail, setLastFail] = useState<{ code: SyncCode; text: string; hold: boolean; attempts: number } | null>(null);
   /** A conflict move in flight: the copy's id while it loads, so nothing saves on the old note. */
   const [move, setMove] = useState<string | null>(null);
@@ -196,6 +230,78 @@ export function VaultNoteEditor({
   /** False once the editor left the screen. */
   const onScreenRef = useRef(true);
   const [broughtBack, setBroughtBack] = useState(false);
+  // On every mount and whenever the editor takes another note (or vault),
+  // read the device store through `client.noteText(vaultId, note.id)` so a
+  // remount after Done→Edit or lock→unlock never shows or downloads a stale
+  // pre-save view when the device holds a newer or synced version.
+  const readTargetId = note !== null && !note.unreadable ? note.id : null;
+  const currentTarget = readTargetId !== null ? `${vaultId}\0${readTargetId}` : null;
+  const canReadDevice = hasNoteText;
+  const deviceReady = !canReadDevice || (currentTarget !== null && deviceFor === currentTarget);
+  if (currentTarget !== readTarget && canReadDevice && currentTarget !== null) {
+    setReadTarget(currentTarget);
+    if (readTarget !== null && (move === null || note?.id !== move)) {
+      setDeviceView(null);
+      setDeviceFor(null);
+      setSavedWaiting(null);
+    }
+  }
+  useEffect(() => {
+    if (readTargetId === null || client === null || !canReadDevice) return;
+    if (deviceFor === currentTarget) return;
+    let live = true;
+    const myRun = ++readRunRef.current;
+    const target = currentTarget;
+    void client
+      .noteText(vaultId, readTargetId)
+      .then((result) => {
+        if (!live || !onScreenRef.current || myRun !== readRunRef.current) return;
+        if (!result.ok) {
+          setSession(null);
+          setSessionId(null);
+          setDraft("");
+          setSeenText("");
+          setDeviceView(null);
+          setDeviceFor(target);
+          setSavedWaiting(null);
+          return;
+        }
+        if ("code" in result.value) {
+          setDeviceView(null);
+          setDeviceFor(target);
+          setSavedWaiting(null);
+          return;
+        }
+        const fresh = result.value;
+        setDeviceView(fresh);
+        setDeviceFor(target);
+        if (fresh.unreadable) return;
+        // Do not overwrite typing or an in-flight save: seed the editor from
+        // the device store when the user has not typed (or returned to clean)
+        // and no save/delete is in flight.
+        const current = sessionRef.current;
+        const cleanOrUntyped = current === null || draftRef.current === current.savedBody;
+        if (cleanOrUntyped && !savingRef.current && !heldRef.current) {
+          const next = sessionOf(fresh.id, fresh.text);
+          sessionRef.current = next;
+          savedBodyRef.current = next.savedBody;
+          draftRef.current = next.body;
+          setSessionId(fresh.id);
+          setSession(next);
+          setDraft(next.body);
+          setSeenText(fresh.text);
+        }
+      })
+      .catch(() => {
+        if (!live || !onScreenRef.current || myRun !== readRunRef.current) return;
+        setDeviceView(null);
+        setDeviceFor(target);
+      });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- fires once per mount and per vault/note switch; local edits must not re-read
+  }, [vaultId, readTargetId, canReadDevice]);
 
   // The window's carried typing (N-1), handed over by the pane (its take is
   // the only one, so effect order cannot double-fire). Same-instance road:
@@ -224,41 +330,122 @@ export function VaultNoteEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rides the move window; session rides move
   }, [draft, move]);
 
-  const dirty = session !== null && draft !== session.savedBody;
-
-  // A different note id is another session; the copy of a conflict move
-  // carries the typing that happened while its save ran. A sync reload that
-  // brings another version of the same note is taken by a clean editor; a
-  // dirty one keeps its draft and stays open (R1) — seenText stays behind,
-  // so the newer version arrives as soon as the draft is back at the saved
-  // body. Only a lock, a sign-out or an account change closes the editor,
-  // and that is the screen's gate.
-  if (note !== null && !note.unreadable) {
-    if (move !== null && note.id === move && session !== null) {
-      const fresh = sessionOf(note.id, note.text);
-      setSessionId(note.id);
-      setSession(fresh);
-      // The typing since the save — during its window or after it — moves to the copy (fix 2).
-      setDraft(draft !== session.savedBody ? draft : fresh.body);
-      setError(null);
-      setSeenText(note.text);
-      setMove(null);
-      setBroughtBack(false);
-    } else if (note.id !== sessionId) {
-      const fresh = sessionOf(note.id, note.text);
-      setSessionId(note.id);
-      setSession(fresh);
-      setDraft(fresh.body);
-      setError(null);
-      setSeenText(note.text);
-      setBroughtBack(false);
-    } else if (note.text !== seenText && !saving && session !== null && draft === session.savedBody) {
+  // Follow fresh prop arrivals for the same note. When the device store
+  // holds a pending version not yet reflected in the prop (and no newer clean
+  // prop arrival superseded it), the device version wins over the stale prop.
+  if (note !== seenNote) {
+    setSeenNote(note);
+    setPropUpdated(true);
+  }
+  if (note !== null && note.text !== seenNoteText) {
+    setSeenNoteText(note.text);
+    if (!note.unreadable) {
+      const propHasPending = note.pending || savedWaiting !== null;
+      const propCarriesDevice = deviceView !== null && deviceView.id === note.id && deviceView.text === note.text;
+      const keepDevicePending =
+        canReadDevice &&
+        deviceView !== null &&
+        deviceView.id === note.id &&
+        deviceView.pending &&
+        !propHasPending &&
+        !propCarriesDevice;
+      if (keepDevicePending) {
+        if (session === null || sessionId !== deviceView.id) {
+          const fresh = sessionOf(deviceView.id, deviceView.text);
+          setSessionId(deviceView.id);
+          setSession(fresh);
+          setDraft(fresh.body);
+          setError(null);
+          setSeenText(deviceView.text);
+          setBroughtBack(false);
+        } else if (note.text !== seenText && !saving && draft === session.savedBody && deviceView.text !== seenText) {
+          const fresh = sessionOf(deviceView.id, deviceView.text);
+          setSession(fresh);
+          setDraft(fresh.body);
+          setSeenText(deviceView.text);
+        }
+      } else {
+        if (!canReadDevice || (deviceReady && !propCarriesDevice)) {
+          setDeviceView(note);
+          setDeviceFor(currentTarget);
+        }
+        if (savedWaiting !== null && note !== savedWaiting) {
+          if (note.id !== sessionId) {
+            setSavedWaiting(null);
+          } else if (!note.pending) {
+            setSavedWaiting(null);
+          } else {
+            setSavedWaiting(note);
+          }
+        }
+        if (move !== null && note.id === move && session !== null) {
+          const fresh = sessionOf(note.id, note.text);
+          setSessionId(note.id);
+          setSession(fresh);
+          setDraft(draft !== session.savedBody ? draft : fresh.body);
+          setError(null);
+          setSeenText(note.text);
+          setMove(null);
+          setBroughtBack(false);
+        } else if (note.id !== sessionId) {
+          const fresh = sessionOf(note.id, note.text);
+          setSessionId(note.id);
+          setSession(fresh);
+          setDraft(fresh.body);
+          setError(null);
+          setSeenText(note.text);
+          setBroughtBack(false);
+        } else if (note.text !== seenText && !saving && session !== null && draft === session.savedBody) {
+          const fresh = sessionOf(note.id, note.text);
+          setSession(fresh);
+          setDraft(fresh.body);
+          setSeenText(note.text);
+        }
+      }
+    }
+  } else if (
+    propUpdated &&
+    (savedWaiting !== null || (deviceView !== null && deviceView.pending)) &&
+    note !== null &&
+    !note.unreadable &&
+    note.id === sessionId &&
+    note !== savedWaiting &&
+    note !== deviceView &&
+    !note.pending
+  ) {
+    // A fresh view object for the current note arrived saying the server has
+    // the version (pending: false): clear both the local-save wait and the
+    // device's pending flag.
+    setSavedWaiting(null);
+    setDeviceView(note);
+    setDeviceFor(currentTarget);
+    if (session !== null && draft === session.savedBody && note.text !== seenText) {
       const fresh = sessionOf(note.id, note.text);
       setSession(fresh);
       setDraft(fresh.body);
       setSeenText(note.text);
     }
+  } else if (propUpdated && savedWaiting !== null && note !== null && note !== savedWaiting) {
+    if (note.id !== sessionId) {
+      setSavedWaiting(null);
+    } else if (!note.unreadable && !note.pending) {
+      setSavedWaiting(null);
+      if (deviceView !== null && deviceView.id === note.id) setDeviceView(note);
+    } else {
+      setSavedWaiting(note);
+    }
   }
+
+  const dirty = session !== null && draft !== session.savedBody;
+  // The unsent text (NEX-72): the draft, a version the device store holds as
+  // pending, a version this session saved locally whose view has not come
+  // back yet (F-1), or the prop's own pending flag (unless the device store
+  // already read clean for this note and no local save is waiting).
+  const devicePending =
+    deviceView !== null && deviceView.id === sessionId
+      ? deviceView.pending
+      : (note?.pending ?? false);
+  const holdsUnsent = dirty || savedWaiting !== null || devicePending;
 
   const answer = (leave: boolean): void => {
     const resolve = askResolve.current;
@@ -368,6 +555,30 @@ export function VaultNoteEditor({
         onRevived?.();
       }
       if (explicit && result.value.kind === "saved") toast("Saved."); // an autosave says nothing: the status line says it
+      if (result.value.kind === "saved") {
+        // F-1 / F-3 (NEX-72): the version is saved on this device and the
+        // view prop was read before the save, so it cannot say whether the
+        // server took it. Component state holds both the wait and the saved
+        // device view — nothing lives at module scope (rule 16 / M-1), and a
+        // remount reads the saved version back from the device store (F-3).
+        setSavedWaiting(note);
+        setDeviceView({
+          id: at.session.id,
+          text,
+          path: deviceView?.path ?? note?.path ?? null,
+          title: deviceView?.title ?? note?.title ?? "",
+          tags: deviceView?.tags ?? note?.tags ?? [],
+          marks: deviceView?.marks ?? note?.marks ?? [],
+          pending: true,
+          pendingDelete: false,
+          conflictCopy: deviceView?.conflictCopy ?? note?.conflictCopy ?? false,
+          copyOf: deviceView?.copyOf ?? note?.copyOf ?? null,
+          neverPush: deviceView?.neverPush ?? note?.neverPush ?? false,
+          problems: deviceView?.problems ?? note?.problems ?? [],
+          unreadable: false,
+        });
+        setDeviceFor(`${vaultId}\0${at.session.id}`);
+      }
       if (resaveQueued.current) {
         resaveQueued.current = false;
         setTimeout(() => void saveRef.current(false), 0);
@@ -489,12 +700,13 @@ export function VaultNoteEditor({
     return () => onRegisterLeaveGate(null);
   }, [dirty, onRegisterLeaveGate]);
 
+  const hasSession = session !== null;
   // In-app links: hold the move, ask, then save or leave (fixes 5, 12).
   // Browser Back cannot be held: its save rides the module-level listener
   // (fix 14), which Next's own handler cannot remove, so the unmounting
   // editor still saves. Clean hands the registration back.
   useEffect(() => {
-    if (!dirty) {
+    if (!hasSession || !dirty) {
       clearBackSave();
       return;
     }
@@ -522,7 +734,7 @@ export function VaultNoteEditor({
       document.removeEventListener("click", onClick, true);
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
-  }, [dirty]);
+  }, [hasSession, dirty]);
 
   if (session === null) {
     return (
@@ -546,6 +758,54 @@ export function VaultNoteEditor({
       // typing landed while the save ran: the next round saves it
     }
     answer(true); // the queued save carries the rest
+  };
+
+  /**
+   * The exact text on screen — or, before the mount read settles, a fresh
+   * read from the device store — saved to a file by the browser; nothing
+   * goes to the server (NEX-72). Never downloads the stale pre-save text.
+   */
+  const saveCopy = async (): Promise<void> => {
+    if (session === null) return;
+    const path = deviceView?.path ?? note?.path ?? "note.md";
+    const filename = path.split("/").pop() || "note.md";
+    const triggerDownload = (content: string): void => {
+      const blob = new Blob([content], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(url);
+    };
+    if (deviceReady || dirty || client === null || typeof client.noteText !== "function") {
+      triggerDownload(session.head + draft);
+      return;
+    }
+    const target = `${vaultId}\0${session.id}`;
+    const myRun = ++readRunRef.current;
+    try {
+      const result = await client.noteText(vaultId, session.id);
+      if (!onScreenRef.current || myRun !== readRunRef.current) return;
+      if (result.ok && !("code" in result.value) && !result.value.unreadable) {
+        const fresh = result.value;
+        setDeviceView(fresh);
+        setDeviceFor(target);
+        const next = sessionOf(fresh.id, fresh.text);
+        sessionRef.current = next;
+        savedBodyRef.current = next.savedBody;
+        draftRef.current = next.body;
+        setSessionId(fresh.id);
+        setSession(next);
+        setDraft(next.body);
+        setSeenText(fresh.text);
+        triggerDownload(fresh.text);
+        return;
+      }
+    } catch {
+      return;
+    }
+    return;
   };
 
   return (
@@ -599,6 +859,17 @@ export function VaultNoteEditor({
               Delete again
             </Button>
           )}
+        </div>
+      )}
+      {offline && holdsUnsent && (
+        <div
+          role="status"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-pill-warning px-4 py-2 text-sm text-pill-warning-foreground"
+        >
+          <p className="min-w-0 flex-1">This text is not sent yet. It lives only in this browser until the vault syncs.</p>
+          <Button variant="outline" size="sm" onClick={() => void saveCopy()}>
+            Save a copy
+          </Button>
         </div>
       )}
       <textarea
