@@ -12,7 +12,8 @@ standIn("@/components/vault/vault-note-list", { VaultNoteList });
 standIn("@/components/vault/vault-note-pane", { VaultNotePane: part("VaultNotePane") });
 standIn("@/components/vault/vault-switcher", { VaultSwitcher: part("VaultSwitcher") });
 standIn("@/components/vault/vault-sync-status", { VaultSyncStatus: part("VaultSyncStatus") });
-standIn("@/components/vault/vault-tree", { VaultTree });
+// The trash sentinel the real tree exports; this harness never selects it.
+standIn("@/components/vault/vault-tree", { VaultTree, TRASH_FOLDER: "/trash" });
 runHooksOf("components/vault/vault-columns.tsx");
 const { VaultColumns } = await import("./vault-columns.tsx");
 

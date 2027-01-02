@@ -13,8 +13,8 @@ import { createSyncEngine } from "./sync.ts";
 import type { CrossTabLocks, SyncEngine, SyncSession, VaultCrypto } from "./sync.ts";
 import type { VaultStore } from "./store.ts";
 import { createAppVaultCrypto, createAppSyncSession } from "./app-adapters.ts";
-import { ReadStopped, readNoteViews, readNoteText, readTrashCount, readVaultViews, readWaitingDeletes } from "./read.ts";
-import type { NoteTextView, NoteView, ReadContext, ReadResult, VaultView } from "./read.ts";
+import { ReadStopped, readNoteViews, readNoteText, readTrashCount, readTrashText, readTrashViews, readVaultViews, readWaitingDeletes } from "./read.ts";
+import type { NoteTextView, NoteView, ReadContext, ReadResult, TrashEntryView, TrashTextView, VaultView } from "./read.ts";
 
 export interface VaultClientOptions {
   uid: string;
@@ -41,6 +41,10 @@ export interface VaultClient {
   notes(vaultId: string, onProgress?: (done: number, total: number) => void): Promise<ReadResult<NoteView[]>>;
   noteText(vaultId: string, id: string): Promise<ReadResult<NoteTextView | { code: "not-found" }>>;
   trashCount(vaultId: string): Promise<ReadResult<number>>;
+  /** The vault's trash as views (no bytes, no text), newest first. */
+  trashViews(vaultId: string): Promise<ReadResult<TrashEntryView[]>>;
+  /** The text of one trash copy, opened on demand. */
+  trashText(vaultId: string, entryId: string): Promise<ReadResult<TrashTextView | { code: "not-found" }>>;
   waitingDeletes(vaultId: string): Promise<ReadResult<number>>;
 }
 
@@ -94,6 +98,8 @@ export async function openVaultClient(options: VaultClientOptions): Promise<Vaul
     notes: (vaultId, onProgress) => readNoteViews(readContext(), vaultId, onProgress),
     noteText: (vaultId, id) => readNoteText(readContext(), vaultId, id),
     trashCount: (vaultId) => readTrashCount(readContext(), vaultId),
+    trashViews: (vaultId) => readTrashViews(readContext(), vaultId),
+    trashText: (vaultId, entryId) => readTrashText(readContext(), vaultId, entryId),
     waitingDeletes: (vaultId) => readWaitingDeletes(readContext(), vaultId),
   };
 }

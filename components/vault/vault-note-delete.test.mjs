@@ -1,3 +1,6 @@
+// D33's red side throws inside the void undo; keep the process alive to see the red.
+process.on("unhandledRejection", () => {});
+
 // Delete a note on the web (NEX-68), through the real screen: VaultReady with
 // its columns, list, tree, status line, note pane and editor. The engine's
 // delete rules live in sync.test.mjs; these tests hold what the screen does
@@ -17,8 +20,14 @@ import { b64urlEncode, b64urlDecode, concatBytes } from "../../lib/crypto/bytes.
 // --- the page's edges, as stand-ins -----------------------------------------
 
 const toasts = [];
+const toastOptions = [];
 const router = { replaces: [], pushes: [] };
-standIn("sonner", { toast: (message) => toasts.push(message) });
+standIn("sonner", {
+  toast: (message, options) => {
+    toasts.push(message);
+    if (options !== undefined) toastOptions.push(options);
+  },
+});
 standIn("next/navigation", {
   useRouter: () => ({
     replace: (url) => router.replaces.push(url),
@@ -308,6 +317,7 @@ async function openScreen(world) {
   };
   router.replaces.length = 0;
   toasts.length = 0;
+  toastOptions.length = 0;
   const screen = renderTree(() =>
     VaultReady({
       variant: "vault",
@@ -974,5 +984,117 @@ test("D30 (fix F-3): the edited-after-delete mark offers Delete again and says t
   await ui.press("Delete again");
   await ui.see(() => ui.shows(QUESTION), "Delete again did not open the confirm");
   await ui.press("Cancel");
+  await ui.done();
+});
+// D31 needs the trash copy the delete made. Offline, nothing is pushed while
+// the toast is up, so Undo rides the "cancelled" road: the waiting delete is
+// taken back and nothing reaches the server.
+test("D31 (NEX-73): Undo brings the note back with its text before anything was sent", async () => {
+  const world = await makeWorld("uid-d31");
+  world.net.offline = true;
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => toasts.some((one) => one.startsWith("Note deleted")), `the deleted toast (got ${JSON.stringify(toasts)})`);
+  const undoToast = toastOptions.find((one) => one?.action?.label === "Undo");
+  assert.notEqual(undoToast, undefined, "no Undo action on the deleted toast");
+  assert.equal(undoToast.duration, 10000, "the Undo window is 10 seconds");
+  const copiesBefore = (await world.client.store.listTrashInfo(world.vaultId)).length;
+  assert.ok(copiesBefore >= 1, "no trash copy to undo");
+  undoToast.action.onClick();
+  await ui.see(() => ui.shows("plan.md"), "the note row is back");
+  const here = await record(world);
+  assert.equal(here.pendingDelete, null, "the waiting delete is cancelled");
+  const text = await world.client.noteText(world.vaultId, world.id);
+  assert.ok(text.ok && text.value.text.includes("Body."), "the text came back");
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted ?? false, false, "nothing was sent for the undone delete");
+  assert.equal((await world.client.store.listTrashInfo(world.vaultId)).length, copiesBefore - 1, "the undo used the delete's copies up");
+  await ui.done();
+});
+
+// The toast has no real timer in this harness (sonner is stood in), so the
+// test flushes the push first and then presses Undo: the engine's "restored"
+// road, the note back as a new version.
+test("D31b (NEX-73): Undo after the delete reached the server brings the note back as a new version", async () => {
+  const world = await makeWorld("uid-d31b");
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => toasts.some((one) => one.startsWith("Note deleted")), `the deleted toast (got ${JSON.stringify(toasts)})`);
+  const undoToast = toastOptions.find((one) => one?.action?.label === "Undo");
+  assert.notEqual(undoToast, undefined, "no Undo action on the deleted toast");
+  await ui.runner.flush();
+  assert.equal(serverRow(world).deleted, true, "the delete reached the server");
+  undoToast.action.onClick();
+  await ui.see(() => ui.shows("plan.md"), "the note row is back");
+  // The undo's own sync pushes the restored version: what settles is the
+  // server row back and the note's text, not a pending that the push consumes.
+  const pushed = await until(async () => {
+    await ui.runner.flush();
+    return serverRow(world).deleted === false;
+  });
+  assert.equal(pushed, true, "the server has the note back");
+  const here = await record(world);
+  assert.equal(here.pending, null, "the pushed version did not settle");
+  const text = await world.client.noteText(world.vaultId, world.id);
+  assert.ok(text.ok && !("code" in text.value) && text.value.text.includes("Body."), "the text came back");
+  await ui.done();
+});
+
+// A delete with no container trashes nothing (engine: trashEntryId null):
+// there is nothing to bring back, so no Undo is offered.
+test("D32 (NEX-73): a delete that trashed nothing offers no Undo", async () => {
+  const world = await makeWorld("uid-d32");
+  const real = world.client.engine.deleteNote.bind(world.client.engine);
+  world.client.engine.deleteNote = async (...args) => {
+    const result = await real(...args);
+    return result.ok ? { ok: true, value: { trashEntryId: null } } : result;
+  };
+  const ui = await openScreen(world);
+  await ui.remove();
+  // A delete that trashed nothing shows the deleted note (no Undo on its toast), and nothing offers an Undo.
+  await ui.see(() => ui.shows("No notes yet"), "the note did not leave the list");
+  assert.equal(toastOptions.some((one) => one?.action?.label === "Undo"), false, "Undo offered without a trash copy");
+  await ui.done();
+});
+
+// A restore that throws is not a silent Undo: the person gets words.
+test("D33 (NEX-73 review): an Undo whose restore throws still answers", async () => {
+  const world = await makeWorld("uid-d33");
+  world.client.engine.restoreFromTrash = async () => {
+    throw new TypeError("the restore threw");
+  };
+  const ui = await openScreen(world);
+  await ui.remove();
+  await ui.see(() => toasts.some((one) => one.startsWith("Note deleted")), "the deleted toast");
+  const undoToast = toastOptions.find((one) => one?.action?.label === "Undo");
+  assert.notEqual(undoToast, undefined, "no Undo action");
+  undoToast.action.onClick();
+  await ui.see(() => toasts.some((one) => one.includes("Not restored")), `the thrown undo answered (got ${JSON.stringify(toasts)})`);
+  await ui.done();
+});
+
+// The review's P1: while the notes list is still loading, a conflict copy
+// must not claim the original is gone. The copy is made at the engine level,
+// the list read is held before the screen opens, then the copy's pane is
+// opened by id.
+test("D34 (NEX-73 review): a conflict copy says nothing about the original while the list loads", async () => {
+  const world = await makeWorld("uid-d34");
+  const other = await otherDevice(world);
+  const edited = "---\npath: plan.md\ndx-save-count: 2\n---\nChanged elsewhere.\n";
+  assert.ok((await other.engine.saveNote(world.vaultId, world.id, edited)).ok, "the other device's save failed");
+  assert.ok((await other.engine.syncVault(world.vaultId)).ok, "the other device's push failed");
+  // This device pulls the other's edit, then saves written on its own stale
+  // read: the engine keeps both texts as a conflict copy.
+  assert.ok((await world.client.engine.syncVault(world.vaultId)).ok, "the pull failed");
+  const saved = await world.client.engine.saveNote(world.vaultId, world.id, SEED_TEXT, { text: SEED_TEXT });
+  assert.ok(saved.ok && saved.value.kind === "conflict-copy", "the local save did not make a conflict copy");
+  const copyId = saved.value.kind === "conflict-copy" ? saved.value.copyId : "";
+  // Hold the notes list read before the screen opens: notes stay null.
+  world.client.notes = () => new Promise(() => {});
+  const ui = await openScreen(world);
+  ui.state.itemId = copyId;
+  await ui.refresh();
+  await ui.see(() => ui.shows("This is a conflict copy."), "the copy line is missing");
+  assert.equal(ui.shows("not in this vault any more"), false, "a gone claim while the list is still loading");
   await ui.done();
 });

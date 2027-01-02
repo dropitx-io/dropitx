@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import type { VaultClient } from "@/lib/vault/client";
 import type { SyncCode } from "@/lib/vault/sync";
 import { pokeSync } from "@/components/vault/sync-poke";
+import { restoreRefusedText, restoreWords } from "@/components/vault/vault-trash";
 
 /** What the delete asks of an open editor, so no typed text is lost and nothing writes the note again. */
 export interface EditorDeleteHandle {
@@ -48,6 +49,7 @@ export function VaultNoteDelete({
   editor,
   onClose,
   onDeleted,
+  onUndo,
 }: {
   vaultId: string;
   noteId: string;
@@ -58,6 +60,8 @@ export function VaultNoteDelete({
   onClose(): void;
   /** `onScreen` is false when the user left the note while the delete waited. */
   onDeleted(onScreen: boolean): void;
+  /** The screen reads and syncs again after an Undo brought the note back (NEX-73). */
+  onUndo?(): void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +81,27 @@ export function VaultNoteDelete({
     if (onScreenRef.current) setError(text);
     else toast(text);
   };
+
+  /**
+   * The delete's Undo (NEX-73): the engine's restore of the copy the delete
+   * made, the result kind in words, the screen read again. The toast holds
+   * the action for 10 seconds; after that, the trash is the way back.
+   */
+  async function undo(entryId: string): Promise<void> {
+    try {
+      const result = await client.engine.restoreFromTrash(vaultId, entryId);
+      if (!result.ok) {
+        toast(restoreRefusedText(result.code));
+        return;
+      }
+      toast(restoreWords(result.value));
+      pokeSync(client, vaultId);
+      onUndo?.();
+    } catch {
+      // A thrown restore still answers (NEX-73 review): the person is never left with a silent Undo.
+      toast(restoreRefusedText("internal"));
+    }
+  }
 
   async function confirm(): Promise<void> {
     if (busy) return;
@@ -103,6 +128,13 @@ export function VaultNoteDelete({
       // (fix N-1): poke the live runner, or sync this vault directly when
       // no runner is mounted.
       pokeSync(client, vaultId);
+      const entryId = result.value.trashEntryId;
+      if (entryId !== null) {
+        toast("Note deleted. A copy stays in the trash on this device for 30 days.", {
+          duration: 10_000,
+          action: { label: "Undo", onClick: () => void undo(entryId) },
+        });
+      }
       onDeleted(onScreenRef.current);
     } catch {
       refuse(FAILED);

@@ -14,6 +14,12 @@ interface VaultTreeProps {
   onSelect(path: string | null): void;
 }
 
+/**
+ * The tree's value for the trash: no note folder can select it, because a
+ * path never starts with a slash.
+ */
+export const TRASH_FOLDER = "/trash";
+
 interface Row {
   key: string;
   label: string;
@@ -23,7 +29,7 @@ interface Row {
   folder: FolderNode | null;
 }
 
-function buildRows(root: FolderNode, closed: ReadonlySet<string>): Row[] {
+function buildRows(root: FolderNode, closed: ReadonlySet<string>, trashCount: number | null): Row[] {
   const rows: Row[] = [{ key: ":all", label: "All notes", path: null, count: countNotes(root), depth: 0, folder: null }];
   const walk = (node: FolderNode, depth: number): void => {
     for (const folder of node.folders) {
@@ -32,6 +38,7 @@ function buildRows(root: FolderNode, closed: ReadonlySet<string>): Row[] {
     }
   };
   walk(root, 1);
+  rows.push({ key: ":trash", label: "Trash", path: TRASH_FOLDER, count: trashCount ?? 0, depth: 0, folder: null });
   return rows;
 }
 
@@ -43,15 +50,15 @@ const rowClass = (selected: boolean) =>
 
 /**
  * The folder tree: "All notes", the folders nested by `/` (each with its
- * count), and Trash after a gap — shown with its count, not a link in this
- * step. One row is in the Tab order; the arrow keys move, right opens and
- * left closes a folder, Home and End jump, Enter shows the folder.
+ * count), and Trash after a gap, selectable, with its count. One row is in
+ * the Tab order; the arrow keys move, right opens and left closes a folder,
+ * Home and End jump, Enter shows the folder.
  */
 export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreeProps) {
   // Every folder is open by default (round 1, F9): the state holds the
   // closed ones, so a folder that arrives by a later sync starts open.
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const rows = useMemo(() => buildRows(root, closed), [root, closed]);
+  const rows = useMemo(() => buildRows(root, closed, trashCount), [root, closed, trashCount]);
   const isOpen = (path: string): boolean => !closed.has(path);
 
   const focusRow = (key: string): void => {
@@ -97,20 +104,25 @@ export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreePro
       {rows.map((row, index) => {
         const isSelected = selected === row.path;
         const open = row.folder !== null && isOpen(row.folder.path);
+        const isTrash = row.key === ":trash";
         return (
           <div
             key={row.key}
             data-row={row.key}
+            className={isTrash ? cn(rowClass(isSelected), "mt-5") : rowClass(isSelected)}
             role="treeitem"
             aria-selected={isSelected}
             aria-expanded={row.folder !== null ? open : undefined}
             tabIndex={isSelected ? 0 : -1}
             style={{ paddingInlineStart: `${row.depth * 16 + 8}px` }}
-            className={rowClass(isSelected)}
             onClick={() => select(row)}
             onKeyDown={(event) => onRowKey(row, index, event)}
           >
-            {row.folder !== null ? (
+            {isTrash ? (
+              <span className="grid size-5 shrink-0 place-items-center">
+                <Trash2 className="size-4 text-muted-foreground" strokeWidth={1.5} aria-hidden />
+              </span>
+            ) : row.folder !== null ? (
               <button
                 type="button"
                 tabIndex={-1}
@@ -138,11 +150,6 @@ export function VaultTree({ root, trashCount, selected, onSelect }: VaultTreePro
           </div>
         );
       })}
-      <div role="none" className="mt-5 flex items-center gap-2 rounded-lg px-2 py-1 text-sm text-muted-foreground">
-        <Trash2 className="size-4 shrink-0" strokeWidth={1.5} aria-hidden />
-        <span className="min-w-0 truncate">Trash</span>
-        <span className="ml-auto text-xs tabular-nums text-meta">{trashCount ?? 0}</span>
-      </div>
     </div>
   );
 }
