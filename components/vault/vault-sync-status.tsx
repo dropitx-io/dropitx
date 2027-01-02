@@ -10,7 +10,18 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute:
  * The one sync row. Quiet when all is in sync (idle, synced and stopped show
  * nothing). A screen reader says the change without moving the focus.
  */
-export function VaultSyncStatus({ state, waiting, onTryNow }: { state: SyncState; waiting: number; onTryNow(): void }) {
+export function VaultSyncStatus({
+  state,
+  waiting,
+  onTryNow,
+  offline,
+}: {
+  state: SyncState;
+  waiting: number;
+  onTryNow(): void;
+  /** The sync is offline (NEX-170): the dashboard link stays shut, it cannot load a document now. */
+  offline?: boolean;
+}) {
   if (state.kind === "syncing") {
     return (
       <div role="status" className="flex items-center gap-2 px-2 py-1 text-[13px] text-muted-foreground">
@@ -47,12 +58,16 @@ export function VaultSyncStatus({ state, waiting, onTryNow }: { state: SyncState
       <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 text-[13px] text-muted-foreground">
         <HardDrive className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden />
         <span className="min-w-0 flex-1">Storage is full. New changes stay on this device.</span>
-        <Link
-          href="/dashboard"
-          className="inline-flex h-7 shrink-0 items-center rounded-md border border-input px-2.5 text-xs font-medium text-foreground hover:bg-active"
-        >
-          Review storage
-        </Link>
+        {offline ? (
+          <span className="min-w-0 shrink-0 text-xs">You are offline. Open it when you are back online.</span>
+        ) : (
+          <Link
+            href="/dashboard"
+            className="inline-flex h-7 shrink-0 items-center rounded-md border border-input px-2.5 text-xs font-medium text-foreground hover:bg-active"
+          >
+            Review storage
+          </Link>
+        )}
       </div>
     );
   }

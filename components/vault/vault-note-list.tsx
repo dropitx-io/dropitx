@@ -18,7 +18,18 @@ function timeAgo(fromMs: number): string {
  * come last from `notes()`) show "Could not be opened" and the first 8
  * characters of the id.
  */
-export function VaultNoteList({ vaultId, notes, openItemId }: { vaultId: string; notes: NoteView[]; openItemId: string | null }) {
+export function VaultNoteList({
+  vaultId,
+  notes,
+  openItemId,
+  onNavigate,
+}: {
+  vaultId: string;
+  notes: NoteView[];
+  openItemId: string | null;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
+}) {
   return (
     <div className="grid grid-cols-1 gap-1 p-2">
       {notes.map((view) => {
@@ -36,7 +47,13 @@ export function VaultNoteList({ vaultId, notes, openItemId }: { vaultId: string;
           <Link
             key={view.id}
             href={`/vault/${vaultId}/${view.id}`}
+            prefetch={false}
             aria-current={active ? "true" : undefined}
+            onClick={(event) => {
+              if (onNavigate === undefined) return;
+              event.preventDefault();
+              onNavigate(`/vault/${vaultId}/${view.id}`);
+            }}
             className={cn(
               "flex min-h-10 w-full items-start gap-2.5 rounded-md p-2.5 text-left transition-colors max-md:min-h-11",
               active ? "bg-background" : "hover:bg-active",

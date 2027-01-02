@@ -259,6 +259,7 @@ async function paneDriver(client, { vaultId, itemId }) {
       note: data.note,
       noteMissing: data.noteMissing,
       client,
+      onNavigate: (href, opts) => (opts?.replace ? router.replaces : router.pushes).push(href),
       onMoved: (copyId) => spies.moved.push(copyId),
       onDone: () => spies.done.push(true),
       onRegisterLeaveGate: (gate) => spies.registered.push(gate),
@@ -910,6 +911,7 @@ test("F7 (fix 6): the screen's select and New note hold on the gate; the gate de
       reload: () => {},
       reloadKey: 0,
       onRetry: () => {},
+      onNavigate: (href) => pushes.push(href),
     }),
   );
   await flush();
@@ -937,11 +939,10 @@ test("F7 (fix 6): the screen's select and New note hold on the gate; the gate de
   props.onSelectVault(otherId); // the switcher's select — the real guarded callback
   await flush();
   assert.deepEqual(asked, [`/vault/${otherId}`], "the select asked the gate (fix 6)");
-  assert.equal(router.pushes.includes(`/vault/${otherId}`), false, "the select holds while the gate holds (fix 6)");
+  assert.equal(pushes.includes(`/vault/${otherId}`), false, "the select holds while the gate holds (fix 6)");
   hold.resolve(true); // the ask said leave
   await flush();
-  assert.equal(router.pushes.includes(`/vault/${otherId}`), true, "the move went after the gate let it");
-  void pushes;
+  assert.equal(pushes.includes(`/vault/${otherId}`), true, "the move went after the gate let it");
 
   // The New note button holds the same way (fix 6): the screen asks before it
   // opens the dialog, with no move address.
@@ -980,6 +981,7 @@ test("F8: New vault asks before it opens; a failing save keeps the note, Stay cr
       reload: () => {},
       reloadKey: 0,
       onRetry: () => {},
+      onNavigate: (href, opts) => (opts?.replace ? router.replaces : router.pushes).push(href),
     }),
   );
   await flush();

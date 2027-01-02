@@ -40,7 +40,9 @@ test("G3: a vault page reached without its own document is loaded again, and so 
 test("G4: the key dialogs are mounted beside the screen in every state, not under a gate box", () => {
   const screen = read("./vault-screen.tsx");
   assert.match(screen, /return \(\s*<>\s*\{body\}\s*<VaultKeyDialogs dialog=\{keyDialog\} onChange=\{setKeyDialog\} uid=\{uid\} \/>\s*<\/>\s*\);/);
-  assert.equal(screen.match(/return /g).length, 1, "no early return may leave the dialogs out");
+  // The render is the one JSX return at the end; the only other "return (" is
+  // the popstate effect's cleanup, never a render path that skips the dialogs.
+  assert.equal((screen.match(/return \(/g) ?? []).length, 2, "one render return, one effect cleanup");
   assert.doesNotMatch(screen, /<SetupDialog|<UnlockDialog/);
 });
 

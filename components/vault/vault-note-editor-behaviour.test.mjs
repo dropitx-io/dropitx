@@ -266,6 +266,7 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id", offline =
       vaultId: state.vaultId,
       note: state.note,
       client: state.client,
+      onNavigate: (href, opts) => (opts?.replace ? router.replaces : router.pushes).push(href),
       autosavePauseMs: state.pause,
       offline: state.offline,
       onMoved: (copyId) => spies.moved.push(copyId),
@@ -298,6 +299,7 @@ function paneMount(client, note, { vaultId = "v-id", offline = false } = {}) {
       note: state.note,
       noteMissing: false,
       client: state.client,
+      onNavigate: (href, opts) => (opts?.replace ? router.replaces : router.pushes).push(href),
       offline: state.offline,
     });
     // One targeted expansion: the editor is a nested element in the pane's

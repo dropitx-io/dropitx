@@ -24,12 +24,15 @@ export function VaultSwitcher({
   vaults,
   currentVaultId,
   onSelect,
+  onAllVaults,
   onNew,
   onRename,
 }: {
   vaults: VaultView[];
   currentVaultId: string | null;
   onSelect(vaultId: string): void;
+  /** The All-vaults move: a URL write and a state change, never a router navigation (NEX-170). */
+  onAllVaults?(): void;
   onNew(): void;
   onRename(vault: VaultView): void;
 }) {
@@ -59,7 +62,18 @@ export function VaultSwitcher({
               {vault.id === currentVaultId && <Check className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden />}
             </button>
           ))}
-          <Link href="/vault/all" role="menuitem" className={itemClass} onClick={close}>
+          <Link
+            href="/vault/all"
+            prefetch={false}
+            role="menuitem"
+            className={itemClass}
+            onClick={(event) => {
+              close();
+              if (onAllVaults === undefined) return;
+              event.preventDefault();
+              onAllVaults();
+            }}
+          >
             All vaults
           </Link>
           <button

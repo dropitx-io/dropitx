@@ -12,10 +12,13 @@ export function VaultListView({
   vaults,
   onCreate,
   onRename,
+  onNavigate,
 }: {
   vaults: VaultView[];
   onCreate(): void;
   onRename(vault: VaultView): void;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
 }) {
   return (
     <div data-vault-box className="min-h-0 flex-1 overflow-y-auto pb-5">
@@ -34,7 +37,7 @@ export function VaultListView({
         </button>
       </div>
       <div className="mt-5">
-        <VaultList vaults={vaults} onRename={onRename} />
+        <VaultList vaults={vaults} onRename={onRename} onNavigate={onNavigate} />
       </div>
     </div>
   );

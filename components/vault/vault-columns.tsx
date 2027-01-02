@@ -48,6 +48,7 @@ export function VaultColumns({
   onCreate,
   onCreateNote,
   onSelectVault,
+  onNavigate,
   onRegisterLeaveGate,
   onDeleted,
   onChanged,
@@ -68,6 +69,8 @@ export function VaultColumns({
   onCreate(): void;
   onCreateNote?(): void;
   onSelectVault(id: string): void;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
   onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
   onDeleted?(): void;
   onChanged?(): void;
@@ -106,13 +109,14 @@ export function VaultColumns({
       vaults={vaults}
       currentVaultId={vaultId}
       onSelect={onSelectVault}
+      onAllVaults={onNavigate ? () => onNavigate("/vault/all") : undefined}
       onNew={onCreate}
       onRename={onRename}
     />
   );
   const status = (hidden: string) => (
     <div className={hidden}>
-      <VaultSyncStatus state={sync.state} waiting={waiting} onTryNow={sync.syncNow} />
+      <VaultSyncStatus state={sync.state} waiting={waiting} onTryNow={sync.syncNow} offline={offline} />
     </div>
   );
 
@@ -218,7 +222,7 @@ export function VaultColumns({
                 )}
               </div>
             ) : (
-              <VaultNoteList vaultId={vaultId} notes={rows} openItemId={itemId} />
+              <VaultNoteList vaultId={vaultId} notes={rows} openItemId={itemId} onNavigate={onNavigate} />
             )}
             {progress !== null && progress.done < progress.total && (
               <p className="px-3 pb-2 text-xs tabular-nums text-muted-foreground">
@@ -240,6 +244,7 @@ export function VaultColumns({
               note={note}
               noteMissing={noteMissing}
               client={client}
+              onNavigate={onNavigate}
               onRegisterLeaveGate={onRegisterLeaveGate}
               itemId={itemId}
               onDeleted={onDeleted}

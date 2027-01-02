@@ -28,6 +28,7 @@ export function VaultNotePane({
   note,
   noteMissing,
   client,
+  onNavigate,
   onRegisterLeaveGate,
   itemId,
   onDeleted,
@@ -40,6 +41,8 @@ export function VaultNotePane({
   note: NoteTextView | null;
   noteMissing: boolean;
   client?: VaultClient | null;
+  /** A move inside the vault: a URL write and a state change, never a router navigation (NEX-170). */
+  onNavigate?(href: string, opts?: { replace?: boolean }): void;
   onRegisterLeaveGate?(gate: ((href: string | null) => Promise<boolean>) | null): void;
   /** The note the URL names: tells "deleted while open" from a note still loading. */
   itemId?: string | null;
@@ -127,7 +130,13 @@ export function VaultNotePane({
       <header className="flex h-10 shrink-0 items-center gap-2 border-b border-rule px-4">
         <Link
           href={`/vault/${vaultId}`}
+          prefetch={false}
           className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-sm text-muted-foreground transition-colors hover:bg-active hover:text-foreground lg:hidden"
+          onClick={(event) => {
+            if (onNavigate === undefined) return;
+            event.preventDefault();
+            onNavigate(`/vault/${vaultId}`);
+          }}
         >
           <ArrowLeft className="size-4" strokeWidth={1.5} aria-hidden />
           Back
@@ -162,7 +171,16 @@ export function VaultNotePane({
           {knownIds !== undefined && knownIds.has(note.copyOf) ? (
             <>
               <span className="text-muted-foreground">This is a conflict copy.</span>
-              <Link href={`/vault/${vaultId}/${note.copyOf}`} className="min-w-0 truncate text-foreground underline underline-offset-2">
+              <Link
+                href={`/vault/${vaultId}/${note.copyOf}`}
+                prefetch={false}
+                className="min-w-0 truncate text-foreground underline underline-offset-2"
+                onClick={(event) => {
+                  if (onNavigate === undefined) return;
+                  event.preventDefault();
+                  onNavigate(`/vault/${vaultId}/${note.copyOf}`);
+                }}
+              >
                 Open the original note
               </Link>
             </>
@@ -178,7 +196,17 @@ export function VaultNotePane({
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-4 py-1.5 text-xs">
           <span className="text-muted-foreground">Conflict copies:</span>
           {copies.map((copy) => (
-            <Link key={copy.id} href={`/vault/${vaultId}/${copy.id}`} className="min-w-0 truncate underline underline-offset-2">
+            <Link
+              key={copy.id}
+              href={`/vault/${vaultId}/${copy.id}`}
+              prefetch={false}
+              className="min-w-0 truncate underline underline-offset-2"
+              onClick={(event) => {
+                if (onNavigate === undefined) return;
+                event.preventDefault();
+                onNavigate(`/vault/${vaultId}/${copy.id}`);
+              }}
+            >
               {copy.title || copy.path}
             </Link>
           ))}
@@ -189,6 +217,7 @@ export function VaultNotePane({
           vaultId={vaultId}
           note={note}
           client={client}
+          onNavigate={onNavigate}
           pressedDraft={pressedDraft}
           onPressedDraftConsumed={() => setPressedDraft(null)}
           onMoved={setMovedTo}
