@@ -101,6 +101,36 @@ const newNoteError = "Use a path like notes/plan.md — folders with /, ending i
 const titleError = "A title is one line of at most 255 characters.";
 
 /**
+ * The saved-but-not-confirmed wait outlives the editor instance (NEX-72
+ * F-2): Done closes the editor and Edit opens a new one, and the instance
+ * state dies between them while the version is still only on this device.
+ * Module level, keyed by vault and note, the back-save shape: the view
+ * object the save ran with is kept, so the same object-identity rule as the
+ * instance state decides what a fresh read is after the remount — the same
+ * stale object never ends the wait, only a different one can. Written when
+ * the wait starts and when it follows a fresh view; cleared where the state
+ * clears — a fresh read that says the server has the version, or another
+ * note taking the editor (a different note never loads the entry; its id
+ * keys the read). No timer, no poll, no sync call: offline nothing
+ * re-reads, and that is the point.
+ */
+let savedWaitingEntry: { vaultId: string; noteId: string; view: NoteTextView } | null = null;
+
+function peekSavedWaiting(vaultId: string, noteId: string | null): NoteTextView | null {
+  if (savedWaitingEntry === null || noteId === null) return null;
+  return savedWaitingEntry.vaultId === vaultId && savedWaitingEntry.noteId === noteId ? savedWaitingEntry.view : null;
+}
+
+/** The writes live at module scope (react-hooks/globals), like pending-copy-save's do. */
+function writeSavedWaitingEntry(vaultId: string, view: NoteTextView | null): void {
+  savedWaitingEntry = view === null ? null : { vaultId, noteId: view.id, view };
+}
+
+function clearSavedWaitingEntry(): void {
+  savedWaitingEntry = null;
+}
+
+/**
  * The note editor: a plain textarea over the body only — the path is shown
  * read-only by the pane and the rest of the front matter is kept unchanged
  * ("an edit saves only what the editor shows the user"; the section-8 first
@@ -206,7 +236,20 @@ export function VaultNoteEditor({
    * view object — a read that came back after a reload or a sync that ended
    * synced — may end the wait.
    */
-  const [savedWaiting, setSavedWaiting] = useState<NoteTextView | null>(null);
+  const [savedWaiting, setSavedWaiting] = useState<NoteTextView | null>(() =>
+    peekSavedWaiting(vaultId, note?.id ?? null),
+  );
+  // The wait and its module entry move together (F-2): the entry is what a
+  // remounted editor reads, the state is what this one renders. A null view
+  // (the note gone for the moment, E7's road) ends the wait, as before.
+  const holdSavedWaiting = (view: NoteTextView | null): void => {
+    writeSavedWaitingEntry(vaultId, view);
+    setSavedWaiting(view);
+  };
+  const dropSavedWaiting = (): void => {
+    clearSavedWaitingEntry();
+    setSavedWaiting(null);
+  };
 
   // The window's carried typing (N-1), handed over by the pane (its take is
   // the only one, so effect order cannot double-fire). Same-instance road:
@@ -243,11 +286,11 @@ export function VaultNoteEditor({
   const holdsUnsent = dirty || savedWaiting !== null || (note?.pending ?? false);
   if (savedWaiting !== null && note !== null && note !== savedWaiting) {
     if (note.id !== sessionId) {
-      setSavedWaiting(null); // another note owns the editor now
+      dropSavedWaiting(); // another note owns the editor now
     } else if (!note.unreadable && !note.pending) {
-      setSavedWaiting(null); // the fresh read says the server has the version
+      dropSavedWaiting(); // the fresh read says the server has the version
     } else {
-      setSavedWaiting(note); // still not on the server: keep waiting, follow the fresh view
+      holdSavedWaiting(note); // still not on the server: keep waiting, follow the fresh view
     }
   }
 
@@ -397,8 +440,10 @@ export function VaultNoteEditor({
         // F-1 (NEX-72): the version is saved on this device and the view prop
         // was read before the save, so it cannot say whether the server took
         // it. The editor holds the unsent notice until a fresh view arrives
-        // (the block under holdsUnsent) or a sync confirms the push.
-        setSavedWaiting(note);
+        // (the block under holdsUnsent) or a sync confirms the push. The
+        // module entry rides along, so the wait survives the Done→Edit
+        // remount (F-2).
+        holdSavedWaiting(note);
       }
       if (resaveQueued.current) {
         resaveQueued.current = false;

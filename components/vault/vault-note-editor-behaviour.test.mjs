@@ -131,11 +131,21 @@ standIn("@/components/ui/dialog", {
   DialogTitle: ({ children }) => children,
   DialogDescription: ({ children }) => children,
 });
-runHooksOf("components/vault/vault-note-editor.tsx");
+// The pane (F-2's road): Done closes the editor and Edit opens it again, so
+// E18 mounts the pane the way the screen does. The pane's own edges stand in
+// — the reader and the delete are never open in that road, and the header
+// link is a plain anchor here.
+standIn("next/link", {
+  default: ({ href, children, ...rest }) => ({ type: "a", props: { href, children, ...rest } }),
+});
+standIn("@/components/vault/note-reader", { NoteReader: () => null });
+standIn("@/components/vault/vault-note-delete", { VaultNoteDelete: () => null });
+runHooksOf("components/vault/vault-note-editor.tsx", "components/vault/vault-note-pane.tsx");
 // `@/` imports resolve through the harness: dynamic, after the stand-ins.
 const { Button } = await import("@/components/ui/button");
 const editorModule = await import("./vault-note-editor.tsx");
 const { VaultNoteEditor, NewNoteDialog } = editorModule;
+const { VaultNotePane } = await import("./vault-note-pane.tsx");
 
 // --- small helpers ----------------------------------------------------------
 
@@ -257,6 +267,47 @@ function editorMount(client, note, { pause = 60_000, vaultId = "v-id", offline =
     screen.render();
   };
   return { screen, state, spies, areas, buttons, press, type };
+}
+
+/** The pane road (F-2): the pane owns Edit/Done, so Done truly unmounts the editor and Edit remounts it. */
+function paneMount(client, note, { vaultId = "v-id", offline = false } = {}) {
+  const state = { note, client, vaultId, offline };
+  const screen = mount(() => {
+    const paneTree = VaultNotePane({
+      vaultId: state.vaultId,
+      note: state.note,
+      noteMissing: false,
+      client: state.client,
+      offline: state.offline,
+    });
+    // One targeted expansion: the editor is a nested element in the pane's
+    // tree, and calling it here, inside the render, keeps its hooks on the
+    // harness's live slots (the flow file's pane road does the same).
+    const bringEditor = (node) => {
+      if (Array.isArray(node)) return node.map(bringEditor);
+      if (node && typeof node === "object" && node.props) {
+        if (node.type === VaultNoteEditor) {
+          return { type: node.type, props: { ...node.props, children: VaultNoteEditor(node.props) } };
+        }
+        return { type: node.type, props: { ...node.props, children: bringEditor(node.props.children) } };
+      }
+      return node;
+    };
+    return bringEditor(paneTree);
+  });
+  const areas = () => findAll(screen.output, "textarea");
+  const buttons = () => findAll(screen.output, Button);
+  const press = (label) => {
+    const button = buttons().find((one) => textOf(one).trim() === label);
+    assert.notEqual(button, undefined, `the ${label} button is not on screen`);
+    button.props.onClick();
+    screen.render(); // the harness renders on demand: the click's state lands here
+  };
+  const type = (value) => {
+    areas()[0].props.onChange({ target: { value } });
+    screen.render();
+  };
+  return { screen, state, areas, buttons, press, type };
 }
 
 // --- the editor state rules and the acceptance lines ------------------------
@@ -816,6 +867,85 @@ test("E17 (NEX-72 F-1): offline, the unsent notice and the copy stay after a loc
     await until(() => {
       editor.screen.render();
       return !notice() && !copy();
+    }, 4000),
+    true,
+    "the notice stayed after a fresh read said the server has the version",
+  );
+});
+// NEX-72 F-2 (Kensa, fix round 2): the F-1 mark is the editor instance's own
+// state, and Done closes the instance. Offline, Done then Edit hands the new
+// editor the same stale view — nothing re-reads — so the unsent notice and
+// the Save a copy vanished while the version was still only in this browser.
+// Through the pane, the way the screen mounts it: type offline, let a local
+// save settle (the Save button, then the autosave), Done, Edit, and both
+// must still be there, until a fresh view object — a read that came back
+// after a sync ended synced — says the server has the version.
+//
+// One harness fact shapes the road: one mount() shares its hook slots across
+// every render, so an editor that leaves the tree keeps its slot values and
+// Done→Edit inside one mount() cannot reproduce the real unmount. The road
+// below takes a fresh pane mount after each Done — the same fresh editor
+// instance the real Done→Edit remount opens, on the same stale view object,
+// with the pane's own Edit button opening it.
+test("E18 (NEX-72 F-2): offline, the unsent notice and the copy survive Done then Edit, until a fresh read confirms the server", async () => {
+  const { client, saves } = fakeClient();
+  const view = { ...plainView("n-f2", SEED_TEXT), path: "notes/plan.md" };
+  const shown = (pane) => textOf(pane.screen.output);
+  const notice = (pane) => shown(pane).includes("It lives only in this browser until the vault syncs.");
+  const copy = (pane) => shown(pane).includes("Save a copy");
+
+  // The Save button's road.
+  const first = paneMount(client, view, { offline: true });
+  first.press("Edit");
+  first.type("Typed offline.\n");
+  first.press("Save");
+  assert.equal(
+    await until(() => {
+      first.screen.render(); // the harness renders on demand: the settle's state lands here
+      return saves.length >= 1 && shown(first).includes("Saved");
+    }, 4000),
+    true,
+    "the Save button's save never settled",
+  );
+  assert.equal(notice(first), true, "F-2 setup: the notice was already gone before Done");
+  assert.equal(copy(first), true, "F-2 setup: the copy was already gone before Done");
+  first.press("Done");
+  assert.equal(first.areas().length, 0, "Done did not close the editor");
+  first.screen.unmount(); // Done's real unmount of the editor instance
+
+  // Done, then Edit again, still offline, nothing re-read: the pane hands
+  // the new editor the same stale view object.
+  const again = paneMount(client, view, { offline: true });
+  again.press("Edit");
+  assert.equal(again.areas().length, 1, "Edit did not open the editor again");
+  assert.equal(again.areas()[0].props.value, SEED_BODY, "the remounted editor did not open on the stale view's body");
+  assert.equal(notice(again), true, "F-2: after Done then Edit the offline notice vanished while the version is only on this device");
+  assert.equal(copy(again), true, "F-2: after Done then Edit the Save a copy button vanished");
+
+  // The autosave's road, through the same Done then Edit.
+  again.type("Typed offline again.\n");
+  assert.equal(
+    await until(() => {
+      again.screen.render(); // renders arm the autosave effect and land its settle
+      return saves.length >= 2 && shown(again).includes("Saved");
+    }, 8000),
+    true,
+    "the autosave never settled",
+  );
+  again.press("Done");
+  again.screen.unmount();
+  const third = paneMount(client, view, { offline: true });
+  third.press("Edit");
+  assert.equal(notice(third), true, "F-2: after the autosave's Done then Edit the offline notice vanished while the version is only on this device");
+  assert.equal(copy(third), true, "F-2: after the autosave's Done then Edit the Save a copy button vanished");
+
+  // The right end: a fresh view object — the read that came back after a
+  // sync ended synced — ends both.
+  third.state.note = { ...view, pending: false };
+  assert.equal(
+    await until(() => {
+      third.screen.render();
+      return !notice(third) && !copy(third);
     }, 4000),
     true,
     "the notice stayed after a fresh read said the server has the version",
