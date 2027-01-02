@@ -12,6 +12,10 @@ const LOCAL_SIG = 0x04034b50;
 const CENTRAL_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
 const VERSION = 20;
+/** The central record's "version made by": host Unix (3), so readers take the UTF-8 flag seriously. MS-DOS (0) makes macOS's unzip read the names in an old DOS set and drop the Vietnamese ones. */
+const MADE_BY = (3 << 8) | VERSION;
+/** rw-r--r-- in the high 16 bits of the external attributes, so a Unix reader creates the file with rights. */
+const EXTERNAL_ATTRS = (0o100644 << 16) >>> 0;
 /** 1980-01-01 00:00, the zip epoch: the export's timestamp is not a fact about a note. */
 const DOS_TIME = 0;
 const DOS_DATE = 0x0021;
@@ -75,7 +79,7 @@ export class ZipWriter {
     const record = new Uint8Array(46 + nameBytes.length);
     const centralView = new DataView(record.buffer);
     centralView.setUint32(0, CENTRAL_SIG, true);
-    centralView.setUint16(4, VERSION, true);
+    centralView.setUint16(4, MADE_BY, true);
     centralView.setUint16(6, VERSION, true);
     centralView.setUint16(8, UTF8_FLAG, true);
     centralView.setUint16(10, 0, true); // method: stored
@@ -89,7 +93,7 @@ export class ZipWriter {
     centralView.setUint16(32, 0, true); // comment length
     centralView.setUint16(34, 0, true); // disk start
     centralView.setUint16(36, 0, true); // internal attrs
-    centralView.setUint32(38, 0, true); // external attrs
+    centralView.setUint32(38, EXTERNAL_ATTRS, true); // external attrs: rw-r--r--
     centralView.setUint32(42, this.offset, true);
     record.set(nameBytes, 46);
     this.parts.push(local, data);
