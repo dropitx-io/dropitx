@@ -13,7 +13,7 @@ standIn("@/components/vault/vault-note-pane", { VaultNotePane: part("VaultNotePa
 standIn("@/components/vault/vault-switcher", { VaultSwitcher: part("VaultSwitcher") });
 standIn("@/components/vault/vault-sync-status", { VaultSyncStatus: part("VaultSyncStatus") });
 standIn("@/components/vault/vault-tree", { VaultTree });
-runHooksOf("components/vault/vault-columns.tsx");
+runHooksOf("components/vault/vault-columns.tsx", "components/vault/use-vault-export.ts");
 const { VaultColumns } = await import("./vault-columns.tsx");
 
 const notes = ["Deep/Sub/inner.md", "Deeper/other.md", "top.md"].map((path) => ({ id: path, path }));

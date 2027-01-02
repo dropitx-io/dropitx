@@ -35,6 +35,17 @@ function untrack(map, type, fn) {
 const fireWin = (type, event) => {
   for (const fn of winListeners.get(type) ?? []) fn(event);
 };
+// The surfaces are module-level: every test starts with them empty.
+const resetSurfaces = () => {
+  toasts.length = 0;
+  downloads.length = 0;
+  revoked.length = 0;
+  urlSeq = 0;
+  objectUrls.clear();
+  localEntries.clear();
+  winListeners.clear();
+  docListeners.clear();
+};
 
 globalThis.localStorage = {
   getItem: (key) => (localEntries.has(key) ? localEntries.get(key) : null),
@@ -111,7 +122,7 @@ standIn("@/components/vault/vault-note-pane", { VaultNotePane: part("VaultNotePa
 standIn("@/components/vault/vault-switcher", { VaultSwitcher: part("VaultSwitcher") });
 standIn("@/components/vault/vault-sync-status", { VaultSyncStatus: part("VaultSyncStatus") });
 standIn("@/components/vault/vault-tree", { VaultTree: part("VaultTree") });
-runHooksOf("components/vault/vault-columns.tsx");
+runHooksOf("components/vault/vault-columns.tsx", "components/vault/use-vault-export.ts");
 const { Button } = await import("@/components/ui/button");
 const { VaultColumns } = await import("./vault-columns.tsx");
 
@@ -139,6 +150,7 @@ async function bodyText(init) {
 }
 
 async function realClient(uid) {
+  resetSurfaces();
   const crypto = makeCrypto();
   const server = createFakeVaultServer({ now: () => 1_000_000, writesPerMinute: Infinity });
   const bodies = [];

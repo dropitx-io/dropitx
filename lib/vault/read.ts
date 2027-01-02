@@ -70,6 +70,8 @@ export interface NoteView {
   /** This device's pending version is marked neverPush: it stays only on this device. */
   neverPush: boolean;
   updatedAt: number;
+  /** The server seq of the note's current version, for the export's same-path order (section 8). Undefined before the first sync. */
+  seq?: number;
   unreadable: boolean;
   problems: NoteProblem[];
 }
@@ -262,6 +264,7 @@ export async function readNoteViews(ctx: ReadContext, vaultId: string, onProgres
               conflictCopy: facts.conflictCopy,
               neverPush: record.pending !== null && record.pending.neverPush,
               updatedAt: record.updatedAt,
+              seq: record.server?.seq,
               unreadable: false,
               problems: facts.problems,
             };
