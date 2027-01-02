@@ -121,7 +121,7 @@ standIn("@/components/vault/vault-note-list", { VaultNoteList: part("VaultNoteLi
 standIn("@/components/vault/vault-note-pane", { VaultNotePane: part("VaultNotePane") });
 standIn("@/components/vault/vault-switcher", { VaultSwitcher: part("VaultSwitcher") });
 standIn("@/components/vault/vault-sync-status", { VaultSyncStatus: part("VaultSyncStatus") });
-standIn("@/components/vault/vault-tree", { VaultTree: part("VaultTree") });
+standIn("@/components/vault/vault-tree", { VaultTree: part("VaultTree"), TRASH_FOLDER: "/trash" });
 runHooksOf("components/vault/vault-columns.tsx", "components/vault/use-vault-export.ts");
 const { Button } = await import("@/components/ui/button");
 const { VaultColumns } = await import("./vault-columns.tsx");
